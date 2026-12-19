@@ -16,7 +16,7 @@ Rules-Requires-Root: no
 
 Package: cosmic-ext-contacts
 Architecture: amd64 arm64
-Depends: ${misc:Depends}, ${shlibs:Depends}, evolution-data-server, libxkbcommon0
+Depends: ${misc:Depends}, ${shlibs:Depends}, evolution-data-server, libwayland-client0, libxkbcommon0
 Recommends: gnome-online-accounts-gtk, xdg-utils
 Description: Contacts viewer for the COSMIC(TM) desktop
  Contacts shows the contacts kept by Evolution Data Server: Google,
