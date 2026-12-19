@@ -18,6 +18,42 @@ pub fn scroll_delta(top: f32, height: f32, offset: f32, view_h: f32) -> Option<f
     }
 }
 
+/// Distance an arrow key moves the card.
+const LINE: f32 = 48.0;
+
+/// A key that moves the card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardKey {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+/// How the card moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CardMove {
+    /// By this much; positive is down.
+    By(f32),
+    /// To this offset from the top; larger than the content means the bottom.
+    To(f32),
+}
+
+/// What a key does to a card in a view `view_h` tall. A page keeps one line of the old view.
+pub fn card_move(key: CardKey, view_h: f32) -> CardMove {
+    let page = (view_h - LINE).max(LINE);
+    match key {
+        CardKey::Up => CardMove::By(-LINE),
+        CardKey::Down => CardMove::By(LINE),
+        CardKey::PageUp => CardMove::By(-page),
+        CardKey::PageDown => CardMove::By(page),
+        CardKey::Home => CardMove::To(0.0),
+        CardKey::End => CardMove::To(f32::MAX),
+    }
+}
+
 /// Finds the focused control inside the scrollable `target` and works out how far that scrollable must move.
 pub struct FocusInView {
     target: Id,
@@ -79,6 +115,17 @@ impl Operation<Option<f32>> for FocusInView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_move_the_card_by_a_line_a_page_or_to_an_end() {
+        assert_eq!(card_move(CardKey::Down, 600.0), CardMove::By(48.0));
+        assert_eq!(card_move(CardKey::Up, 600.0), CardMove::By(-48.0));
+        assert_eq!(card_move(CardKey::PageDown, 600.0), CardMove::By(552.0));
+        assert_eq!(card_move(CardKey::PageUp, 600.0), CardMove::By(-552.0));
+        assert_eq!(card_move(CardKey::PageDown, 60.0), CardMove::By(48.0));
+        assert_eq!(card_move(CardKey::Home, 600.0), CardMove::To(0.0));
+        assert_eq!(card_move(CardKey::End, 600.0), CardMove::To(f32::MAX));
+    }
 
     #[test]
     fn a_control_inside_the_view_does_not_scroll() {

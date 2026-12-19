@@ -111,6 +111,8 @@ pub enum MenuAction {
     Next,
     First,
     Last,
+    PageUp,
+    PageDown,
     Settings,
     CloseWindow,
     Quit,
@@ -147,6 +149,8 @@ pub fn keybinds() -> HashMap<KeyBind, MenuAction> {
     bind(vec![], named(Named::ArrowDown), MenuAction::Next);
     bind(vec![], named(Named::Home), MenuAction::First);
     bind(vec![], named(Named::End), MenuAction::Last);
+    bind(vec![], named(Named::PageUp), MenuAction::PageUp);
+    bind(vec![], named(Named::PageDown), MenuAction::PageDown);
     bind(vec![Ctrl], ch(","), MenuAction::Settings);
     bind(vec![Ctrl], ch("w"), MenuAction::CloseWindow);
     bind(vec![Ctrl], ch("q"), MenuAction::Quit);
@@ -182,6 +186,8 @@ pub enum Message {
     Retry,
     Handlers(Handlers),
     LoadingLabel,
+    /// The pointer was used: the focus mark goes away.
+    PointerUsed,
     /// Scrolls the list to where the state says it is.
     Rescroll,
     /// A `show` request waited long enough for its book.
@@ -222,6 +228,8 @@ pub struct App {
     pub card_scroll_id: widget::Id,
     pub search_id: widget::Id,
     show_loading_label: bool,
+    /// The last input was a navigation key, so the active pane is marked.
+    keyboard_focus: bool,
     accounts_installed: bool,
     config_handle: Option<cosmic_config::Config>,
     choices: Choices,
@@ -567,6 +575,7 @@ impl Application for App {
             card_scroll_id: widget::Id::new("contact-card"),
             search_id: widget::Id::new("contact-search"),
             show_loading_label: false,
+            keyboard_focus: false,
             accounts_installed: eds::online_accounts_installed(),
             config_handle: settings::handle(),
             choices: Choices {
@@ -676,12 +685,18 @@ impl Application for App {
                     let typed_text = status == event::Status::Captured
                         && !modifiers.control()
                         && !matches!(key, Key::Named(_));
-                    (!typed_text).then(|| Message::Key {
+                    // Home and End a text field took moved its cursor and nothing else.
+                    let cursor_key = status == event::Status::Captured
+                        && matches!(key, Key::Named(Named::Home | Named::End));
+                    (!typed_text && !cursor_key).then(|| Message::Key {
                         key,
                         physical: physical_key,
                         modifiers,
                         text: text.map(|t| t.to_string()),
                     })
+                }
+                IcedEvent::Mouse(cosmic::iced::mouse::Event::ButtonPressed(_)) => {
+                    Some(Message::PointerUsed)
                 }
                 _ => None,
             }),
@@ -819,6 +834,19 @@ impl App {
                 modifiers,
                 text,
             } => {
+                self.keyboard_focus |= matches!(
+                    key,
+                    Key::Named(
+                        Named::Tab
+                            | Named::F6
+                            | Named::ArrowUp
+                            | Named::ArrowDown
+                            | Named::PageUp
+                            | Named::PageDown
+                            | Named::Home
+                            | Named::End
+                    )
+                );
                 if matches!(key, Key::Named(Named::Tab)) {
                     // Focus moves after this event is handled; look where it went a moment later.
                     return Task::future(async {
@@ -879,6 +907,7 @@ impl App {
             Message::Retry => self.eds.retry(),
             Message::Handlers(h) => self.handlers = h,
             Message::LoadingLabel => self.show_loading_label = true,
+            Message::PointerUsed => self.keyboard_focus = false,
             Message::Rescroll => return self.scroll_to(self.state.offset),
             Message::ShowTimeout => {
                 self.state.give_up_show();
@@ -950,6 +979,32 @@ impl App {
 }
 
 impl App {
+    /// A key that scrolls the card while its pane is the active one.
+    fn move_card(&mut self, a: MenuAction) -> Task<Message> {
+        use crate::focus::{CardKey, CardMove, card_move};
+        let key = match a {
+            MenuAction::Previous => CardKey::Up,
+            MenuAction::Next => CardKey::Down,
+            MenuAction::PageUp => CardKey::PageUp,
+            MenuAction::PageDown => CardKey::PageDown,
+            MenuAction::First => CardKey::Home,
+            _ => CardKey::End,
+        };
+        let id = self.card_scroll_id.clone();
+        match card_move(key, self.state.view_h) {
+            CardMove::By(y) => {
+                cosmic::iced::widget::operation::scroll_by(id, AbsoluteOffset { x: 0.0, y })
+            }
+            CardMove::To(y) => cosmic::iced::widget::operation::scroll_to(
+                id,
+                AbsoluteOffset {
+                    x: None,
+                    y: Some(y),
+                },
+            ),
+        }
+    }
+
     fn on_menu(&mut self, a: MenuAction) -> Task<Message> {
         let move_list = |app: &mut App, f: &dyn Fn(&mut State) -> Option<f32>| {
             let y = f(&mut app.state);
@@ -978,7 +1033,18 @@ impl App {
                 self.state.next_pane();
                 Task::none()
             }
-            MenuAction::Previous | MenuAction::Next | MenuAction::First | MenuAction::Last => {
+            MenuAction::PageUp | MenuAction::PageDown if self.state.active_zone() != Zone::Card => {
+                Task::none()
+            }
+            MenuAction::Previous
+            | MenuAction::Next
+            | MenuAction::First
+            | MenuAction::Last
+            | MenuAction::PageUp
+            | MenuAction::PageDown => {
+                if self.state.active_zone() == Zone::Card {
+                    return self.move_card(a);
+                }
                 let dir = if matches!(a, MenuAction::Previous | MenuAction::First) {
                     -1
                 } else {
@@ -1022,6 +1088,10 @@ impl App {
     }
     pub fn hovered(&self) -> Option<usize> {
         self.hover
+    }
+    /// The pane to mark as the active one; `None` when the last input was the pointer.
+    pub fn marked_zone(&self) -> Option<Zone> {
+        self.keyboard_focus.then(|| self.state.active_zone())
     }
     pub fn loading_label(&self) -> bool {
         self.show_loading_label && self.state.loading()

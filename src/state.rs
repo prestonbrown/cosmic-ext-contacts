@@ -617,6 +617,15 @@ impl State {
         }
     }
 
+    /// The pane the arrow keys act on. A narrow window shows one pane, so the card is active whenever it is shown.
+    pub fn active_zone(&self) -> Zone {
+        if self.layout == Layout::Narrow && self.pane == Pane::Card {
+            Zone::Card
+        } else {
+            self.zone
+        }
+    }
+
     /// F6: the next pane. A narrow window swaps list and card; wider ones move the arrow keys between the
     /// sidebar, list and card.
     pub fn next_pane(&mut self) {

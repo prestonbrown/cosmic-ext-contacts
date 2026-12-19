@@ -14,7 +14,7 @@ use eds::{Status, Unavailable};
 use crate::app::{App, CARD_PHOTO, LIST_W, MenuAction, Message, ROW_PHOTO, SIDEBAR_W};
 use crate::card::{ActionKind, Field, FieldKind};
 use crate::fl;
-use crate::layout::{Layout, Pane};
+use crate::layout::{Layout, Pane, Zone};
 use crate::list::{HEAD_H, Line, ROW_H};
 use crate::names::{self, Subtitle};
 use crate::settings::NameOrder;
@@ -108,12 +108,17 @@ pub fn content(app: &App) -> Element<'_, Message> {
                 .spacing(sp.space_xxs)
                 .height(Length::Fill);
             if st.sidebar_open {
-                r = r.push(sidebar(app));
+                r = r.push(framed(app, Zone::Sidebar, Length::Shrink, sidebar(app)));
             }
             if rows_shown {
-                r.push(list_pane(app, Length::Fixed(LIST_W)))
-                    .push(card_pane(app))
-                    .into()
+                r.push(framed(
+                    app,
+                    Zone::List,
+                    Length::Fixed(LIST_W),
+                    list_pane(app, Length::Fill),
+                ))
+                .push(framed(app, Zone::Card, Length::Fill, card_pane(app)))
+                .into()
             } else {
                 r.push(message_pane(app)).into()
             }
@@ -122,12 +127,17 @@ pub fn content(app: &App) -> Element<'_, Message> {
         Layout::Medium => row::with_capacity(2)
             .spacing(sp.space_xxs)
             .height(Length::Fill)
-            .push(list_pane(app, Length::Fixed(LIST_W)))
-            .push(card_pane(app))
+            .push(framed(
+                app,
+                Zone::List,
+                Length::Fixed(LIST_W),
+                list_pane(app, Length::Fill),
+            ))
+            .push(framed(app, Zone::Card, Length::Fill, card_pane(app)))
             .into(),
         Layout::Narrow => match st.pane {
-            Pane::List => list_pane(app, Length::Fill),
-            Pane::Card => card_pane(app),
+            Pane::List => framed(app, Zone::List, Length::Fill, list_pane(app, Length::Fill)),
+            Pane::Card => framed(app, Zone::Card, Length::Fill, card_pane(app)),
         },
     };
     if st.layout != Layout::Wide && st.sidebar_open {
@@ -143,8 +153,42 @@ pub fn content(app: &App) -> Element<'_, Message> {
     base
 }
 
+/// A pane with room for the focus mark: a ring in the accent color while the pane is the active one and the last
+/// input came from the keyboard. The room is kept when there is no ring, so nothing shifts.
+fn framed<'a>(
+    app: &App,
+    zone: Zone,
+    width: Length,
+    pane: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let marked = app.marked_zone() == Some(zone);
+    container(pane)
+        .padding(FOCUS_RING)
+        .width(width)
+        .height(Length::Fill)
+        .class(theme::Container::custom(move |t| {
+            let c = t.cosmic();
+            cosmic::iced::widget::container::Style {
+                border: cosmic::iced::Border {
+                    radius: c.corner_radii.radius_s.into(),
+                    width: FOCUS_RING,
+                    color: if marked {
+                        c.accent.base.into()
+                    } else {
+                        cosmic::iced::Color::TRANSPARENT
+                    },
+                },
+                ..Default::default()
+            }
+        }))
+        .into()
+}
+
+/// Width of the focus ring.
+const FOCUS_RING: f32 = 2.0;
+
 fn overlay_sidebar(app: &App) -> Element<'_, Message> {
-    container(sidebar(app))
+    container(framed(app, Zone::Sidebar, Length::Shrink, sidebar(app)))
         .class(theme::Container::Dialog(true))
         .height(Length::Fill)
         .into()

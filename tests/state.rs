@@ -860,3 +860,19 @@ fn a_book_that_has_not_finished_opening_is_loading_not_empty() {
     s.apply_events([Event::FirstLoadFinished { book: "l".into() }]);
     assert_eq!(s.list_view(), ListView::EmptyScope);
 }
+
+#[test]
+fn a_narrow_window_acts_on_the_card_whenever_it_is_shown() {
+    let mut s = loaded();
+    s.resize(400.0);
+    assert_eq!(s.active_zone(), Zone::List);
+    s.select(id("p", "a"), true);
+    assert_eq!(s.pane, Pane::Card);
+    assert_eq!(s.zone, Zone::List);
+    assert_eq!(s.active_zone(), Zone::Card);
+    s.escape();
+    assert_eq!(s.active_zone(), Zone::List);
+    let mut w = loaded();
+    w.next_pane();
+    assert_eq!(w.active_zone(), Zone::Card);
+}
