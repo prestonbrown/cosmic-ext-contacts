@@ -255,13 +255,23 @@ impl RawLine {
                 }
                 continue;
             }
-            let kept: Vec<&[u8]> = token_value(t)
+            let raw = token_value(t);
+            let quoted = raw.len() >= 2 && raw[0] == b'"' && raw[raw.len() - 1] == b'"';
+            let inner = if quoted { &raw[1..raw.len() - 1] } else { raw };
+            let kept: Vec<&[u8]> = inner
                 .split(|&b| b == b',')
-                .filter(|w| !drop(&String::from_utf8_lossy(w).trim_matches('"').to_lowercase()))
+                .filter(|w| !drop(&String::from_utf8_lossy(w).to_lowercase()))
                 .collect();
             if !kept.is_empty() {
                 let mut tok = t[..=t.iter().position(|&b| b == b'=').unwrap_or(0)].to_vec();
-                tok.extend_from_slice(&kept.join(&b','));
+                let joined = kept.join(&b',');
+                if quoted && kept.len() > 1 {
+                    tok.push(b'"');
+                    tok.extend_from_slice(&joined);
+                    tok.push(b'"');
+                } else {
+                    tok.extend_from_slice(&joined);
+                }
                 out.push(tok);
             }
         }
@@ -285,9 +295,16 @@ impl RawLine {
             match existing {
                 Some(i) => {
                     let t = &mut self.tokens[i + 1];
+                    let quoted = t.last() == Some(&b'"') && t.len() > 1 && t[t.len() - 2] != b'=';
+                    if quoted {
+                        t.pop();
+                    }
                     for w in words {
                         t.push(b',');
                         t.extend_from_slice(w.as_bytes());
+                    }
+                    if quoted {
+                        t.push(b'"');
                     }
                 }
                 None => self

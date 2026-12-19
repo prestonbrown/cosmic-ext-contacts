@@ -13,6 +13,7 @@ mod model;
 mod plan;
 mod repair;
 mod search;
+mod specs;
 mod undo;
 mod write;
 

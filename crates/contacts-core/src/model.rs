@@ -664,7 +664,7 @@ pub fn read(doc: &Document) -> Contact {
                     c.dates.push(Labeled {
                         value: d,
                         label: Label::known("anniversary"),
-                        preferred: false,
+                        preferred,
                     });
                 }
             }
@@ -717,7 +717,7 @@ pub fn read(doc: &Document) -> Contact {
                             reference: None,
                         },
                         label: Label::known(&who),
-                        preferred: false,
+                        preferred,
                     });
                 }
             }

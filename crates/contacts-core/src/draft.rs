@@ -3,7 +3,7 @@
 //! A file holds the card as it was when editing began, the edited card, the book and contact UIDs and a state. The
 //! folder is mode 0700 and each file 0600. A file is written to a temporary name and renamed over the draft, so a
 //! reader sees the old draft or the new one. A file that is cut short, damaged or not a draft is reported and left
-//! alone.
+//! alone; saving over one moves it aside as `*.damaged-*`.
 
 use std::fs;
 use std::io::{self, Write};
@@ -313,8 +313,15 @@ impl Drafts {
             {
                 return Err(DraftError::Collision);
             }
-            Err(DraftError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
-            _ => {}
+            // A file that is not a readable draft is kept under another name, not overwritten.
+            Err(DraftError::Io(_)) | Ok(_) => {}
+            Err(_) => {
+                let n = TEMP.fetch_add(1, Ordering::Relaxed);
+                fs::rename(
+                    &path,
+                    path.with_extension(format!("damaged-{}-{n}", std::process::id())),
+                )?;
+            }
         }
         let tmp = self.dir.join(format!(
             ".tmp-{}-{}",

@@ -552,3 +552,45 @@ fn a_date_added_to_a_40_card_uses_anniversary() {
         Label::known("other")
     );
 }
+
+#[test]
+fn a_40_card_keeps_non_ascii_text_as_plain_utf8() {
+    let (c, mut f) = form("05");
+    f.title = "Dr. Zoë ✓".into();
+    let out = apply(&c, &f);
+    assert!(text(&out).contains("TITLE:Dr. Zoë ✓\r\n") || text(&out).contains("TITLE:Dr. Zoë ✓\n"));
+    assert_eq!(out.contact().title, "Dr. Zoë ✓");
+}
+
+#[test]
+fn a_30_card_keeps_non_ascii_text_as_plain_utf8() {
+    let (c, mut f) = form("01");
+    f.title = "Zoë".into();
+    let (_, new) = changed(&c, &apply(&c, &f));
+    assert_eq!(new, lines(&["TITLE:Zoë"]));
+}
+
+#[test]
+fn a_quoted_printable_line_wraps_without_splitting_an_escape() {
+    let (c, mut f) = form("06");
+    f.notes = "é".repeat(40);
+    let out = apply(&c, &f);
+    let phys = physical(&out);
+    let start = phys.iter().position(|l| l.starts_with(b"NOTE")).unwrap();
+    let mut n = 0;
+    for l in &phys[start..] {
+        let body = String::from_utf8_lossy(l).trim_end().to_string();
+        assert!(body.len() <= 76, "{body}");
+        let cut_escape = body.len() >= 2 && body[..body.len() - 1].ends_with('=') && body != "=";
+        assert!(!cut_escape, "{body}");
+        n += 1;
+        if !body.ends_with('=') {
+            break;
+        }
+    }
+    assert!(
+        n >= 3,
+        "80 octets of text should wrap more than twice, wrapped over {n} lines"
+    );
+    assert_eq!(out.contact().notes, "é".repeat(40));
+}

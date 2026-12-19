@@ -185,6 +185,7 @@ pub(crate) fn apple_builtin(label: &str) -> String {
 }
 
 /// What "the same value" means for a kind of entry, so reordered, re-escaped or reformatted copies match.
+#[allow(clippy::ptr_arg)] // Used as `Fn(&String)` for a list of strings.
 pub(crate) fn phone_key(v: &String) -> String {
     let k: String = v
         .chars()
@@ -198,10 +199,12 @@ pub(crate) fn phone_key(v: &String) -> String {
     }
 }
 
+#[allow(clippy::ptr_arg)] // Used as `Fn(&String)` for a list of strings.
 pub(crate) fn email_key(v: &String) -> String {
     v.trim().to_lowercase()
 }
 
+#[allow(clippy::ptr_arg)] // Used as `Fn(&String)` for a list of strings.
 pub(crate) fn url_key(v: &String) -> String {
     let t = v.trim().replace("\\:", ":");
     match t.find("://") {

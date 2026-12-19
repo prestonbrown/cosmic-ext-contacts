@@ -5,9 +5,13 @@ use std::collections::{HashMap, HashSet};
 use crate::Card;
 use crate::document::{Document, eol_len};
 use crate::form::{Form, Item, ListKind, PhotoEdit, apple_builtin, type_words};
-use crate::model::{Address, Contact, Label, NON_LABEL_TYPES, PartialDate, Related, join_name};
+use crate::model::{Contact, Label, NON_LABEL_TYPES, join_name};
 use crate::plan::Plan;
-use crate::write::{RawLine, Version, card_eol, encode_b64, escape};
+use crate::specs::{
+    Spec, address_spec, apply_enc, date_enc, date_spec, email_spec, phone_spec, photo_line,
+    related_spec, set_pref, unescape_value, url_spec,
+};
+use crate::write::{RawLine, Version, card_eol, escape};
 
 /// Writes `form` into `card`. Lines the form does not change keep their bytes; a form equal to the card's own
 /// returns the same bytes.
@@ -50,34 +54,6 @@ struct Cx<'a> {
     version_line: Option<usize>,
     groups: HashMap<Vec<u8>, Group>,
     next_item: u32,
-}
-
-/// What a value needs written besides its text.
-struct Enc {
-    text: String,
-    set: Vec<(&'static str, String)>,
-    remove: Vec<&'static str>,
-}
-
-impl Enc {
-    fn text(t: String) -> Enc {
-        Enc {
-            text: t,
-            set: Vec::new(),
-            remove: Vec::new(),
-        }
-    }
-}
-
-struct Spec<'s, T> {
-    kind: ListKind,
-    /// The property name for a new line, and parameters it needs.
-    new_prop: &'s dyn Fn(&Item<T>, Version) -> (&'static str, Vec<(&'static str, String)>),
-    /// Whether a line with this name can be rewritten in place; the flag says the label changes.
-    in_place: &'s dyn Fn(&str, bool) -> bool,
-    encode: &'s dyn Fn(&T, Version, Option<&RawLine>) -> Enc,
-    /// A value with nothing in it is not written.
-    blank: &'s dyn Fn(&T) -> bool,
 }
 
 impl<'a> Cx<'a> {
@@ -625,188 +601,5 @@ impl<'a> Cx<'a> {
         self.list(&url_spec(), &form_current.urls, &f.urls);
         self.list(&date_spec(), &form_current.dates, &f.dates);
         self.list(&related_spec(), &form_current.related, &f.related);
-    }
-}
-
-fn unescape_value(rl: &RawLine) -> String {
-    let p = RawLine::to_bytes(rl, b"\n", b"");
-    crate::document::Prop::parse(&p)
-        .map(|p| p.text())
-        .unwrap_or_default()
-}
-
-fn apply_enc(rl: &mut RawLine, enc: &Enc, version: Version) {
-    for r in &enc.remove {
-        rl.remove_param(r);
-    }
-    for (k, v) in &enc.set {
-        rl.set_param(k, v);
-    }
-    rl.set_text(&enc.text, version);
-}
-
-fn set_pref(rl: &mut RawLine, on: bool, version: Version) {
-    rl.filter_types(|w| w == "pref");
-    rl.remove_param("PREF");
-    if on {
-        if version == Version::V40 {
-            rl.set_param("PREF", "1");
-        } else {
-            rl.add_types(&["PREF"], version);
-        }
-    }
-}
-
-fn photo_line(bytes: &[u8], mime: &str, version: Version) -> RawLine {
-    let sub = mime.rsplit('/').next().unwrap_or(mime);
-    let word = sub.to_ascii_uppercase();
-    let b64 = encode_b64(bytes);
-    let mut rl = RawLine::new(None, "PHOTO");
-    match version {
-        Version::V40 => {
-            rl.value = format!("data:image/{};base64,{b64}", sub.to_ascii_lowercase()).into_bytes();
-        }
-        Version::V30 => {
-            rl.tokens.push(b"ENCODING=b".to_vec());
-            rl.tokens.push(format!("TYPE={word}").into_bytes());
-            rl.value = b64.into_bytes();
-        }
-        Version::V21 => {
-            rl.tokens.push(b"ENCODING=BASE64".to_vec());
-            rl.tokens.push(word.into_bytes());
-            rl.value = b64.into_bytes();
-        }
-    }
-    rl
-}
-
-fn date_enc(d: &PartialDate, version: Version) -> Enc {
-    let mut e = Enc::text(String::new());
-    match (d.year, version) {
-        (Some(y), Version::V40) => e.text = format!("{y:04}{:02}{:02}", d.month, d.day),
-        (Some(_), _) => e.text = d.to_string(),
-        (None, Version::V40) => e.text = format!("--{:02}{:02}", d.month, d.day),
-        (None, _) => {
-            e.text = format!("1604-{:02}-{:02}", d.month, d.day);
-            e.set.push(("X-APPLE-OMIT-YEAR", "1604".into()));
-        }
-    }
-    if e.set.is_empty() {
-        e.remove.push("X-APPLE-OMIT-YEAR");
-    }
-    e
-}
-
-fn plain(t: &str, v: Version) -> Enc {
-    Enc::text(escape(t.trim(), v))
-}
-
-fn phone_spec<'s>() -> Spec<'s, String> {
-    Spec {
-        kind: ListKind::Phones,
-        new_prop: &|_, _| ("TEL", vec![]),
-        blank: &|v| v.trim().is_empty(),
-        in_place: &|n, _| n == "TEL",
-        encode: &|v, ver, old| {
-            let uri = old
-                .is_some_and(|o| o.value.len() >= 4 && o.value[..4].eq_ignore_ascii_case(b"tel:"));
-            if !uri {
-                return plain(v, ver);
-            }
-            let t = v.trim().replace(' ', "-");
-            Enc::text(match t.split_once("-x") {
-                Some((n, ext)) => format!("tel:{n};ext={ext}"),
-                None => format!("tel:{t}"),
-            })
-        },
-    }
-}
-
-fn email_spec<'s>() -> Spec<'s, String> {
-    Spec {
-        kind: ListKind::Emails,
-        new_prop: &|_, _| ("EMAIL", vec![]),
-        blank: &|v| v.trim().is_empty(),
-        in_place: &|n, _| n == "EMAIL",
-        encode: &|v, ver, _| plain(v, ver),
-    }
-}
-
-fn url_spec<'s>() -> Spec<'s, String> {
-    Spec {
-        kind: ListKind::Urls,
-        new_prop: &|_, _| ("URL", vec![]),
-        blank: &|v| v.trim().is_empty(),
-        in_place: &|n, _| n == "URL",
-        encode: &|v, ver, _| plain(v, ver),
-    }
-}
-
-fn address_spec<'s>() -> Spec<'s, Address> {
-    Spec {
-        kind: ListKind::Addresses,
-        new_prop: &|_, _| ("ADR", vec![]),
-        blank: &|a| a.is_empty(),
-        in_place: &|n, _| n == "ADR",
-        encode: &|a, v, _| {
-            let parts = [
-                &a.po_box,
-                &a.extended,
-                &a.street,
-                &a.locality,
-                &a.region,
-                &a.postal_code,
-                &a.country,
-            ];
-            Enc::text(
-                parts
-                    .iter()
-                    .map(|p| escape(p.trim(), v))
-                    .collect::<Vec<_>>()
-                    .join(";"),
-            )
-        },
-    }
-}
-
-fn date_spec<'s>() -> Spec<'s, PartialDate> {
-    Spec {
-        kind: ListKind::Dates,
-        new_prop: &|e, v| {
-            if v == Version::V40 && e.label.name == "anniversary" && !e.label.custom {
-                ("ANNIVERSARY", vec![])
-            } else {
-                ("X-ABDATE", vec![])
-            }
-        },
-        blank: &|_| false,
-        in_place: &|n, label_changed| match n {
-            "X-ABDATE" => true,
-            "ANNIVERSARY" | "X-EVOLUTION-ANNIVERSARY" => !label_changed,
-            _ => false,
-        },
-        encode: &|d, v, _| date_enc(d, v),
-    }
-}
-
-fn related_spec<'s>() -> Spec<'s, Related> {
-    Spec {
-        kind: ListKind::Related,
-        new_prop: &|e, _| match e.value.reference {
-            Some(_) => ("RELATED", vec![("VALUE", "uri".to_string())]),
-            None => ("X-ABRELATEDNAMES", vec![]),
-        },
-        blank: &|r| r.name.trim().is_empty() && r.reference.is_none(),
-        in_place: &|n, label_changed| match n {
-            "X-ABRELATEDNAMES" | "RELATED" => true,
-            "X-EVOLUTION-SPOUSE" | "X-EVOLUTION-MANAGER" | "X-EVOLUTION-ASSISTANT" => {
-                !label_changed
-            }
-            _ => false,
-        },
-        encode: &|r, v, _| match &r.reference {
-            Some(u) => Enc::text(escape(u.trim(), v)),
-            None => plain(&r.name, v),
-        },
     }
 }

@@ -34,11 +34,13 @@ pub fn repair(card: &Card) -> Card {
                 break;
             }
         }
-        if name == b"PHOTO" && rl.value.len() >= 5 && rl.value[..5].eq_ignore_ascii_case(b"data:") {
-            if let Some(fixed) = photo_from_data_uri(&rl) {
-                rl = fixed;
-                changed = true;
-            }
+        if name == b"PHOTO"
+            && rl.value.len() >= 5
+            && rl.value[..5].eq_ignore_ascii_case(b"data:")
+            && let Some(fixed) = photo_from_data_uri(&rl)
+        {
+            rl = fixed;
+            changed = true;
         }
         if changed {
             let line = doc.line(i).unwrap_or_default();

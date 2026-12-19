@@ -431,7 +431,7 @@ fn merge_set(base: &[String], mine: &[String], theirs: &[String]) -> Vec<String>
     let has = |l: &[String], s: &String| l.iter().any(|x| fold(x) == fold(s));
     let mut out: Vec<String> = theirs
         .iter()
-        .filter(|s| !(has(base, s) && !has(mine, s)))
+        .filter(|s| !has(base, s) || has(mine, s))
         .cloned()
         .collect();
     for s in mine {
