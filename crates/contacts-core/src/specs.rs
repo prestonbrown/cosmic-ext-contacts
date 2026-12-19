@@ -122,7 +122,14 @@ pub(crate) fn phone_spec<'s>() -> Spec<'s, String> {
             if !uri {
                 return plain(v, ver);
             }
+            // A `;` in the number would read back as the start of a URI parameter, so such a value is written as
+            // plain text.
             let t = v.trim().replace(' ', "-");
+            if t.split_once("-x").map_or(&t[..], |(n, _)| n).contains(';') {
+                let mut enc = plain(v, ver);
+                enc.remove.push("VALUE");
+                return enc;
+            }
             Enc::text(match t.split_once("-x") {
                 Some((n, ext)) => format!("tel:{n};ext={ext}"),
                 None => format!("tel:{t}"),

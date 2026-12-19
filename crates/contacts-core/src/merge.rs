@@ -318,11 +318,24 @@ impl Cx<'_> {
         key: &dyn Fn(&T) -> String,
         show: &dyn Fn(&T) -> String,
     ) -> Vec<Item<T>> {
+        // A copy of an entry (the same origin twice) is a new entry; only the first keeps the line.
+        let mut seen = HashSet::new();
+        let mine_owned: Vec<Item<T>> = mine
+            .iter()
+            .map(|m| match m.origin {
+                Some(o) if !seen.insert(o) => Item {
+                    origin: None,
+                    ..m.clone()
+                },
+                _ => m.clone(),
+            })
+            .collect();
+        let mine = &mine_owned[..];
         let b2t = match_items(base, theirs, key);
         let matched_theirs: HashSet<usize> = b2t.iter().flatten().copied().collect();
-        // Theirs holds the entry exactly as the base did.
+        // Theirs holds the entry as the base did, or with its value only reformatted (a server may do that).
         let untouched = |a: &Item<T>, b: &Item<T>| {
-            value_cmp(&a.value, &b.value, key) == Sameness::Same
+            value_cmp(&a.value, &b.value, key) != Sameness::Different
                 && a.label == b.label
                 && a.preferred == b.preferred
         };
@@ -380,10 +393,17 @@ impl Cx<'_> {
                     let t = &theirs[j];
                     // Whether I edited is exact equality; whether theirs did is "not provably the same".
                     let mine_edited = m.value != b.value;
-                    let theirs_edited = value_cmp(&b.value, &t.value, key) != Sameness::Same;
+                    // A value theirs only reformatted is not an edit unless mine was a reformatting too: then the two
+                    // cannot be told apart.
+                    let theirs_edited = match value_cmp(&b.value, &t.value, key) {
+                        Sameness::Same => false,
+                        Sameness::Different => true,
+                        Sameness::Unknown => key(&m.value) == key(&b.value),
+                    };
                     let value = if !mine_edited {
                         t.value.clone()
-                    } else if !theirs_edited || m.value == t.value {
+                    } else if !theirs_edited || m.value == t.value || key(&m.value) == key(&t.value)
+                    {
                         m.value.clone()
                     } else {
                         self.clash(
