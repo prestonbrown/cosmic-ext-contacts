@@ -3,8 +3,11 @@
 
   rig-cards.py dav DIR COUNT PREFIX   write COUNT .vcf files into a Radicale collection folder
   rig-cards.py dump BOOKUID           print every card of a book, sorted by UID (what EDS holds)
-  rig-cards.py local COUNT            create COUNT cards plus the photo set in the local
-                                      address book, over the bus named by DBUS_SESSION_BUS_ADDRESS
+  rig-cards.py local COUNT [PHOTOS]   create COUNT cards plus the photo set in the local
+                                      address book, over the bus named by DBUS_SESSION_BUS_ADDRESS;
+                                      the first PHOTOS of the COUNT cards carry a made-up picture
+  rig-cards.py modify BOOKUID UID OLD NEW
+                                      replace the text OLD with NEW in one card of a book
 
 Every person is invented; addresses end in .test.
 """
@@ -45,6 +48,34 @@ def card(prefix, i):
     return uid, "\r\n".join(lines) + "\r\n"
 
 
+def picture(i):
+    """A 96 px square PNG whose colors depend on i."""
+    import struct
+    import zlib
+
+    w = 96
+    r, g, b = (i * 53) % 200 + 40, (i * 97) % 200 + 40, (i * 29) % 200 + 40
+    rows = []
+    for y in range(w):
+        row = bytearray([0])
+        for x in range(w):
+            inside = (x - 48) ** 2 + (y - 40) ** 2 < 18 ** 2 or (x - 48) ** 2 / 2.2 + (y - 100) ** 2 < 40 ** 2
+            row += bytes((230, 190, 160) if inside else (r, g, b))
+        rows.append(bytes(row))
+
+    def chunk(kind, data):
+        c = struct.pack(">I", len(data)) + kind + data
+        return c + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, w, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows), 6)) + chunk(b"IEND", b""))
+
+
+def with_photo(text, i):
+    data = base64.b64encode(picture(i)).decode()
+    return text.replace("END:VCARD", "PHOTO;ENCODING=b;TYPE=PNG:%s\r\nEND:VCARD" % data)
+
+
 def photo_cards():
     inline = base64.b64encode(PNG).decode()
     return [
@@ -66,7 +97,7 @@ def dav(folder, count, prefix):
             f.write(text)
 
 
-def local(count):
+def local(count, photos=0):
     import gi
 
     gi.require_version("Gio", "2.0")
@@ -91,10 +122,33 @@ def local(count):
     else:
         sys.exit("cannot open the local book: %s" % last)
     call(name, path, d + "AddressBook", "Open")
-    cards = [card("rig-local", i)[1] for i in range(count)] + photo_cards()
+    cards = [card("rig-local", i)[1] for i in range(count)]
+    cards = [with_photo(c, i) if i < photos else c for i, c in enumerate(cards)] + photo_cards()
     for start in range(0, len(cards), 500):
         call(name, path, d + "AddressBook", "CreateContacts",
              GLib.Variant("(asu)", (cards[start:start + 500], 0)))
+    call(name, path, d + "AddressBook", "Close")
+
+
+def modify(book, uid, old, new):
+    import gi
+
+    gi.require_version("Gio", "2.0")
+    from gi.repository import Gio, GLib
+
+    d = "org.gnome.evolution.dataserver."
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+    def call(name, path, iface, method, args=None):
+        return bus.call_sync(name, path, iface, method, args, None, 0, 120000, None).unpack()
+
+    path, name = call(d + "AddressBook10", "/org/gnome/evolution/dataserver/AddressBookFactory",
+                      d + "AddressBookFactory", "OpenAddressBook", GLib.Variant("(s)", (book,)))
+    call(name, path, d + "AddressBook", "Open")
+    text = call(name, path, d + "AddressBook", "GetContact", GLib.Variant("(s)", (uid,)))[0]
+    if old not in text:
+        sys.exit("the card has no text %r" % old)
+    call(name, path, d + "AddressBook", "ModifyContacts", GLib.Variant("(asu)", ([text.replace(old, new)], 0)))
     call(name, path, d + "AddressBook", "Close")
 
 
@@ -125,7 +179,9 @@ if __name__ == "__main__":
         dav(sys.argv[2], int(sys.argv[3]), sys.argv[4])
     elif len(sys.argv) == 3 and sys.argv[1] == "dump":
         dump(sys.argv[2])
-    elif len(sys.argv) == 3 and sys.argv[1] == "local":
-        local(int(sys.argv[2]))
+    elif len(sys.argv) in (3, 4) and sys.argv[1] == "local":
+        local(int(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) == 4 else 0)
+    elif len(sys.argv) == 6 and sys.argv[1] == "modify":
+        modify(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
     else:
         sys.exit(__doc__)

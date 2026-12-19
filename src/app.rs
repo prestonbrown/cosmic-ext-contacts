@@ -357,6 +357,10 @@ impl App {
     fn on_eds(&mut self, events: Vec<Event>) -> Task<Message> {
         let n = events.len();
         let out = self.state.apply_events(events);
+        if probe::enabled() {
+            let sel = self.state.selected().is_some_and(|s| out.touched.contains(s));
+            probe::mark("touched", &format!("n={} selected={sel}", out.touched.len()));
+        }
         for id in &out.touched {
             self.cache.invalidate(id);
         }
@@ -639,6 +643,7 @@ impl Application for App {
             && args.len() == 2
         {
             log("show request from a second start");
+            probe::mark("show-request", "");
             return self.launch(Launch::Show(ContactId::new(&args[0], &args[1])));
         }
         Task::none()

@@ -16,6 +16,7 @@
 #   test-eds.sh setup                  create the Radicale virtual environment (needs the network once)
 #   test-eds.sh start [options]        start everything; prints the scratch folder on the last line
 #       --local N   cards in the local book (default 12, plus 4 photo cards)
+#       --photos N  the first N of the local cards carry a made-up picture (default 0)
 #       --dav N     cards in the writable CardDAV book (default 12)
 #       --ro N      cards in the read-only CardDAV book (default 3)
 #       --no-eds    leave out EDS's bus service files (EDS "not installed"); `ctl install-eds` adds them
@@ -300,10 +301,11 @@ EOF
 }
 
 cmd_start() {
-    local local_n=12 dav_n=12 ro_n=3 locked_n=1 no_eds=0
+    local local_n=12 dav_n=12 ro_n=3 locked_n=1 no_eds=0 photos_n=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --local) local_n=$2; shift 2 ;;
+            --photos) photos_n=$2; shift 2 ;;
             --dav) dav_n=$2; shift 2 ;;
             --ro) ro_n=$2; shift 2 ;;
             --no-eds) no_eds=1; shift ;;
@@ -400,7 +402,7 @@ EOF
 
     # Seed the local book; this also leaves EDS running (warm).
     if [ "$no_eds" = 0 ]; then
-        run_in_env "$d" python3 -I "$HERE/rig-cards.py" local "$local_n"
+        run_in_env "$d" python3 -I "$HERE/rig-cards.py" local "$local_n" "$photos_n"
     fi
     doc_check
     say "started: local=$((local_n + 4)) dav=$dav_n ro=$ro_n locked=$locked_n"

@@ -633,7 +633,8 @@ fn copy_class(shown: bool) -> theme::Button {
         active: Box::new(move |focused, t| {
             let mut s = t.active(focused, false, &theme::Button::Icon);
             if !shown && !focused {
-                s.icon_color = Some(cosmic::iced::Color::from_rgba(0.0, 0.0, 0.0, 0.004));
+                // The icon takes the color of the card behind it; a transparent color falls back to black.
+                s.icon_color = Some(t.cosmic().background(false).component.base.into());
                 s.background = None;
             }
             s
