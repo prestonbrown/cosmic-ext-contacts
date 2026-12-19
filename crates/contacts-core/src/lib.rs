@@ -12,6 +12,7 @@ mod merge;
 mod model;
 mod plan;
 mod repair;
+mod sameness;
 mod search;
 mod specs;
 mod undo;

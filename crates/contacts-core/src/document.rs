@@ -267,7 +267,11 @@ impl<'a> Prop<'a> {
             if !p.name.eq_ignore_ascii_case(b"TYPE") {
                 continue;
             }
-            for t in split_unquoted(unquote(p.value), b',') {
+            // `TYPE="a,b"`, `TYPE="a","b"` and `TYPE=a,b` all list the same words.
+            let words = split_unquoted(p.value, b',')
+                .into_iter()
+                .flat_map(|piece| unquote(piece).split(|&b| b == b','));
+            for t in words {
                 let t = String::from_utf8_lossy(unquote(t)).trim().to_lowercase();
                 let encoding = matches!(
                     t.as_str(),

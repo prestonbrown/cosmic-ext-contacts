@@ -1,7 +1,9 @@
 //! Writing vCard lines: escaping, quoted-printable, folding and the pieces of a line that edits change.
 
 use crate::codec;
-use crate::document::{Document, colon, eol_len, has_word, split_unquoted};
+use crate::document::{
+    Document, colon, eol_len, has_word, is_android_custom, split_unquoted, unquote,
+};
 
 /// The vCard version of a card; it decides escaping and how non-ASCII text is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,9 +84,15 @@ pub(crate) fn fold(line: &[u8], eol: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(line.len() + line.len() / 70 * 3 + 2);
     let (mut pos, mut limit) = (0usize, 75usize);
     while line.len() - pos > limit {
+        // A UTF-8 character is at most 4 octets, so a cut moves back at most 3; a run of continuation bytes that
+        // is not UTF-8 is cut at the limit.
         let mut cut = limit;
-        while cut > 0 && (line[pos + cut] & 0xC0) == 0x80 {
-            cut -= 1;
+        let mut back = 0;
+        while back < 4 && (line[pos + cut - back] & 0xC0) == 0x80 {
+            back += 1;
+        }
+        if back < 4 {
+            cut -= back;
         }
         out.extend_from_slice(&line[pos..pos + cut]);
         out.extend_from_slice(eol);
@@ -199,10 +207,13 @@ impl RawLine {
         }
     }
 
+    /// Whether the line declares quoted-printable. A label parameter such as `X-Custom(...,ENCODING=QUOTED-PRINTABLE,
+    /// ...)` is text about the label, not the line.
     pub fn is_quoted_printable(&self) -> bool {
         self.tokens[1..].iter().any(|t| {
-            has_word(token_value(t), b"QUOTED-PRINTABLE")
-                || has_word(token_name(t), b"QUOTED-PRINTABLE")
+            !is_android_custom(t)
+                && (has_word(token_value(t), b"QUOTED-PRINTABLE")
+                    || has_word(token_name(t), b"QUOTED-PRINTABLE"))
         })
     }
 
@@ -255,17 +266,16 @@ impl RawLine {
                 }
                 continue;
             }
-            let raw = token_value(t);
-            let quoted = raw.len() >= 2 && raw[0] == b'"' && raw[raw.len() - 1] == b'"';
-            let inner = if quoted { &raw[1..raw.len() - 1] } else { raw };
-            let kept: Vec<&[u8]> = inner
-                .split(|&b| b == b',')
+            let kept: Vec<&[u8]> = split_unquoted(token_value(t), b',')
+                .into_iter()
+                .flat_map(|piece| unquote(piece).split(|&b| b == b','))
+                .map(unquote)
                 .filter(|w| !drop(&String::from_utf8_lossy(w).to_lowercase()))
                 .collect();
             if !kept.is_empty() {
                 let mut tok = t[..=t.iter().position(|&b| b == b'=').unwrap_or(0)].to_vec();
                 let joined = kept.join(&b',');
-                if quoted && kept.len() > 1 {
+                if kept.len() > 1 {
                     tok.push(b'"');
                     tok.extend_from_slice(&joined);
                     tok.push(b'"');

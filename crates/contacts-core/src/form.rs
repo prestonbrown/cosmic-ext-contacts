@@ -5,9 +5,12 @@
 //! the document line they were read from (`origin`), which is how an edit finds its line; new entries have none.
 
 use crate::Card;
+use crate::merge::match_items;
+use crate::model::Photo;
 use crate::model::{
     Address, Contact, Label, Labeled, NameParts, Organization, PartialDate, Related,
 };
+use crate::sameness::{Sameness, photo_cmp};
 
 /// One repeated field: a phone, an email, an address, a link, a date or a related person.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -184,13 +187,15 @@ pub(crate) fn apple_builtin(label: &str) -> String {
     format!("_$!<{words}>!$_")
 }
 
-/// What "the same value" means for a kind of entry, so reordered, re-escaped or reformatted copies match.
+/// Loose keys for pairing entries of two copies of a card: reordered, re-escaped or reformatted values get the same
+/// key. A key says nothing about whether a value was edited; that is `Sameness`.
 #[allow(clippy::ptr_arg)] // Used as `Fn(&String)` for a list of strings.
 pub(crate) fn phone_key(v: &String) -> String {
+    // Punctuation and spaces do not tell numbers apart; digits, letters and dialing characters do.
     let k: String = v
         .chars()
-        .filter(|c| c.is_ascii_digit() || *c == '+' || *c == 'x' || *c == 'X')
-        .map(|c| c.to_ascii_lowercase())
+        .filter(|c| c.is_alphanumeric() || matches!(c, '+' | '*' | '#' | ',' | ';'))
+        .flat_map(char::to_lowercase)
         .collect();
     if k.is_empty() {
         v.trim().to_lowercase()
@@ -225,5 +230,57 @@ pub(crate) fn related_key(r: &Related) -> String {
     match &r.reference {
         Some(u) => u.trim().to_lowercase(),
         None => r.name.trim().to_string(),
+    }
+}
+
+fn rebase<T>(onto: &[Item<T>], mut list: Vec<Item<T>>, key: &dyn Fn(&T) -> String) -> Vec<Item<T>> {
+    let o2l = match_items(onto, &list, key);
+    let mut origins: Vec<Option<usize>> = vec![None; list.len()];
+    for (i, j) in o2l.iter().enumerate() {
+        if let Some(j) = j {
+            origins[*j] = onto[i].origin;
+        }
+    }
+    for (item, o) in list.iter_mut().zip(origins) {
+        item.origin = o;
+    }
+    list
+}
+
+/// What turns `original` into `edited`'s picture. A link on either side that cannot be compared with data counts as
+/// a change when `edited` holds data, because the data is what can be written.
+fn photo_edit(original: &Card, edited: &Card) -> PhotoEdit {
+    match &edited.contact().photo {
+        None if original.contact().photo.is_none() => PhotoEdit::Keep,
+        None => PhotoEdit::Remove,
+        Some(Photo::Embedded { mime, .. }) => {
+            match (photo_cmp(original, edited), edited.photo_bytes()) {
+                (Sameness::Same, _) | (_, None) => PhotoEdit::Keep,
+                (_, Some(bytes)) => PhotoEdit::Replace {
+                    bytes,
+                    mime: mime.clone().unwrap_or_else(|| "image/jpeg".into()),
+                },
+            }
+        }
+        Some(Photo::Location(_)) => PhotoEdit::Keep,
+    }
+}
+
+impl Form {
+    /// Reopens an edit from its two cards, as a draft holds them: the form that turns `original` into `edited`. Its
+    /// entries carry `original`'s line numbers, so it merges against `original` exactly like the live form did. This
+    /// is the only way to rebuild a form from a draft; `Form::from_card(edited)` carries the wrong line numbers and
+    /// no photo change.
+    pub fn from_draft(original: &Card, edited: &Card) -> Form {
+        let o = Form::from_card(original);
+        let mut f = Form::from_card(edited);
+        f.phones = rebase(&o.phones, f.phones, &phone_key);
+        f.emails = rebase(&o.emails, f.emails, &email_key);
+        f.addresses = rebase(&o.addresses, f.addresses, &address_key);
+        f.urls = rebase(&o.urls, f.urls, &url_key);
+        f.dates = rebase(&o.dates, f.dates, &date_key);
+        f.related = rebase(&o.related, f.related, &related_key);
+        f.photo = photo_edit(original, edited);
+        f
     }
 }

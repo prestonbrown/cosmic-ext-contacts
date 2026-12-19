@@ -4,12 +4,12 @@
 use std::collections::HashSet;
 
 use crate::Card;
-use crate::fold;
 use crate::form::{
     Form, Item, ListKind, PhotoEdit, address_key, date_key, email_key, phone_key, related_key,
     url_key,
 };
-use crate::model::{Address, PartialDate, Photo, Related};
+use crate::model::{Address, PartialDate, Related};
+use crate::sameness::{Sameness, photo_cmp, value_cmp};
 
 /// A field of a form, as named in a clash.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -237,7 +237,7 @@ pub(crate) fn normalized(mut f: Form) -> Form {
         let mut seen: Vec<String> = Vec::new();
         for s in list.iter() {
             let s = s.trim().to_string();
-            if !s.is_empty() && !seen.iter().any(|x| fold(x) == fold(&s)) {
+            if !s.is_empty() && !seen.contains(&s) {
                 seen.push(s);
             }
         }
@@ -300,30 +300,34 @@ impl Cx<'_> {
         show: &dyn Fn(&T) -> String,
     ) -> Vec<Item<T>> {
         let b2t = match_items(base, theirs, key);
-        let same = |a: &Item<T>, b: &Item<T>| {
-            key(&a.value) == key(&b.value) && a.label == b.label && a.preferred == b.preferred
+        let matched_theirs: HashSet<usize> = b2t.iter().flatten().copied().collect();
+        // Theirs holds the entry exactly as the base did.
+        let untouched = |a: &Item<T>, b: &Item<T>| {
+            value_cmp(&a.value, &b.value, key) == Sameness::Same
+                && a.label == b.label
+                && a.preferred == b.preferred
         };
-        // For each theirs item: Some(merged item) or None when it is removed. Unmatched ones pass through.
+        // For each theirs item: Some(merged item), or None when it is removed. Items nobody paired pass through.
         let mut out_for: Vec<Option<Item<T>>> = theirs.iter().cloned().map(Some).collect();
         let mut readded: Vec<Item<T>> = Vec::new();
-        let matched_theirs: HashSet<usize> = b2t.iter().flatten().copied().collect();
+        // Results the merge made from my edit; each may duplicate an entry theirs added on its own.
+        let mut made: Vec<usize> = Vec::new();
 
         for (bi, b) in base.iter().enumerate() {
             let m = mine
                 .iter()
                 .find(|m| m.origin.is_some() && m.origin == b.origin);
-            let tj = b2t[bi];
             let base_line = b.origin.unwrap_or(usize::MAX);
             let fld = |part| Field::Entry {
                 list,
                 base: base_line,
                 part,
             };
-            match (m, tj) {
+            match (m, b2t[bi]) {
                 (None, None) => {}
                 (None, Some(j)) => {
                     let t = &theirs[j];
-                    if same(b, t) {
+                    if untouched(b, t) {
                         out_for[j] = None;
                     } else {
                         let keep = self.choose.contains(&fld(Part::Whole));
@@ -338,7 +342,7 @@ impl Cx<'_> {
                     }
                 }
                 (Some(m), None) => {
-                    if !same(b, m) {
+                    if *m != *b {
                         let keep_mine = !self.choose.contains(&fld(Part::Whole));
                         self.clashes.push(Clash {
                             field: fld(Part::Whole),
@@ -355,10 +359,12 @@ impl Cx<'_> {
                 }
                 (Some(m), Some(j)) => {
                     let t = &theirs[j];
-                    let bv = key(&b.value);
-                    let value = if key(&m.value) == bv {
+                    // Whether I edited is exact equality; whether theirs did is "not provably the same".
+                    let mine_edited = m.value != b.value;
+                    let theirs_edited = value_cmp(&b.value, &t.value, key) != Sameness::Same;
+                    let value = if !mine_edited {
                         t.value.clone()
-                    } else if key(&t.value) == bv || key(&m.value) == key(&t.value) {
+                    } else if !theirs_edited || m.value == t.value {
                         m.value.clone()
                     } else {
                         self.clash(
@@ -380,6 +386,9 @@ impl Cx<'_> {
                         &t.preferred,
                         |p| p.to_string(),
                     );
+                    if mine_edited || m.label != b.label || m.preferred != b.preferred {
+                        made.push(j);
+                    }
                     out_for[j] = Some(Item {
                         origin: t.origin,
                         value,
@@ -390,29 +399,50 @@ impl Cx<'_> {
             }
         }
 
-        // Entries added in the form; one that theirs added too is the same entry.
-        let mut added: Vec<Item<T>> = Vec::new();
+        // An entry theirs added that equals what my edit made is the same entry: keep one, with either preference.
+        let twin_of = |out_for: &[Option<Item<T>>], it: &Item<T>, skip: Option<usize>| {
+            theirs.iter().enumerate().position(|(u, t)| {
+                !matched_theirs.contains(&u)
+                    && Some(u) != skip
+                    && out_for[u].is_some()
+                    && key(&t.value) == key(&it.value)
+                    && t.label == it.label
+            })
+        };
+        for j in made {
+            let Some(it) = out_for[j].clone() else {
+                continue;
+            };
+            if let Some(u) = twin_of(&out_for, &it, Some(j)) {
+                let pref = out_for[u].as_ref().is_some_and(|t| t.preferred);
+                if let Some(x) = out_for[j].as_mut() {
+                    x.preferred |= pref;
+                }
+                out_for[u] = None;
+            }
+        }
+        let mut pending: Vec<Item<T>> = readded;
         for m in mine {
             let known = m.origin.is_some() && base.iter().any(|b| b.origin == m.origin);
-            if known {
-                continue;
-            }
-            let twin = theirs.iter().enumerate().any(|(j, t)| {
-                !matched_theirs.contains(&j) && key(&t.value) == key(&m.value) && t.label == m.label
-            });
-            if !twin {
-                added.push(Item {
+            if !known {
+                pending.push(Item {
                     origin: None,
                     ..m.clone()
                 });
             }
         }
-        out_for
-            .into_iter()
-            .flatten()
-            .chain(readded)
-            .chain(added)
-            .collect()
+        let mut added: Vec<Item<T>> = Vec::new();
+        for it in pending {
+            match twin_of(&out_for, &it, None) {
+                Some(u) => {
+                    if let Some(t) = out_for[u].as_mut() {
+                        t.preferred |= it.preferred;
+                    }
+                }
+                None => added.push(it),
+            }
+        }
+        out_for.into_iter().flatten().chain(added).collect()
     }
 
     fn entry_part<V: Clone + PartialEq>(
@@ -428,14 +458,13 @@ impl Cx<'_> {
 }
 
 fn merge_set(base: &[String], mine: &[String], theirs: &[String]) -> Vec<String> {
-    let has = |l: &[String], s: &String| l.iter().any(|x| fold(x) == fold(s));
     let mut out: Vec<String> = theirs
         .iter()
-        .filter(|s| !has(base, s) || has(mine, s))
+        .filter(|s| !base.contains(s) || mine.contains(s))
         .cloned()
         .collect();
     for s in mine {
-        if !has(base, s) && !has(&out, s) {
+        if !base.contains(s) && !out.contains(s) {
             out.push(s.clone());
         }
     }
@@ -443,7 +472,8 @@ fn merge_set(base: &[String], mine: &[String], theirs: &[String]) -> Vec<String>
 }
 
 /// Pairs each base item with the item of `other` that is the same entry: same value and label, then same value,
-/// then same label among those left, in order.
+/// then a label that only one item on each side still has. Anything else stays unpaired, so a deleted entry is never
+/// taken for an edited one.
 pub(crate) fn match_items<T>(
     base: &[Item<T>],
     other: &[Item<T>],
@@ -451,18 +481,13 @@ pub(crate) fn match_items<T>(
 ) -> Vec<Option<usize>> {
     let mut taken = vec![false; other.len()];
     let mut out: Vec<Option<usize>> = vec![None; base.len()];
-    for pass in 0..3 {
+    for pass in 0..2 {
         for (i, b) in base.iter().enumerate() {
             if out[i].is_some() {
                 continue;
             }
             let found = other.iter().enumerate().position(|(j, o)| {
-                !taken[j]
-                    && match pass {
-                        0 => key(&o.value) == key(&b.value) && o.label == b.label,
-                        1 => key(&o.value) == key(&b.value),
-                        _ => o.label == b.label,
-                    }
+                !taken[j] && key(&o.value) == key(&b.value) && (pass == 1 || o.label == b.label)
             });
             if let Some(j) = found {
                 taken[j] = true;
@@ -470,30 +495,35 @@ pub(crate) fn match_items<T>(
             }
         }
     }
-    out
-}
-
-/// Whether two cards hold the same picture as far as anyone can tell: a link and embedded data cannot be compared,
-/// because EDS swaps one for the other.
-pub(crate) fn photo_same(a: &Card, b: &Card) -> bool {
-    match (&a.contact().photo, &b.contact().photo) {
-        (None, None) => true,
-        (Some(Photo::Embedded { .. }), Some(Photo::Embedded { .. })) => {
-            a.photo_bytes() == b.photo_bytes()
+    for (i, b) in base.iter().enumerate() {
+        if out[i].is_some() {
+            continue;
         }
-        (Some(Photo::Location(x)), Some(Photo::Location(y))) => x == y,
-        (Some(_), Some(_)) => true,
-        _ => false,
+        let same_base = base
+            .iter()
+            .enumerate()
+            .filter(|(k, x)| out[*k].is_none() && x.label == b.label)
+            .count();
+        let left: Vec<usize> = other
+            .iter()
+            .enumerate()
+            .filter(|(j, o)| !taken[*j] && o.label == b.label)
+            .map(|(j, _)| j)
+            .collect();
+        if same_base == 1 && left.len() == 1 {
+            taken[left[0]] = true;
+            out[i] = Some(left[0]);
+        }
     }
+    out
 }
 
 fn merge_photo(cx: &mut Cx<'_>, base: &Card, theirs: &Card, mine: &PhotoEdit) -> PhotoEdit {
     if *mine == PhotoEdit::Keep {
         return PhotoEdit::Keep;
     }
-    let their_has = theirs.contact().photo.is_some();
     let already = match mine {
-        PhotoEdit::Remove => !their_has,
+        PhotoEdit::Remove => theirs.contact().photo.is_none(),
         PhotoEdit::Replace { bytes, .. } => {
             theirs.photo_bytes().as_deref() == Some(bytes.as_slice())
         }
@@ -502,7 +532,8 @@ fn merge_photo(cx: &mut Cx<'_>, base: &Card, theirs: &Card, mine: &PhotoEdit) ->
     if already {
         return PhotoEdit::Keep;
     }
-    if photo_same(base, theirs) {
+    // Only a picture provably unchanged since the base lets my change through.
+    if photo_cmp(base, theirs) == Sameness::Same {
         return mine.clone();
     }
     let text = match mine {

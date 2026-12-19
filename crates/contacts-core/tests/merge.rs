@@ -228,7 +228,7 @@ fn groups_combine_as_sets() {
 }
 
 #[test]
-fn a_photo_change_against_a_photo_change_clashes_and_a_moved_photo_does_not() {
+fn a_photo_change_against_another_picture_clashes() {
     let with_photo = BASE.replace(
         "NOTE:hello",
         "NOTE:hello\r\nPHOTO;ENCODING=b;TYPE=JPEG:AQIDBA==",
@@ -236,18 +236,32 @@ fn a_photo_change_against_a_photo_change_clashes_and_a_moved_photo_does_not() {
     let b = Card::parse(&with_photo);
     let mut mine = Form::from_card(&b);
     mine.photo = PhotoEdit::Remove;
-    // EDS moved the picture to a file: the same picture, so the removal goes through.
+    let other = Card::parse(&with_photo.replace("AQIDBA==", "BQYHCA=="));
+    let m = merge(&b, &mine, &other);
+    assert_eq!(m.clashes.len(), 1);
+    assert_eq!(m.clashes[0].field, Field::Photo);
+}
+
+#[test]
+fn a_photo_that_became_a_file_link_cannot_be_compared_so_my_change_clashes() {
+    let with_photo = BASE.replace(
+        "NOTE:hello",
+        "NOTE:hello\r\nPHOTO;ENCODING=b;TYPE=JPEG:AQIDBA==",
+    );
+    let b = Card::parse(&with_photo);
+    let mut mine = Form::from_card(&b);
+    mine.photo = PhotoEdit::Remove;
     let moved = Card::parse(&with_photo.replace(
         "PHOTO;ENCODING=b;TYPE=JPEG:AQIDBA==",
         "PHOTO;VALUE=uri:file:///home/x/photo.jpg",
     ));
     let m = merge(&b, &mine, &moved);
-    assert!(m.is_clean());
-    assert!(m.apply(&moved).contact().photo.is_none());
-    let other = Card::parse(&with_photo.replace("AQIDBA==", "BQYHCA=="));
-    let m = merge(&b, &mine, &other);
     assert_eq!(m.clashes.len(), 1);
     assert_eq!(m.clashes[0].field, Field::Photo);
+    // A link that is the same on both sides is the same picture.
+    let mut mine = Form::from_card(&moved);
+    mine.photo = PhotoEdit::Remove;
+    assert!(merge(&moved, &mine, &moved).is_clean());
 }
 
 #[test]

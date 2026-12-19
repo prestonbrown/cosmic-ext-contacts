@@ -167,13 +167,31 @@ impl<'a> Cx<'a> {
 
     // ---- scalar fields ----
 
+    /// The lines of every property with this name.
+    fn lines_named(&self, name: &str) -> Vec<usize> {
+        let mut out = Vec::new();
+        self.doc.for_each_prop(|i, p| {
+            if p.is(name) {
+                out.push(i);
+            }
+        });
+        out
+    }
+
+    fn delete_all(&mut self, name: &str) {
+        for i in self.lines_named(name) {
+            self.delete_line(i);
+        }
+    }
+
     fn set_simple(&mut self, name: &str, line: Option<usize>, old: &str, new: &str) {
         let new = new.trim();
         if new == old {
             return;
         }
         match (line, new.is_empty()) {
-            (Some(i), true) => self.delete_line(i),
+            // Every line of a single-value property goes, or the next one would show through.
+            (Some(_), true) => self.delete_all(name),
             (Some(i), false) => match self.raw(i) {
                 Some(mut rl) => {
                     rl.set_text(&escape(new, self.version), self.version);
@@ -295,6 +313,13 @@ impl<'a> Cx<'a> {
                     let mut rl = self.raw(i).unwrap_or_else(|| RawLine::new(None, "N"));
                     rl.set_text(&value, self.version);
                     self.rewrite(i, &rl);
+                    if new == crate::model::NameParts::default() {
+                        for l in self.lines_named("N") {
+                            if l != i {
+                                self.delete_line(l);
+                            }
+                        }
+                    }
                 }
                 None => {
                     let rl = self.text_line("N", &value);
@@ -314,7 +339,7 @@ impl<'a> Cx<'a> {
                 .join(";");
             let empty = org_name.is_empty() && units.is_empty();
             match (c.lines.organization, empty) {
-                (Some(i), true) => self.delete_line(i),
+                (Some(_), true) => self.delete_all("ORG"),
                 (Some(i), false) => {
                     let mut rl = self.raw(i).unwrap_or_else(|| RawLine::new(None, "ORG"));
                     rl.set_text(&value, self.version);
@@ -338,6 +363,7 @@ impl<'a> Cx<'a> {
             if let Some(i) = existing {
                 self.delete_line(i);
             }
+            self.delete_all("BDAY");
             return;
         };
         let enc = date_enc(&d, self.version);
@@ -414,13 +440,29 @@ impl<'a> Cx<'a> {
         label: &Label,
     ) -> Option<Vec<u8>> {
         let group = rl.group().map(|g| g.to_ascii_lowercase());
-        let label_line = group.as_ref().and_then(|g| {
+        let mut label_line = group.as_ref().and_then(|g| {
             let grp = self.groups.get(g)?;
             grp.lines
                 .iter()
                 .find(|(_, n)| n == "X-ABLABEL")
                 .map(|(l, _)| *l)
         });
+        // Another property in the group shares its label: this line moves to a group of its own and the label stays.
+        let shared = group.as_ref().is_some_and(|g| {
+            self.groups.get(g).is_some_and(|grp| {
+                grp.lines.iter().any(|(l, n)| {
+                    Some(*l) != idx
+                        && n != "X-ABLABEL"
+                        && n != "X-ABADR"
+                        && !self.plan.is_deleted(*l)
+                })
+            })
+        });
+        if shared {
+            let g = self.new_group();
+            rl.set_group(&g);
+            label_line = None;
+        }
         rl.tokens.retain(|t| !crate::document::is_android_custom(t));
         rl.filter_types(|w| !NON_LABEL_TYPES.contains(&w));
         let words = if label.custom {
@@ -487,11 +529,12 @@ impl<'a> Cx<'a> {
                 self.delete_line(i);
             }
         }
+        let mut seen: HashSet<usize> = HashSet::new();
         for want in wanted {
-            let cur = want
-                .origin
-                .and_then(|o| current.iter().find(|c| c.origin == Some(o)));
-            let (Some(cur), Some(i)) = (cur, want.origin) else {
+            // A second entry with the same origin is a copy: it is new.
+            let origin = want.origin.filter(|o| seen.insert(*o));
+            let cur = origin.and_then(|o| current.iter().find(|c| c.origin == Some(o)));
+            let (Some(cur), Some(i)) = (cur, origin) else {
                 self.new_entry(spec, want);
                 continue;
             };
@@ -572,12 +615,7 @@ impl<'a> Cx<'a> {
             self.set_merged("NICKNAME", &c.lines.nicknames.clone(), v);
         }
         let cats = clean(&f.categories);
-        let same_cats = cats.len() == c.categories.len()
-            && cats
-                .iter()
-                .zip(&c.categories)
-                .all(|(a, b)| crate::fold(a) == crate::fold(b));
-        if !same_cats {
+        if cats != c.categories {
             let v = (!cats.is_empty()).then(|| {
                 cats.iter()
                     .map(|n| escape(n, ver))

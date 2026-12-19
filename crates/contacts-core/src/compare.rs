@@ -1,13 +1,16 @@
-//! Whether a card holds an edit, judged by meaning: reordered parameters, other escaping, a photo turned into a
-//! link and `X-EVOLUTION-*` lines coming and going do not matter; a value that is not there does.
+//! Whether a card holds an edit, judged by meaning where EDS is known to rewrite and exactly everywhere else.
+//!
+//! A phone number may come back with other punctuation, a photo as a link to a file, and `X-EVOLUTION-*` lines may
+//! come and go: those do not matter. A value that is not there does, and so does a value that cannot be told from
+//! the old one (`Sameness::Unknown`): it counts as missing, so the draft stays.
 
 use crate::Card;
-use crate::fold;
 use crate::form::{
     Form, Item, ListKind, address_key, date_key, email_key, phone_key, related_key, url_key,
 };
-use crate::merge::{Field, Part, normalized, photo_same};
+use crate::merge::{Field, Part, normalized};
 use crate::model::Photo;
+use crate::sameness::{Sameness, photo_cmp};
 
 /// The fields of `edited` (changed from `original`) that `current` does not hold. Empty means the edit is there.
 /// For a repeated entry, `Field::Entry::base` is the line of the entry in `edited`.
@@ -86,9 +89,8 @@ pub fn edit_missing(original: &Card, edited: &Card, current: &Card) -> Vec<Field
             &c.categories,
         ),
     ] {
-        let has = |l: &[String], s: &String| l.iter().any(|x| fold(x) == fold(s));
-        let lost_add = el.iter().any(|s| !has(ol, s) && !has(cl, s));
-        let lost_remove = ol.iter().any(|s| !has(el, s) && has(cl, s));
+        let lost_add = el.iter().any(|s| !ol.contains(s) && !cl.contains(s));
+        let lost_remove = ol.iter().any(|s| !el.contains(s) && cl.contains(s));
         if lost_add || lost_remove {
             missing.push(field);
         }
@@ -158,21 +160,25 @@ fn chk<T: PartialEq>(missing: &mut Vec<Field>, f: Field, o: &T, e: &T, c: &T) {
     }
 }
 
+/// Whether `current` holds the picture change from `original` to `edited`.
 fn photo_held(original: &Card, edited: &Card, current: &Card) -> bool {
-    if photo_same(original, edited) {
+    if photo_cmp(original, edited) == Sameness::Same {
         return true;
     }
-    match (&edited.contact().photo, &current.contact().photo) {
-        (None, None) => true,
-        (None, Some(_)) | (Some(_), None) => false,
-        (Some(Photo::Embedded { .. }), Some(Photo::Embedded { .. })) => {
-            edited.photo_bytes() == current.photo_bytes()
-        }
-        (Some(_), Some(_)) => true,
+    match photo_cmp(edited, current) {
+        Sameness::Same => true,
+        Sameness::Different => false,
+        // The current picture is a file link that may or may not hold the edited data. It is only evidence of the
+        // edit when the original had no picture, or the link is not the original's own.
+        Sameness::Unknown => match (&original.contact().photo, &current.contact().photo) {
+            (None, _) => true,
+            (Some(Photo::Location(a)), Some(Photo::Location(b))) => a.trim() != b.trim(),
+            _ => false,
+        },
     }
 }
 
-fn list_missing<T>(
+fn list_missing<T: Clone + PartialEq>(
     out: &mut Vec<Field>,
     list: ListKind,
     o: &[Item<T>],
@@ -180,31 +186,63 @@ fn list_missing<T>(
     c: &[Item<T>],
     key: &dyn Fn(&T) -> String,
 ) {
-    let keys = |l: &[Item<T>]| -> Vec<(String, String)> {
-        l.iter()
-            .map(|i| (key(&i.value), i.label.name.to_lowercase()))
+    let exact = |a: &Item<T>, b: &Item<T>| {
+        a.value == b.value && a.label == b.label && a.preferred == b.preferred
+    };
+    let loose = |a: &Item<T>, b: &Item<T>| key(&a.value) == key(&b.value) && a.label == b.label;
+    let loose_pref = |a: &Item<T>, b: &Item<T>| loose(a, b) && a.preferred == b.preferred;
+    let diff = |x: &[Item<T>], y: &[Item<T>]| -> Vec<Item<T>> {
+        let mut rest: Vec<&Item<T>> = y.iter().collect();
+        x.iter()
+            .filter(|i| match rest.iter().position(|r| exact(i, r)) {
+                Some(p) => {
+                    rest.remove(p);
+                    false
+                }
+                None => true,
+            })
+            .cloned()
             .collect()
     };
-    let (ok, ek, ck) = (keys(o), keys(e), keys(c));
-    let count = |l: &[(String, String)], k: &(String, String)| l.iter().filter(|x| *x == k).count();
-    let mut seen: Vec<&(String, String)> = Vec::new();
-    for k in ok.iter().chain(ek.iter()) {
-        if seen.contains(&k) {
-            continue;
+    let adds = diff(e, o);
+    let removes = diff(o, e);
+    let mut cur: Vec<&Item<T>> = c.iter().collect();
+    // Entries the edit left alone use up their own copies first, so a duplicate counts as a second entry.
+    for k in diff(e, &adds) {
+        if let Some(p) = cur.iter().position(|x| exact(&k, x)) {
+            cur.remove(p);
         }
-        seen.push(k);
-        if count(&ok, k) != count(&ek, k) && count(&ck, k) != count(&ek, k) {
-            let line = e
-                .iter()
-                .zip(&ek)
-                .find(|(_, x)| *x == k)
-                .and_then(|(i, _)| i.origin)
-                .unwrap_or(usize::MAX);
-            out.push(Field::Entry {
-                list,
-                base: line,
-                part: Part::Whole,
-            });
+    }
+    let mut pending: Vec<&Item<T>> = Vec::new();
+    for a in &adds {
+        match cur.iter().position(|x| exact(a, x)) {
+            Some(p) => {
+                cur.remove(p);
+            }
+            None => pending.push(a),
+        }
+    }
+    let mut report = |i: &Item<T>| {
+        out.push(Field::Entry {
+            list,
+            base: i.origin.unwrap_or(usize::MAX),
+            part: Part::Whole,
+        });
+    };
+    for a in pending {
+        // A loose match is accepted only when the edit changed more than punctuation; otherwise the card cannot
+        // show whether the edit or the old value is what it holds.
+        let formatting_only = removes.iter().any(|r| loose_pref(r, a));
+        match cur.iter().position(|x| loose_pref(a, x)) {
+            Some(p) if !formatting_only => {
+                cur.remove(p);
+            }
+            _ => report(a),
+        }
+    }
+    for r in &removes {
+        if cur.iter().any(|x| loose(r, x)) {
+            report(r);
         }
     }
 }

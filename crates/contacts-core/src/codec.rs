@@ -48,11 +48,14 @@ fn single_byte(v: &[u8]) -> String {
 }
 
 /// Bytes to text. Valid UTF-8 is taken as UTF-8 whatever the label says, because exports mislabel it. Anything
-/// else reads as a single-byte Western set (the label says which, and all of them read the same way here).
-pub fn decode_bytes(v: &[u8], _charset: Option<&[u8]>) -> String {
+/// else is read in the character set the label names, or as Windows-1252 when there is no usable label.
+pub fn decode_bytes(v: &[u8], charset: Option<&[u8]>) -> String {
     match std::str::from_utf8(v) {
         Ok(s) => s.to_string(),
-        Err(_) => single_byte(v),
+        Err(_) => match charset.and_then(encoding_rs::Encoding::for_label) {
+            Some(enc) => enc.decode_without_bom_handling(v).0.into_owned(),
+            None => single_byte(v),
+        },
     }
 }
 

@@ -167,13 +167,17 @@ pub(crate) fn address_spec<'s>() -> Spec<'s, Address> {
                 &a.postal_code,
                 &a.country,
             ];
-            Enc::text(
-                parts
-                    .iter()
-                    .map(|p| escape(p.trim(), v))
-                    .collect::<Vec<_>>()
-                    .join(";"),
-            )
+            Enc {
+                // A 4.0 `LABEL` parameter holds the old address text.
+                remove: vec!["LABEL"],
+                ..Enc::text(
+                    parts
+                        .iter()
+                        .map(|p| escape(p.trim(), v))
+                        .collect::<Vec<_>>()
+                        .join(";"),
+                )
+            }
         },
     }
 }

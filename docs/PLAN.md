@@ -69,9 +69,12 @@ Repeated entries match by value and label, not position. Separate parts combine:
 an entry's label against its value.
 
 **Checking a save.** `edit_missing(original, edited, current) -> Vec<Field>` lists what `edited` changed from
-`original` that `current` does not hold; `edit_present` is true when it is empty. It judges by meaning (parameter
-order, escaping, a photo turned into a link, `X-EVOLUTION-*` lines do not matter) and never accepts a lost value.
-For a repeated entry `Field::Entry::base` is the line in `edited`.
+`original` that `current` does not hold; `edit_present` is true when it is empty. Plain text, names, dates, labels,
+preferred flags, categories and nicknames must match exactly. A phone, email, link or address may come back with other
+punctuation or case and still count, unless the edit itself only changed punctuation: then the card cannot show
+whether the old or the new value is there, and the edit counts as missing. A picture that is a `file:` link where
+data was expected is also unknown, so missing, unless the original had no picture or a different link. `X-EVOLUTION-*`
+lines and parameter order never matter. For a repeated entry `Field::Entry::base` is the line in `edited`.
 
 **Before sending.** `repair(&Card) -> Card` is step 3 of Saving: drops `X-EVOLUTION-E164` from phones, writes
 `https\:` as `https:`, writes `data:` photos as `PHOTO;ENCODING=b;TYPE=…`. Unchanged bytes if nothing needs it.
@@ -82,10 +85,22 @@ and `delete(book, contact)`. `Draft { book_uid, contact_uid, state: DraftState, 
 temporary name and renamed. A cut-off, damaged or foreign file is an `Err` (or a `problems` entry), never a panic,
 never deleted; `save` over one moves it aside as `*.damaged-*`. `delete` removes only a valid draft of that card.
 
+**Reopening a draft.** `Form::from_draft(&original, &edited)` is the only way to turn a draft back into a form. It
+gives entries the line numbers of `original`, so `merge(&original, &form, &theirs)` behaves exactly like the live
+form did, and it carries the picture change. `Form::from_card(&edited)` does neither and must not be used for this.
+
 **Undo.** `Undo::new(&before, &after)` then `undo.against(&current) -> Merged`: the revert as a merge against the
 card as it is now, so it cannot overwrite a later change. A photo is restored only when `before` held embedded data.
 
 ## Decisions
+
+- One rule decides whether two values are the same: same, different or unknown (`sameness.rs`). Loose keys only
+  pair entries between two copies of a card. Whether something was edited is exact equality. Unknown is never taken
+  as "present" and never as "nobody edited it": a merge reports a clash, a save check reports the edit missing.
+- A picture edit merges only against a picture provably unchanged since the base. A base picture that is data and
+  a current picture that is a `file:` link is unknown, so it clashes.
+- Text in a character set other than UTF-8 is decoded with `encoding_rs` by its label (Windows-1252 without one).
+  A line that is rewritten is written as UTF-8.
 
 - `Contact::lines` records the document line behind each part of the contact (`Lines`); the form and `apply` use it.
 - Not editable through the form: messaging (IMPP and `X-JABBER`-style), social profiles, mailing-list members, group

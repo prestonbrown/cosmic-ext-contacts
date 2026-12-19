@@ -298,6 +298,7 @@ fn apple_label(text: &str) -> Option<String> {
         "workfax" => "work fax".into(),
         "otherfax" => "other fax".into(),
         "homepage" => "home page".into(),
+        "domesticpartner" => "domestic partner".into(),
         other => other.to_string(),
     })
 }
@@ -403,11 +404,14 @@ fn strip_scheme<'a>(v: &'a str, scheme: &str) -> &'a str {
 
 /// `tel:+1-555-0180;ext=12` reads `+1-555-0180 x12`.
 fn phone_value(p: &Prop<'_>) -> String {
-    let t = p.text();
-    let t = strip_scheme(t.trim(), "tel:");
+    let text = p.text();
+    let t = strip_scheme(text.trim(), "tel:");
+    let is_uri = t.len() != text.trim().len();
     match t.split_once(";ext=") {
-        Some((n, ext)) => format!("{n} x{ext}"),
-        None => t.split(';').next().unwrap_or("").to_string(),
+        Some((n, ext)) if is_uri => format!("{n} x{ext}"),
+        // Parameters of a tel: URI are not part of the number; in plain text a semicolon is.
+        None if is_uri => t.split(';').next().unwrap_or("").to_string(),
+        _ => t.to_string(),
     }
 }
 
