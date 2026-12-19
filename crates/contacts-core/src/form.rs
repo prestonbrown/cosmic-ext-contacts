@@ -232,12 +232,50 @@ pub(crate) fn related_key(r: &Related) -> String {
     }
 }
 
+/// Gives the entries of an edited card the origins of the original's entries they came from. A strict match
+/// (same key and label) settles most; `apply` writes edits in place, so what is left over is paired by order: first
+/// within a label, then across labels, each only when both sides have the same number left, because anything else
+/// could be a deletion and an addition as well as an edit.
 fn rebase<T>(onto: &[Item<T>], mut list: Vec<Item<T>>, key: &dyn Fn(&T) -> String) -> Vec<Item<T>> {
     let o2l = match_items(onto, &list, key);
     let mut origins: Vec<Option<usize>> = vec![None; list.len()];
+    let mut taken = vec![false; list.len()];
     for (i, j) in o2l.iter().enumerate() {
         if let Some(j) = j {
             origins[*j] = onto[i].origin;
+            taken[*j] = true;
+        }
+    }
+    let mut left_o: Vec<usize> = (0..onto.len()).filter(|i| o2l[*i].is_none()).collect();
+    let mut left_l: Vec<usize> = (0..list.len()).filter(|j| !taken[*j]).collect();
+    let mut labels: Vec<Label> = Vec::new();
+    for i in &left_o {
+        if !labels.contains(&onto[*i].label) {
+            labels.push(onto[*i].label.clone());
+        }
+    }
+    for lab in &labels {
+        let os: Vec<usize> = left_o
+            .iter()
+            .copied()
+            .filter(|i| onto[*i].label == *lab)
+            .collect();
+        let ls: Vec<usize> = left_l
+            .iter()
+            .copied()
+            .filter(|j| list[*j].label == *lab)
+            .collect();
+        if os.len() == ls.len() {
+            for (i, j) in os.iter().zip(&ls) {
+                origins[*j] = onto[*i].origin;
+            }
+            left_o.retain(|x| !os.contains(x));
+            left_l.retain(|x| !ls.contains(x));
+        }
+    }
+    if left_o.len() == left_l.len() {
+        for (i, j) in left_o.iter().zip(&left_l) {
+            origins[*j] = onto[*i].origin;
         }
     }
     for (item, o) in list.iter_mut().zip(origins) {
