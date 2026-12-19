@@ -524,6 +524,39 @@ mod tests {
     }
 
     #[test]
+    fn a_related_reference_is_looked_up_in_the_cards_own_book() {
+        let d = dir(&[
+            ("q", "a", "FN:Ann\r\nRELATED;TYPE=friend:urn:uuid:b\r\n"),
+            ("q", "b", "FN:Bea\r\n"),
+            ("p", "b", "FN:Other Bea\r\n"),
+        ]);
+        let v = view(&d, "q", "a", ALL);
+        assert_eq!(
+            v.fields[0].click,
+            Some(Launch::Show(ContactId::new("q", "b")))
+        );
+    }
+
+    #[test]
+    fn a_related_name_matches_without_case_or_accents() {
+        let d = dir(&[
+            ("p", "a", "FN:Ann\r\nRELATED;TYPE=friend: jose  TEST\r\n"),
+            ("p", "b", "FN:Jos\u{e9} Test\r\n"),
+        ]);
+        let v = view(&d, "p", "a", ALL);
+        assert_eq!(v.fields[0].click, None, "inner spaces are not folded");
+        let d = dir(&[
+            ("p", "a", "FN:Ann\r\nRELATED;TYPE=friend: JOSE test \r\n"),
+            ("p", "b", "FN:Jos\u{e9} Test\r\n"),
+        ]);
+        let v = view(&d, "p", "a", ALL);
+        assert_eq!(
+            v.fields[0].click,
+            Some(Launch::Show(ContactId::new("p", "b")))
+        );
+    }
+
+    #[test]
     fn a_mailing_list_shows_its_members_and_opens_known_ones() {
         let d = dir(&[
             (
