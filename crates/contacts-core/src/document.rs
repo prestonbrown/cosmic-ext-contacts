@@ -39,7 +39,7 @@ pub struct Prop<'a> {
     pub value: &'a [u8],
 }
 
-fn eol_len(body_and_eol: &[u8]) -> usize {
+pub(crate) fn eol_len(body_and_eol: &[u8]) -> usize {
     if body_and_eol.ends_with(b"\r\n") {
         2
     } else if body_and_eol.ends_with(b"\n") || body_and_eol.ends_with(b"\r") {
@@ -50,7 +50,7 @@ fn eol_len(body_and_eol: &[u8]) -> usize {
 }
 
 /// The first colon outside double quotes.
-fn colon(line: &[u8]) -> Option<usize> {
+pub(crate) fn colon(line: &[u8]) -> Option<usize> {
     let mut quoted = false;
     for (i, &b) in line.iter().enumerate() {
         match b {
@@ -62,7 +62,7 @@ fn colon(line: &[u8]) -> Option<usize> {
     None
 }
 
-fn has_word(hay: &[u8], needle: &[u8]) -> bool {
+pub(crate) fn has_word(hay: &[u8], needle: &[u8]) -> bool {
     hay.windows(needle.len())
         .any(|w| w.eq_ignore_ascii_case(needle))
 }
@@ -165,7 +165,7 @@ impl Document {
 
 /// Joins the physical lines of one logical line. A fold may fall inside a multi-byte character, so this works on
 /// bytes.
-fn unfold(line: &[u8]) -> Cow<'_, [u8]> {
+pub(crate) fn unfold(line: &[u8]) -> Cow<'_, [u8]> {
     let first_end = line.iter().position(|&b| b == b'\n' || b == b'\r');
     let Some(first_end) = first_end else {
         return Cow::Borrowed(line);
@@ -197,7 +197,7 @@ fn unfold(line: &[u8]) -> Cow<'_, [u8]> {
     Cow::Owned(out)
 }
 
-fn split_unquoted(head: &[u8], sep: u8) -> Vec<&[u8]> {
+pub(crate) fn split_unquoted(head: &[u8], sep: u8) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let (mut start, mut quoted) = (0, false);
     for (i, &b) in head.iter().enumerate() {
@@ -336,7 +336,7 @@ impl<'a> Prop<'a> {
 }
 
 /// Android writes a custom label as one parameter: `X-Custom(CHARSET=UTF-8,ENCODING=QUOTED-PRINTABLE,B=C3=BCro)`.
-fn is_android_custom(p: &[u8]) -> bool {
+pub(crate) fn is_android_custom(p: &[u8]) -> bool {
     p.len() > 9 && p[..9].eq_ignore_ascii_case(b"X-Custom(") && p.ends_with(b")")
 }
 
@@ -351,7 +351,7 @@ pub fn android_custom_label(p: &Param<'_>) -> Option<String> {
     Some(codec::decode_text(label, qp, None))
 }
 
-fn unquote(v: &[u8]) -> &[u8] {
+pub(crate) fn unquote(v: &[u8]) -> &[u8] {
     if v.len() >= 2 && v[0] == b'"' && v[v.len() - 1] == b'"' {
         &v[1..v.len() - 1]
     } else {

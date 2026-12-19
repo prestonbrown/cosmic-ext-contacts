@@ -1,0 +1,226 @@
+//! The editable form of a card: what a person changes, with no lines or bytes in it.
+//!
+//! A form is made from a card, changed by the interface, and given back to `apply` (write it into a card),
+//! `merge` (combine it with a newer card) or `edit_missing` (check whether a card holds it). Repeated entries carry
+//! the document line they were read from (`origin`), which is how an edit finds its line; new entries have none.
+
+use crate::Card;
+use crate::model::{
+    Address, Contact, Label, Labeled, NameParts, Organization, PartialDate, Related,
+};
+
+/// One repeated field: a phone, an email, an address, a link, a date or a related person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item<T> {
+    /// The document line this entry was read from; None for an entry added in the form.
+    pub origin: Option<usize>,
+    pub value: T,
+    pub label: Label,
+    pub preferred: bool,
+}
+
+impl<T> Item<T> {
+    pub fn new(value: T, label: Label) -> Item<T> {
+        Item {
+            origin: None,
+            value,
+            label,
+            preferred: false,
+        }
+    }
+}
+
+/// What to do with the photo.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum PhotoEdit {
+    #[default]
+    Keep,
+    Remove,
+    /// New image data and its type, such as `image/jpeg`.
+    Replace {
+        bytes: Vec<u8>,
+        mime: String,
+    },
+}
+
+/// The repeated fields of a form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ListKind {
+    Phones,
+    Emails,
+    Addresses,
+    Urls,
+    Dates,
+    Related,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Form {
+    pub name: NameParts,
+    pub nicknames: Vec<String>,
+    pub organization: Organization,
+    pub title: String,
+    pub role: String,
+    pub phones: Vec<Item<String>>,
+    pub emails: Vec<Item<String>>,
+    pub addresses: Vec<Item<Address>>,
+    pub urls: Vec<Item<String>>,
+    pub birthday: Option<PartialDate>,
+    pub dates: Vec<Item<PartialDate>>,
+    pub related: Vec<Item<Related>>,
+    pub notes: String,
+    pub categories: Vec<String>,
+    pub photo: PhotoEdit,
+}
+
+fn entries<T: Clone>(list: &[Labeled<T>], lines: &[usize]) -> Vec<Item<T>> {
+    list.iter()
+        .enumerate()
+        .map(|(i, l)| Item {
+            origin: lines.get(i).copied(),
+            value: l.value.clone(),
+            label: l.label.clone(),
+            preferred: l.preferred,
+        })
+        .collect()
+}
+
+impl Form {
+    pub fn from_card(card: &Card) -> Form {
+        Form::from_contact(card.contact())
+    }
+
+    pub(crate) fn from_contact(c: &Contact) -> Form {
+        Form {
+            name: c.name.clone(),
+            nicknames: c.nicknames.clone(),
+            organization: c.organization.clone(),
+            title: c.title.clone(),
+            role: c.role.clone(),
+            phones: entries(&c.phones, &c.lines.phones),
+            emails: entries(&c.emails, &c.lines.emails),
+            addresses: entries(&c.addresses, &c.lines.addresses),
+            urls: entries(&c.urls, &c.lines.urls),
+            birthday: c.birthday,
+            dates: entries(&c.dates, &c.lines.dates),
+            related: entries(&c.related, &c.lines.related),
+            notes: c.notes.clone(),
+            categories: c.categories.clone(),
+            photo: PhotoEdit::Keep,
+        }
+    }
+}
+
+const PHONE_LABELS: [&str; 10] = [
+    "mobile", "home", "work", "main", "home fax", "work fax", "fax", "pager", "iphone", "other",
+];
+const PLACE_LABELS: [&str; 3] = ["home", "work", "other"];
+const DATE_LABELS: [&str; 2] = ["anniversary", "other"];
+const RELATED_LABELS: [&str; 14] = [
+    "spouse",
+    "partner",
+    "child",
+    "parent",
+    "mother",
+    "father",
+    "brother",
+    "sister",
+    "friend",
+    "manager",
+    "assistant",
+    "relative",
+    "domestic partner",
+    "other",
+];
+
+/// The built-in labels a form offers for a field, besides Custom. Each is a `Label::known` name.
+pub fn label_choices(kind: ListKind) -> &'static [&'static str] {
+    match kind {
+        ListKind::Phones => &PHONE_LABELS,
+        ListKind::Emails | ListKind::Addresses | ListKind::Urls => &PLACE_LABELS,
+        ListKind::Dates => &DATE_LABELS,
+        ListKind::Related => &RELATED_LABELS,
+    }
+}
+
+/// The TYPE words that write a built-in label on a line, or None when the label has no TYPE form and goes in an
+/// `itemN.X-ABLabel` line instead.
+pub(crate) fn type_words(kind: ListKind, label: &str) -> Option<&'static [&'static str]> {
+    match kind {
+        ListKind::Phones => Some(match label {
+            "mobile" => &["CELL"],
+            "home" => &["HOME"],
+            "work" => &["WORK"],
+            "main" => &["MAIN"],
+            "home fax" => &["HOME", "FAX"],
+            "work fax" => &["WORK", "FAX"],
+            "fax" => &["FAX"],
+            "pager" => &["PAGER"],
+            "iphone" => &["IPHONE"],
+            "other" => &["OTHER"],
+            _ => return None,
+        }),
+        ListKind::Emails | ListKind::Addresses | ListKind::Urls => Some(match label {
+            "home" => &["HOME"],
+            "work" => &["WORK"],
+            "other" => &["OTHER"],
+            _ => return None,
+        }),
+        ListKind::Dates | ListKind::Related => None,
+    }
+}
+
+/// Apple's spelling of a built-in label: `_$!<HomeFax>!$_`.
+pub(crate) fn apple_builtin(label: &str) -> String {
+    let words: String = label
+        .split(' ')
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        })
+        .collect();
+    format!("_$!<{words}>!$_")
+}
+
+/// What "the same value" means for a kind of entry, so reordered, re-escaped or reformatted copies match.
+pub(crate) fn phone_key(v: &String) -> String {
+    let k: String = v
+        .chars()
+        .filter(|c| c.is_ascii_digit() || *c == '+' || *c == 'x' || *c == 'X')
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if k.is_empty() {
+        v.trim().to_lowercase()
+    } else {
+        k
+    }
+}
+
+pub(crate) fn email_key(v: &String) -> String {
+    v.trim().to_lowercase()
+}
+
+pub(crate) fn url_key(v: &String) -> String {
+    let t = v.trim().replace("\\:", ":");
+    match t.find("://") {
+        Some(i) => format!("{}{}", t[..i].to_lowercase(), &t[i..]),
+        None => t,
+    }
+}
+
+pub(crate) fn address_key(a: &Address) -> String {
+    a.parts_for_key()
+}
+
+pub(crate) fn date_key(d: &PartialDate) -> String {
+    d.to_string()
+}
+
+pub(crate) fn related_key(r: &Related) -> String {
+    match &r.reference {
+        Some(u) => u.trim().to_lowercase(),
+        None => r.name.trim().to_string(),
+    }
+}

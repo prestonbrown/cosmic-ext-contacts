@@ -1,18 +1,34 @@
 //! The vCard document, the contact model read from it, search and sorting. No UI and no D-Bus.
 
+mod apply;
 mod codec;
 mod collate;
+mod compare;
 mod directory;
 mod document;
+mod draft;
+mod form;
+mod merge;
 mod model;
+mod plan;
+mod repair;
 mod search;
+mod undo;
+mod write;
 
+pub use apply::{apply, new_card};
 pub use collate::{Heading, fold};
+pub use compare::{edit_missing, edit_present};
 pub use directory::{
     Applied, Batch, ContactId, Directory, Entry, Hit, MatchField, Row, Scope, SortOrder,
 };
 pub use document::{Document, Param, Prop};
+pub use draft::{Draft, DraftError, DraftState, Drafts, Listing, Problem};
+pub use form::{Form, Item, ListKind, PhotoEdit, label_choices};
+pub use merge::{Clash, Field, Merged, Part, merge, merge_choosing};
 pub use model::*;
+pub use repair::repair;
+pub use undo::Undo;
 
 /// One vCard: the document with every line kept, and the contact read from it.
 #[derive(Clone, Debug)]
