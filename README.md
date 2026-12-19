@@ -49,7 +49,7 @@ contacts EDS saved are still shown.
 ## Install
 
 On Ubuntu 24.04, Debian 13 or another system that uses .deb packages, download
-`cosmic-ext-contacts_0.1.0_amd64.deb` (or `arm64`) from the [releases page](https://github.com/prestonbrown/cosmic-ext-contacts/releases)
+`cosmic-ext-contacts_0.1.0_amd64.deb` from the [releases page](https://github.com/prestonbrown/cosmic-ext-contacts/releases)
 and install it:
 
 ```sh
