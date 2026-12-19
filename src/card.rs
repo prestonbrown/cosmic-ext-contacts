@@ -1,9 +1,7 @@
 //! What the card pane shows for a contact: which fields, in which order, and what a click on each one opens.
 //! Pure data; `app.rs` turns it into widgets.
 
-use contacts_core::{
-    Contact, ContactId, Directory, Entry, Kind, NameSource, PartialDate, Related, Scope, fold,
-};
+use contacts_core::{Contact, ContactId, Directory, Entry, Kind, NameSource, PartialDate, Related};
 
 use crate::actions::{self, Handlers, Launch, MapChoice};
 use crate::fl;
@@ -115,16 +113,7 @@ pub fn resolve_related(dir: &Directory, book: &str, r: &Related) -> Option<Conta
             return Some(same);
         }
     }
-    let wanted = fold(r.name.trim());
-    if wanted.is_empty() {
-        return None;
-    }
-    let mut found = dir
-        .search(&r.name, Scope::All)
-        .into_iter()
-        .filter(|h| fold(&h.entry.contact().display_name) == wanted);
-    let first = found.next()?;
-    found.next().is_none().then(|| first.entry.id().clone())
+    dir.only_named(&r.name).map(|e| e.id().clone())
 }
 
 fn field(kind: FieldKind, label: &str, text: &str, click: Option<Launch>) -> Field {
