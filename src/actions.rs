@@ -133,6 +133,12 @@ pub fn parse_phone(text: &str) -> Option<Phone> {
         return None;
     }
     let (main, ext) = split_extension(t);
+    // `+44 (0)20`: the zero in parentheses is dialed only without the country code.
+    let main = if main.starts_with('+') {
+        main.replacen("(0)", "", 1)
+    } else {
+        main.to_string()
+    };
     let mut number = String::new();
     let mut keys = 0;
     let mut letters = 0;
@@ -341,6 +347,8 @@ mod tests {
             ("555-0100;ext=12", Some("tel:5550100;ext=12")),
             ("555-0100 #12", Some("tel:5550100;ext=12")),
             ("*123#", Some("tel:*123%23")),
+            ("+44 (0)20 7946 0000", Some("tel:+442079460000")),
+            ("(0)20 7946 0000", Some("tel:02079460000")),
             ("911", Some("tel:911")),
             ("555 0100 / 555 0200", None),
             ("555 0100, 555 0200", None),
