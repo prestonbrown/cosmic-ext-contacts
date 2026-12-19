@@ -798,7 +798,7 @@ fn field_row<'a>(app: &App, i: usize, f: &Field) -> Element<'a, Message> {
     let shown = app.hovered() == Some(i);
     let copy = button::icon(icon::from_name("edit-copy-symbolic").size(16))
         .tooltip(fl!("copy"))
-        .on_press(Message::Launch(crate::actions::copy(&f.text)))
+        .on_press(Message::Launch(crate::actions::copy(&f.raw)))
         .class(copy_class(shown));
     let r = row::with_capacity(2)
         .align_y(Alignment::Center)
