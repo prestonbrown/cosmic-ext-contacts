@@ -2,6 +2,7 @@ struct Rig {
     dir: PathBuf,
     open_port: u16,
     /// Set when started with `--proxy`: the port the "dav" book connects to.
+    #[allow(dead_code)]
     proxy_port: Option<u16>,
 }
 
@@ -46,6 +47,19 @@ impl Rig {
                 .then(|| port("RIG_PROXY_PORT")),
             dir,
         }
+    }
+
+    /// Stops the test before any call, read or write, unless EDS is the rig's own: a scratch folder with
+    /// the marker, a bus inside it, and no sign of the live session.
+    fn assert_private(&self) {
+        let name = self.dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("contacts-rig-"), "not a rig folder: {name}");
+        assert!(self.dir.join(".contacts-rig-scratch").is_file(), "no scratch marker");
+        let bus = self.bus();
+        assert!(bus.starts_with(&format!("unix:path={}/", self.dir.display())), "{bus}");
+        assert!(!bus.contains("/run/user/"), "the bus looks like the live one: {bus}");
+        assert_ne!(Some(bus), std::env::var("DBUS_SESSION_BUS_ADDRESS").ok());
+        assert!(self.dir.join("home").is_dir() && self.dir.join("config").is_dir());
     }
 
     fn bus(&self) -> String {
@@ -341,6 +355,7 @@ struct Session {
 
 impl Session {
     fn new(rig: &Rig) -> Session {
+        rig.assert_private();
         let logs = Logs::default();
         Session {
             handle: eds::start(rig.config(&logs)),

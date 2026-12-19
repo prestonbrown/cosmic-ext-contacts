@@ -742,9 +742,18 @@ async fn book_session_inner(
                     });
                 }
             }
-            Got::BookError(Some(Ok(_))) => {
-                ctx.log.line("book error signal");
-                ctx.update(uid, |e| e.watch.error = true);
+            Got::BookError(Some(Ok(m))) => {
+                // A server's own HTTP answer to an upload means it was reached and said no.
+                let rejection = m
+                    .body()
+                    .deserialize::<String>()
+                    .is_ok_and(|t| t.contains("HTTP error code"));
+                ctx.log
+                    .line(&format!("book error signal http_rejection={rejection}"));
+                ctx.update(uid, |e| {
+                    e.watch.errors += 1;
+                    e.watch.rejections += u32::from(rejection);
+                });
             }
             Got::BookError(_) => return Ok(Ended::NameLost),
             Got::Props(Some(Err(_))) | Got::View(Some(Err(_))) => return Ok(Ended::NameLost),

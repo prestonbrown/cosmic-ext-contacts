@@ -18,7 +18,7 @@ use crate::bus::{CardWrite, Failure, call, get_property, write_call};
 use crate::log::Log;
 use crate::steps::{
     Action, DeleteJob, DeleteOutcome, Input, Matcher, RefreshWatch, Refreshed, SaveJob,
-    SaveOutcome, is_clean,
+    SaveOutcome, is_clean, is_rejected,
 };
 use crate::worker::{Link, Shared, list_sources};
 
@@ -52,6 +52,7 @@ impl Interrupted for Refreshed {
         Refreshed {
             clean: false,
             online: false,
+            rejected: false,
         }
     }
 }
@@ -131,6 +132,7 @@ impl WriteReq {
             WriteReq::Refresh { reply, .. } => reply.send(Refreshed {
                 clean: false,
                 online: false,
+                rejected: false,
             }),
         }
     }
@@ -185,22 +187,25 @@ async fn writer_loop(env: Env, rx: Receiver<WriteReq>) {
 
 /// True for errors that mean the book or EDS is going away or coming back, where waiting can help.
 fn transient(code: &str) -> bool {
-    [
-        "ServiceUnknown",
-        "NoReply",
-        "Disconnected",
-        "UnknownObject",
-        "NameHasNoOwner",
-        "timeout",
-        "io",
-    ]
-    .iter()
-    .any(|t| code.contains(t))
+    code == "io"
+        || code == "timeout"
+        || [
+            "ServiceUnknown",
+            "NoReply",
+            "Disconnected",
+            "UnknownObject",
+            "UnknownMethod",
+            "UnknownInterface",
+            "NameHasNoOwner",
+        ]
+        .iter()
+        .any(|t| code.contains(t))
 }
 
+/// EDS's "no such contact" error: `E_BOOK_CLIENT_ERROR_CONTACT_NOT_FOUND`, code 1 of the book client
+/// quark, which D-Bus carries as an unmapped GError name.
 fn not_found(code: &str) -> bool {
-    let lower = code.to_ascii_lowercase();
-    lower.contains("notfound") || lower.contains("not-found") || lower.contains("not_found")
+    code.ends_with("e_2dbook_2dclient_2derror_2dquark.Code1")
 }
 
 impl Env {
@@ -344,6 +349,7 @@ impl Env {
             return Refreshed {
                 clean: false,
                 online: false,
+                rejected: false,
             };
         };
         if let Some(e) = self.shared.borrow_mut().books.get_mut(book) {
@@ -379,13 +385,19 @@ impl Env {
         .unwrap_or(false);
         let connection = self.connection_status(&conn, book).await;
         let clean = is_clean(returned, watch, online, &connection);
+        let rejected = is_rejected(returned, watch, online, &connection);
         self.log.line(&format!(
-            "refresh finished ms={} returned={returned} progress_empty={} error={} online={online} connection={connection} clean={clean}",
+            "refresh finished ms={} returned={returned} progress_empty={} errors={} rejections={} online={online} connection={connection} clean={clean} rejected={rejected}",
             t.elapsed().as_millis(),
             watch.progress_empty,
-            watch.error
+            watch.errors,
+            watch.rejections
         ));
-        Refreshed { clean, online }
+        Refreshed {
+            clean,
+            online,
+            rejected,
+        }
     }
 
     fn watch(&self, book: &str) -> RefreshWatch {

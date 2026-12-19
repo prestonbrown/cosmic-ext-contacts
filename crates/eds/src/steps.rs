@@ -58,8 +58,19 @@ pub enum DeleteOutcome {
 /// What the worker found out about a refresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refreshed {
+    /// The design's clean refresh (see [`is_clean`]).
     pub clean: bool,
     pub online: bool,
+    /// Not clean only because the server answered an upload with an HTTP error: the book is online and
+    /// connected, and every error signal was such an answer. The server was reached and said no.
+    pub rejected: bool,
+}
+
+impl Refreshed {
+    /// True when the refresh reached the server and the server's answer about unsent cards is final.
+    pub fn settled(&self) -> bool {
+        self.clean || self.rejected
+    }
 }
 
 /// What the worker saw during one `Refresh` call.
@@ -67,14 +78,26 @@ pub struct Refreshed {
 pub struct RefreshWatch {
     /// A view sent `Progress` with an empty message.
     pub progress_empty: bool,
-    /// The book sent an `Error` signal.
-    pub error: bool,
+    /// How many `Error` signals the book sent.
+    pub errors: u32,
+    /// How many of them were a server's HTTP answer ("HTTP error code 400").
+    pub rejections: u32,
 }
 
 /// The design's clean refresh: `Refresh` returned, a view sent an empty `Progress`, the book sent no
 /// `Error`, `Online` is true and the source is `connected`.
 pub fn is_clean(returned: bool, watch: RefreshWatch, online: bool, connection: &str) -> bool {
-    returned && watch.progress_empty && !watch.error && online && connection == "connected"
+    returned && watch.progress_empty && watch.errors == 0 && online && connection == "connected"
+}
+
+/// The refresh was not clean only because the server refused uploads with HTTP answers.
+pub fn is_rejected(returned: bool, watch: RefreshWatch, online: bool, connection: &str) -> bool {
+    returned
+        && watch.progress_empty
+        && watch.errors > 0
+        && watch.errors == watch.rejections
+        && online
+        && connection == "connected"
 }
 
 /// The next step of a job.
@@ -98,6 +121,45 @@ pub enum Input {
     /// The reply to a write call; `Err` holds a short code.
     Replied(Result<(), String>),
     Refreshed(Refreshed),
+}
+
+/// Every property line of a card, unfolded, with its parameters sorted, and the lines sorted. EDS
+/// reorders parameters between the view and a direct read, so two texts of one card can differ.
+fn canonical(card: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for raw in card.split('\n') {
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        if let Some(more) = raw.strip_prefix([' ', '\t']) {
+            if let Some(last) = lines.last_mut() {
+                last.push_str(more);
+            }
+        } else if !raw.is_empty() {
+            lines.push(raw.to_string());
+        }
+    }
+    for l in &mut lines {
+        if let Some((head, value)) = l.split_once(':') {
+            let mut parts = head.split(';');
+            let name = parts.next().unwrap_or("").to_ascii_uppercase();
+            let mut params: Vec<&str> = parts.collect();
+            params.sort_unstable();
+            let mut out = name;
+            for p in params {
+                out.push(';');
+                out.push_str(p);
+            }
+            out.push(':');
+            out.push_str(value);
+            *l = out;
+        }
+    }
+    lines.sort_unstable();
+    lines
+}
+
+/// True when the two texts are one card, apart from the order of lines and parameters.
+pub fn same_card(a: &str, b: &str) -> bool {
+    canonical(a) == canonical(b)
 }
 
 /// The value of the `X-EVOLUTION-WEBDAV-ETAG` line, which EDS puts on cards of CardDAV books. Folded
@@ -211,6 +273,10 @@ impl SaveJob {
         (job, Action::Read)
     }
 
+    fn is_original(&self, card: &str) -> bool {
+        self.original.as_deref().is_some_and(|o| same_card(o, card))
+    }
+
     fn is_new(&self) -> bool {
         self.original.is_none()
     }
@@ -244,7 +310,7 @@ impl SaveJob {
             (Phase::ReadFirst, Input::Card(Err(reason))) => Done(SaveOutcome::NotSaved { reason }),
             (Phase::ReadFirst, Input::Card(Ok(None))) => Done(SaveOutcome::DeletedElsewhere),
             (Phase::ReadFirst, Input::Card(Ok(Some(now)))) => {
-                if Some(&now) != self.original.as_ref() {
+                if !self.is_original(&now) {
                     Done(SaveOutcome::Changed { newer: now })
                 } else {
                     self.phase = Phase::Writing;
@@ -259,7 +325,7 @@ impl SaveJob {
             (Phase::ReadBack, Input::Card(Err(reason))) => Done(SaveOutcome::Unknown { reason }),
             (Phase::ReadBack, Input::Card(Ok(found))) => self.read_back(found),
             (Phase::Settling(card), Input::Refreshed(r)) => {
-                if r.clean {
+                if r.settled() {
                     self.phase = Phase::ReadSettled;
                     Read
                 } else {
@@ -283,7 +349,7 @@ impl SaveJob {
             (Phase::ProbeRead, Input::Card(Ok(Some(now)))) => {
                 if etag_of(&now) != self.sent_etag && (self.matcher)(&self.edited, &now) {
                     Done(SaveOutcome::Saved { card: now })
-                } else if Some(&now) != self.original.as_ref() {
+                } else if !self.is_original(&now) {
                     Done(SaveOutcome::Changed { newer: now })
                 } else {
                     Done(self.not_saved())
@@ -390,7 +456,7 @@ impl DeleteJob {
     fn unchanged(&self, now: &str) -> bool {
         match (etag_of(&self.seen), etag_of(now)) {
             (Some(a), Some(b)) if self.remote => a == b,
-            _ => self.seen == now,
+            _ => same_card(&self.seen, now),
         }
     }
 
@@ -484,6 +550,7 @@ mod tests {
         Input::Refreshed(Refreshed {
             clean: true,
             online: true,
+            rejected: false,
         })
     }
 
@@ -491,6 +558,7 @@ mod tests {
         Input::Refreshed(Refreshed {
             clean: false,
             online: false,
+            rejected: false,
         })
     }
 
@@ -838,6 +906,16 @@ mod tests {
     }
 
     #[test]
+    fn cards_equal_up_to_the_order_of_parameters_and_lines_are_one_card() {
+        let a = "BEGIN:VCARD\r\nTEL;X-E=1,\"+1\";TYPE=CELL:+1 555\r\nFN:A\r\nEND:VCARD";
+        let b = "BEGIN:VCARD\r\nFN:A\r\nTEL;TYPE=CELL;X-E=1,\"+1\":+1 555\r\nEND:VCARD\r\n";
+        assert!(same_card(a, b));
+        assert!(!same_card(a, &b.replace("+1 555", "+1 556")));
+        assert!(!same_card(a, &b.replace("TYPE=CELL", "TYPE=HOME")));
+        assert!(same_card("A:1\r\nB:x\r\n y\r\n", "B:xy\r\nA:1"));
+    }
+
+    #[test]
     fn a_folded_etag_is_joined() {
         let c = "BEGIN:VCARD\r\nX-EVOLUTION-WEBDAV-ETAG:abcd\r\n efgh\r\nFN:X\r\nEND:VCARD";
         assert_eq!(etag_of(c).as_deref(), Some("abcdefgh"));
@@ -861,7 +939,8 @@ mod tests {
     fn a_clean_refresh_needs_every_condition() {
         let good = RefreshWatch {
             progress_empty: true,
-            error: false,
+            errors: 0,
+            rejections: 0,
         };
         assert!(is_clean(true, good, true, "connected"));
         assert!(!is_clean(false, good, true, "connected"));
@@ -876,16 +955,68 @@ mod tests {
         ));
         assert!(!is_clean(
             true,
-            RefreshWatch {
-                error: true,
-                ..good
-            },
+            RefreshWatch { errors: 1, ..good },
             true,
             "connected"
         ));
         assert!(!is_clean(true, good, false, "connected"));
         assert!(!is_clean(true, good, true, "disconnected"));
         assert!(!is_clean(true, good, true, ""));
+    }
+
+    #[test]
+    fn a_refresh_is_rejected_only_when_every_error_was_the_servers_answer() {
+        let w = RefreshWatch {
+            progress_empty: true,
+            errors: 2,
+            rejections: 2,
+        };
+        assert!(is_rejected(true, w, true, "connected"));
+        assert!(!is_clean(true, w, true, "connected"));
+        // One error that was not an HTTP answer, such as a refused connection.
+        assert!(!is_rejected(
+            true,
+            RefreshWatch { rejections: 1, ..w },
+            true,
+            "connected"
+        ));
+        assert!(!is_rejected(
+            true,
+            RefreshWatch {
+                errors: 0,
+                rejections: 0,
+                ..w
+            },
+            true,
+            "connected"
+        ));
+        assert!(!is_rejected(true, w, false, "connected"));
+        assert!(!is_rejected(true, w, true, "awaiting-credentials"));
+        assert!(!is_rejected(
+            true,
+            RefreshWatch {
+                progress_empty: false,
+                ..w
+            },
+            true,
+            "connected"
+        ));
+        assert!(!is_rejected(false, w, true, "connected"));
+    }
+
+    #[test]
+    fn a_new_card_the_server_answers_with_an_error_is_refused_and_its_local_copy_removed() {
+        let (mut j, _) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
+        j.step(Input::Replied(Ok(())));
+        let mine = card(None, "222");
+        assert_eq!(j.step(found(mine.clone())), Action::Refresh);
+        let rejected = Input::Refreshed(Refreshed {
+            clean: false,
+            online: true,
+            rejected: true,
+        });
+        assert_eq!(j.step(rejected), Action::Read);
+        assert_eq!(j.step(found(mine)), Action::Remove("u1".into()));
     }
 
     fn delete(remote: bool) -> (DeleteJob, Action<DeleteOutcome>) {
@@ -905,7 +1036,8 @@ mod tests {
         assert_eq!(
             j.step(Input::Refreshed(Refreshed {
                 clean: false,
-                online: true
+                online: true,
+                rejected: false
             })),
             Action::Done(DeleteOutcome::Failed {
                 reason: "not-synced".into()

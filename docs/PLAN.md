@@ -26,9 +26,39 @@ Left for later: everything under Editing, undo and failed saves; groups other th
   headings, and the ranked rows of a search. It is plain data with no threads.
 - **`eds`** runs on its own thread and sends events over a channel: books found, changed or gone (`Book { uid, name,
   account, writable, status }`), cards added, changed or removed in batches as vCard text, a book's first load
-  finished, EDS missing, EDS back. It writes nothing to any book: no create, modify or remove call exists in the crate.
+  finished, EDS missing, EDS back. In M1 it wrote nothing to any book; M2 adds the write calls (see M2: editing).
 - Neither crate depends on the other. The app connects them.
 
 ## Budgets
 
 The Performance goals in DESIGN.md that apply to a viewer. Search over 5,000 contacts: under 5 ms in `contacts-core`.
+
+## M2: editing
+
+### `eds` write interface (branch `eds-write`)
+
+Everything is on `eds::Handle`; each call returns a `Receiver` that gets exactly one answer, and a request whose
+worker stops first is answered `Interrupted`. Writes run on per-book tasks of the worker thread, so events keep
+flowing while a save waits. Writes of one book run in order; books run side by side. Write calls have no short
+time limit (`Config::write_timeout`, 300 s). `ModifyContacts`, `CreateContacts` and `RemoveContacts` always carry
+the fail-on-conflict flag; there is no way to pass a flag. Creates go one card at a time.
+
+- `save(Save { book, original: Option<String>, edited, matcher }) -> Receiver<SaveOutcome>`. `original` is the card
+  as EDS delivered it when editing began (None for a new card); `edited` is the full card to write, ETag line
+  unchanged, with a UID. `matcher(intended, stored)` says whether every change of `intended` is in `stored`; it is
+  supplied by the caller (contacts-core's comparison). The steps are `steps.rs`: read, write, read back, decide.
+  The call's reply is never used.
+- `verify(Save)`: the same decision from a read-back, writing nothing. Call it for a card shown as waiting to sync,
+  after the book comes back online or the book's cards change.
+- `delete(book, seen) -> Receiver<DeleteOutcome>`: `seen` is the card the user saw. Refreshes first (server books),
+  refuses offline, refuses if the card changed since `seen`, removes, and checks it is gone.
+- `read_card(book, uid) -> Receiver<Result<Option<String>, String>>`; `refresh_book(book) -> Receiver<Refreshed>`.
+- `SaveOutcome`: `Saved { card }`, `WaitingToSync { card }`, `RefusedByServer { card, local_copy_removed }` (for a
+  new card EDS's copy was removed so the book can sync; keep the draft), `ReplacedByNewer { newer }`,
+  `DeletedElsewhere`, `NotSaved { reason }` (nothing written; reason is a short error code),
+  `Changed { newer }` (the card changed after editing began, or the server refused the write because it has a
+  newer card: nothing of ours was written; merge with `newer`), `Unknown { reason }` (could not read back),
+  `Interrupted`. Every outcome except `Saved` keeps the draft.
+- `DeleteOutcome`: `Deleted`, `AlreadyGone`, `Changed { newer }`, `Offline`, `Failed { reason }`, `Interrupted`.
+- `steps::{SaveJob, DeleteJob, is_clean, is_rejected, same_card, etag_of}` are public and pure, for tests.
+- Test rigs: `tools/test-eds.sh test` runs the read tests, then the write tests side by side (about 105 s).

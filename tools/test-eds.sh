@@ -31,7 +31,8 @@
 #   test-eds.sh run [start options] -- PROGRAM ARGS...
 #                                      start, run PROGRAM with the private environment, stop.
 #                                      Example: test-eds.sh run -- busctl --user list
-#   test-eds.sh test [cargo test args] the EDS crate's rig tests (each starts its own rig)
+#   test-eds.sh test [cargo test args] the EDS crate's rig tests (each starts its own rig): the read tests one
+#                                      at a time, then the write tests (WRITE_TEST_THREADS, default 6) side by side
 #
 # The scratch folder must be named contacts-rig-* and carry a marker file; every command checks that
 # HOME and every XDG folder are inside it. Missing EDS, D-Bus, Python with gi or Radicale fails with
@@ -504,7 +505,10 @@ cmd_test() {
     check_tools
     cd "$REPO"
     # cargo and the rigs it starts keep the real HOME; every rig makes its own scratch folder.
-    exec cargo test -p eds --features rig --test rig "$@" -- --test-threads=1
+    # The read tests measure timing and run one at a time; the write tests each have their own EDS
+    # and run side by side.
+    cargo test -p eds --features rig --test rig "$@" -- --test-threads=1
+    cargo test -p eds --features rig --test write_rig "$@" -- --test-threads="${WRITE_TEST_THREADS:-6}"
 }
 
 case "${1:-}" in

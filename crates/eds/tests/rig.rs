@@ -19,7 +19,6 @@ use futures_lite::future;
 
 include!("common/shared.rs");
 
-
 fn cpu_ticks() -> u64 {
     let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
     let rest = &stat[stat.rfind(')').unwrap() + 2..];
