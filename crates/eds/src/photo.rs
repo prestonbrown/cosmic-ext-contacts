@@ -229,6 +229,23 @@ mod tests {
     }
 
     #[test]
+    fn a_web_link_is_not_fetched() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        server.set_nonblocking(true).unwrap();
+        let link = format!("http://{}/photo.png", server.local_addr().unwrap());
+        let s = Scratch::new("nofetch");
+        assert_eq!(
+            read_photo_in(&s.roots(), &link, 100),
+            Err(PhotoError::NotLocal)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(
+            server.accept().is_err(),
+            "something connected to the photo's server"
+        );
+    }
+
+    #[test]
     fn files_outside_the_folders_are_refused() {
         let s = Scratch::new("outside");
         let p = s.0.join("elsewhere/secret.txt");

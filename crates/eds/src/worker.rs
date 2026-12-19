@@ -766,28 +766,32 @@ fn send_cards(
     changed: Vec<String>,
     removed: Vec<String>,
 ) {
-    let size = ctx.cfg.batch_size.max(1);
-    for chunk in added.chunks(size) {
-        ctx.emit(Event::Cards(CardBatch {
-            book: book.to_string(),
-            added: chunk.to_vec(),
-            ..Default::default()
-        }));
+    for event in card_events(book, added, changed, removed, ctx.cfg.batch_size) {
+        ctx.emit(event);
     }
-    for chunk in changed.chunks(size) {
-        ctx.emit(Event::Cards(CardBatch {
+}
+
+fn card_events(
+    book: &str,
+    added: Vec<String>,
+    changed: Vec<String>,
+    removed: Vec<String>,
+    size: usize,
+) -> Vec<Event> {
+    let size = size.max(1);
+    let batch = |added: &[String], changed: &[String], removed: &[String]| {
+        Event::Cards(CardBatch {
             book: book.to_string(),
-            changed: chunk.to_vec(),
-            ..Default::default()
-        }));
-    }
-    for chunk in removed.chunks(size) {
-        ctx.emit(Event::Cards(CardBatch {
-            book: book.to_string(),
-            removed: chunk.to_vec(),
-            ..Default::default()
-        }));
-    }
+            added: added.to_vec(),
+            changed: changed.to_vec(),
+            removed: removed.to_vec(),
+        })
+    };
+    let mut out = Vec::new();
+    out.extend(added.chunks(size).map(|c| batch(c, &[], &[])));
+    out.extend(changed.chunks(size).map(|c| batch(&[], c, &[])));
+    out.extend(removed.chunks(size).map(|c| batch(&[], &[], c)));
+    out
 }
 
 #[cfg(test)]
@@ -812,6 +816,45 @@ mod tests {
             Some("org.gnome.evolution.dataserver.Sources12")
         );
         assert_eq!(pick_name(&n, BOOKS_PREFIX), None);
+    }
+
+    fn strings(l: &[&str]) -> Vec<String> {
+        l.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn cards_go_out_in_batches_of_one_kind_added_first() {
+        let events = card_events(
+            "b",
+            strings(&["a1", "a2", "a3"]),
+            strings(&["c1"]),
+            strings(&["r1", "r2", "r3"]),
+            2,
+        );
+        let batch = |added: &[&str], changed: &[&str], removed: &[&str]| {
+            Event::Cards(CardBatch {
+                book: "b".into(),
+                added: strings(added),
+                changed: strings(changed),
+                removed: strings(removed),
+            })
+        };
+        assert_eq!(
+            events,
+            vec![
+                batch(&["a1", "a2"], &[], &[]),
+                batch(&["a3"], &[], &[]),
+                batch(&[], &["c1"], &[]),
+                batch(&[], &[], &["r1", "r2"]),
+                batch(&[], &[], &["r3"]),
+            ]
+        );
+        assert!(card_events("b", vec![], vec![], vec![], 2).is_empty());
+        // A size of zero still makes progress.
+        assert_eq!(
+            card_events("b", strings(&["a1", "a2"]), vec![], vec![], 0).len(),
+            2
+        );
     }
 
     #[test]
