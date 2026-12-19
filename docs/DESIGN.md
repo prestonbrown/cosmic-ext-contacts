@@ -1,0 +1,466 @@
+# Constellation design
+
+Constellation (`cosmic-ext-constellation`, working name) is a contacts app for the COSMIC™ desktop, with the
+scope of macOS Contacts. A small panel applet for quick lookup comes with it.
+
+Status: draft for review, 2026-12-18. Nothing is built.
+
+## Intent
+
+COSMIC has no contacts app. Contacts reach the machine through online accounts and Evolution Data Server
+(EDS), but nothing in COSMIC shows or edits them. Sextant can find a person and start an email, and
+stops there.
+
+It is for people who keep contacts in Google, Nextcloud, another CardDAV service or only on this computer,
+and want to look up, fix and tidy them without a browser or GNOME's apps.
+
+**The app comes first, then the applet.** The applet needs the same reading code, and its "Open card" needs
+an app to open. Editing is the part that can lose data, so it is proven first.
+
+## Goals
+
+1. **Never lose an edit.** A save that fails, conflicts or waits offline is always visible and recoverable.
+2. **Never damage a card.** Fields the app does not understand survive every save.
+3. **Daily parity with macOS Contacts** over two releases (table below).
+4. **Looks like COSMIC**: libcosmic widgets, the user's theme, font and density.
+5. **Fast with 5,000 contacts**, with the numbers under Performance goals.
+
+## Non-goals
+
+- Syncing. EDS does that.
+- Mail, chat or calls: actions open the app the user already has.
+- Customer tracking, or looking people up on the web.
+- A calendar. That is a later project (see Code shared with Sextant).
+
+## Name
+
+The other apps are Sextant, Faro, Astrograph, Meridian and Previewer. A quick search on 2026-12-18 (Flathub,
+crates.io, GitHub, Debian package names), not a trademark search:
+
+| Name | Meaning | Clashes found |
+|---|---|---|
+| Constellation | A named group of stars | A Flathub app of the same name (data acquisition), the `constellation` crate, a Kubernetes distribution |
+| **Asterism** (suggested) | A small, familiar group of stars | Nothing on Flathub. Crate name taken; small GitHub projects |
+| Almagest | Ptolemy's star catalog | Nothing on Flathub. Crate name taken; small GitHub projects |
+| Planisphere | A dial that finds stars | Nothing on Flathub, crate name free. Several star-chart apps use it |
+
+## Features compared with macOS Contacts
+
+macOS column: Contacts User Guide for macOS 27. R1 is the first release, R2 the second.
+
+| macOS Contacts | Here | When |
+|---|---|---|
+| All contacts, search, card view | Same | R1 |
+| Several accounts, default account for new cards | Same; accounts are added in Online Accounts | R1 |
+| Add, edit, delete; custom labels; person or company | Same | R1 |
+| Field actions: mail, call, message, map | Mail, web, map, copy. Call and message only when an installed app handles `tel:` or `sms:` | R1 |
+| Pictures | Show, replace, remove, crop to a square | R1 |
+| Lists | Groups, stored as vCard categories | R1 |
+| vCard import and export | Same, with a preview before import | R1 |
+| My Card | Pick a card, pinned at the top | R1 |
+| Birthdays, dates, related people | Shown and edited. A related name opens its card if there is one match | R1 |
+| Open a card in its own window | Same | R2 |
+| Look for duplicates, merge cards | Same, with a side-by-side review | R2 |
+| Link cards from different accounts | Same; links are kept on this computer | R2 |
+| Smart lists | Smart groups, kept on this computer | R2 |
+| Share a contact, leave out private fields | Save or mail a .vcf, or show a QR code | R2 |
+| New-card template, name order, sorting | Sorting and name order in R1, template in R2 | R1, R2 |
+| Upcoming birthdays in Calendar | A birthdays list in the applet; the calendar project takes over | R2 |
+| Print labels, envelopes, lists | A plain list first; labels if asked for | Later |
+| Network directories, lists inside lists | If asked for | Later |
+| Ringtones, Memoji, shared posters, Siri | None | Not doing |
+
+## Window layout
+
+Default size 1080 × 720, minimum 360 × 480.
+
+```
+┌ Header: [≡] File Edit View          [🔍 Search]        [+ New]  ─ □ ✕ ┐
+├───────────────┬──────────────────────┬────────────────────────────────┤
+│ All contacts  │ ★ Alex Example (Me)  │   (photo)  Jamie Sample        │
+│               │ A                    │   Example Co · Engineer        │
+│ ACCOUNTS      │ ◯ Ann Placeholder    │   [Mail] [Call] [Map]   [Edit] │
+│ Personal      │   Example Co         │                                │
+│ Work  🔒      │ J                    │   mobile   555 0100      ⧉     │
+│ This computer │ ● Jamie Sample       │   work     jamie@x.example  ✉  │
+│               │   Example Co         │   home     1 Main St       ⌖   │
+│ GROUPS        │                      │   birthday April 2             │
+│ Book club  12 │                      │   Groups   Book club           │
+│               │                      │   Saved in Personal            │
+└───────────────┴──────────────────────┴────────────────────────────────┘
+```
+
+- **Sidebar, 240 px** (`nav_bar`): All contacts, each address book, then groups with counts. A lock marks a
+  read-only book, a warning icon one that cannot sync. Dropping contacts on a group adds them to it.
+- **List, 300 px**: one row per card with photo or initials, name, and company. Letter headings,
+  type-to-jump, multiple selection. Search covers the selected sidebar item and matches name, nickname,
+  company, address, phone digits and notes.
+- **Card, the rest**: empty fields are hidden. Clicking a value runs its action; a copy button appears on
+  hover and on keyboard focus. "Saved in" names the account.
+- **With several cards selected**: the card pane shows the count, with Export, Add to group and Delete.
+
+| Width | Layout |
+|---|---|
+| 960 px and up | Three panes |
+| 648–959 px | List and card. The sidebar opens over the list from [≡] |
+| Below 648 px | One pane at a time: list, then card with a Back button. The sidebar is an overlay |
+
+libcosmic's own condensed mode starts below 648 px (nav bar 280 + 8 + content 360, in `core.rs`). The 960 px
+step is the app's.
+
+| State | What the user sees |
+|---|---|
+| Loading | The window at once, with the list filling as batches arrive. "Loading contacts…" only after 300 ms |
+| No contacts | "No contacts yet", with New contact, Import and Add an online account |
+| No account | Not an error. The built-in book is called "This computer" and works at once |
+| No search results | "No matches in Book club", with a button to search all contacts |
+| Read-only book | Lock in the sidebar. The card has no Edit, and offers "Copy to another account" |
+| Account needs sign-in | A banner naming the account, with Open Online Accounts. Cached cards still show |
+| EDS missing or not answering | "Contacts service isn't available", what to install, and Try again |
+
+Widgets to use, all present in the libcosmic checkout Sextant builds against: `nav_bar`, `menu`,
+`search_input`, `context_menu`, `context_drawer` (settings, import preview), `dialog`, `toaster` (a toast
+can carry an action button), `warning`, `settings`, `dropdown`, `calendar`, `dnd_destination`. The contact
+list needs a custom choice: see Risks.
+
+## Editing, undo and failed saves
+
+**Editing.** Edit turns the card into a form in the same place. Filled-in fields come first, then "Add
+field". Each repeated field has a label menu with a Custom entry. Done saves; Escape cancels, and asks first
+if something changed. New cards go to the default account, with a menu to change it.
+
+**Draft first.** While a card is being edited, the draft is written to
+`$XDG_STATE_HOME/cosmic-ext-constellation/drafts/` (mode 0600) within a second of each change. It holds the
+original card and the edited one. It is deleted only when the save is confirmed, so it survives a crash, a
+logout or a service restart.
+
+**Saving.** The steps are the same for every book:
+
+1. Apply the edit to the full original vCard. Only changed lines differ.
+2. Read the card again. If it changed since editing began, go to the merge below. For a local book this is
+   the only check, so a change in the instant before the save can still be overwritten.
+3. Call `ModifyContacts` with the *fail on conflict* flag. Never flag 0: that overwrites the server.
+4. Read the card back and check that the edit is in it. Delete the draft once the server has the change, or
+   at once for a local book.
+
+**What the user sees when a save does not go through:**
+
+| Case | What happens |
+|---|---|
+| Both sides changed different fields | Merged, saved, and a toast says "Combined with a newer version" |
+| Both changed the same field | The form stays open with a banner. Each clashing field shows Mine and Theirs, with theirs a click away. Save again writes against the newest version |
+| Deleted elsewhere | "This contact was deleted in Personal." Save as new, or Discard |
+| Server refused or unreachable | The form stays open with the reason and Try again. Closing it keeps the draft |
+| Permission denied | The same, plus "Copy to another account" |
+| Saved, not yet sent to the server | The card shows "Waiting to sync". The draft is kept until the server has it |
+| A queued edit lost to a newer server version | A banner: "Your change to Jamie Sample was replaced." Review opens the Mine and Theirs form |
+
+Cards with kept drafts carry a marker in the list, and the sidebar shows "Unsaved changes" while there are
+any.
+
+**Undo.** Text fields have their own undo while editing. After a save, a toast offers Undo, and Ctrl+Z
+reverts the last saved action: edit, photo, group change, merge or import. Undo is a new save of the older
+card through the same steps, so it cannot overwrite someone else's later change. The history lasts for the
+session, 20 steps.
+
+**Delete** hides the card at once and shows a 10-second toast with Undo. The real delete is sent when the
+toast ends or the window closes. Recreating a deleted card could give it a new identity on the server, so
+undo avoids it. After a crash in that window the contact is still there. Deleting more than one card asks
+first.
+
+## Keyboard
+
+Ctrl for everything in the app. Super belongs to COSMIC.
+
+| Key | Does |
+|---|---|
+| Ctrl+N / Ctrl+Shift+N | New contact / new group |
+| Ctrl+F, or typing in the list | Search / jump to a name |
+| Up, Down, Home, End | Move in the list |
+| Ctrl+E, or Enter on a card | Edit |
+| Ctrl+S / Escape | Save / cancel the edit, clear the search, or go back |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
+| Delete | Delete, or remove from the group when a group is open |
+| Ctrl+O / Ctrl+Shift+E | Import / export vCard |
+| Ctrl+M / Ctrl+L | Go to My Card / merge or link the selected cards (R2) |
+| F9 / F6 | Show the sidebar / move between panes |
+| Ctrl+comma / Ctrl+W / Ctrl+Q | Settings / close the window / quit |
+
+Every key is also in a menu.
+
+## Data architecture
+
+| | EDS | Own CardDAV client |
+|---|---|---|
+| Accounts and sign-in | Done, through GNOME Online Accounts | We would build it, and need our own verified Google client |
+| Sync, cache, offline queue | Done | The largest part of the work |
+| Shared with other apps | Evolution, GNOME apps and Sextant see the same data | A second copy that disagrees with theirs |
+| Conflict handling | Detects conflicts, with gaps we must cover (below) | Full control |
+| Dependency | A GNOME service and its D-Bus interface, which changes version | None |
+| Local contacts | Built-in local book | We would invent a store |
+
+**Recommendation: EDS is the only store.** The gaps are in reporting, and the app can cover them. The app
+keeps only what EDS has no place for, in its own files: drafts, settings, My Card, smart groups and links
+between cards.
+
+- `contacts-core` has no UI and no D-Bus. It holds the vCard document, the contact model read from it,
+  search, the three-way merge, duplicate matching and drafts.
+- **The vCard document is lossless.** It keeps every line, group prefix and parameter in order, and an edit
+  touches only its own lines. A parser that converts to a struct and back would drop what it doesn't know.
+  Existing crates (`calcard`, Apache or MIT, active) can check our parser in tests.
+- A contact is identified by **address book UID plus contact UID**. A contact UID alone can repeat across
+  books.
+
+## What EDS gives us
+
+"Source" means read in the EDS 3.56.2 source or its D-Bus XML, the version installed here. "Run" means also
+seen on 2026-12-18 in a private EDS with a scratch home, made-up cards and a local test CardDAV server
+(Radicale 3.9.3).
+
+**Finding and opening books**
+- Books are objects under `org.gnome.evolution.dataserver.Sources5`, found with the standard
+  `GetManagedObjects`. `AddressBook10` opens one by UID. Both names carry a version number, so the app looks
+  for the names that exist. (Source, run)
+- `Writable` is a property of an open book. It came back false for a read-only CardDAV collection, and
+  creating a card there returned permission denied. (Source, run)
+
+**Reading and change notification**
+- `GetView` takes a query and returns a view. After `Start` it sends `ObjectsAdded` in batches, then
+  `Complete`, then added, modified and removed signals as things change. (Source, run)
+- Later changes may be held for up to 2 seconds before they are sent. The app shows its own saves at once.
+  (Source)
+- 5,001 cards without photos: `GetContactList` took 18 ms, and a view completed in 19 ms. (Run, local book)
+
+**Writing**
+- `CreateContacts`, `ModifyContacts` and `RemoveContacts` each take a list and a flags number.
+- A list is not all-or-nothing on CardDAV books. Creating stops at the first failure and returns no UIDs,
+  though earlier cards exist. Imports therefore create one card at a time. (Source)
+- Unknown properties, `item1.` group prefixes and Apple's custom labels survived a save on both kinds of
+  book. EDS may reorder parameters. (Run)
+
+**Conflicts**
+
+| Situation | Result |
+|---|---|
+| CardDAV, flag 1 (fail), the server has a newer version | Refused with "out of sync"; server untouched. (Run) |
+| CardDAV, flag 2 (use newer) or 8 (write a copy) | Also refused. These modes are not implemented there. (Source, run) |
+| CardDAV, flag 4 (keep server) | **Reports success and drops the edit.** (Source, run) |
+| CardDAV, **flag 0, the default** | **Overwrites the server's version.** (Source, run) |
+| Local book, any flag | **No check; the last save wins** unless "revision guards" are on, and they are off by default. (Source, run) |
+
+The CardDAV check uses the `X-EVOLUTION-WEBDAV-ETAG` line in the card we send, so the app must send it back
+unchanged. With the line missing, the save is refused. (Source, run)
+
+**Offline**
+- When EDS treats a book as disconnected, saves succeed and wait in its cache. When it thinks it is
+  connected and the server fails, the save returns an error and nothing is stored. (Source, run)
+- Queued changes are sent later in *keep server* mode. If the server's card also changed, **the user's edit
+  disappears with no message**. Queued edits without a conflict arrived. (Source, run)
+- `Online` is not a reliable sign: it stayed true while edits were being queued. A queued new card had no
+  ETag line. For edits, an unchanged ETag after a save should mean "queued". That is read from the source
+  and needs a test. (Run, in part)
+
+This is why drafts are kept until the server has the change.
+
+**Photos**
+- The card holds image data or a link. The local book moves image data into a file and returns a `file://`
+  link. (Source, run) CardDAV books do the same in their cache. (Source)
+- The app writes image data, scaled to at most 720 px, and never fetches a web link itself.
+
+**Groups**: three things look like groups.
+
+| Kind | Where it lives | Plan |
+|---|---|---|
+| Categories | A `CATEGORIES` line in each card | These are our groups |
+| EDS contact lists | A card marked `X-EVOLUTION-LIST` that holds addresses | Show as a mailing list, don't edit |
+| Apple-style groups | A card with `X-ADDRESSBOOKSERVER-KIND:group` | EDS returns it as an ordinary contact (run). Recognize it and show it as a read-only group |
+
+Unlike macOS lists, a category can span accounts. Creating a group with no members is kept in the app's
+settings until a card joins it.
+
+**My Card**: EDS has a setting for it, `self-contact-uid`, holding a contact UID alone. The app reads it as
+a first guess and stores its own choice with the book UID.
+
+## Code shared with Sextant
+
+Sextant's `src/accounts` is read-only and refreshes by rereading everything every 10 minutes.
+
+| In Sextant | Verdict |
+|---|---|
+| `kit/eds.rs`: service names, listing sources, `classify_source`, `stuck_accounts`, opening a book | Share. Needs the book's UID, name and parent kept, and the `crate::ipc::log` call replaced by one the caller supplies |
+| `kit/eds.rs`: refresh thread, `Shared` | Don't share. The app uses views and needs writes |
+| `kit/vcard.rs`: `unfold`, `split_line`, `unescape` and their tests | Share as the start of the lossless document. `split_line` drops the group prefix today, which editing needs |
+| `kit/vcard.rs`: `Contact`, `parse` | Replace with the fuller model. It drops addresses, dates, notes, labels and photos |
+| `contacts.rs`: matching and ranking rules, `subtitle`; `fuzzy.rs` | Share the rules as a function that returns scores. The launcher rows stay in Sextant |
+| `kit/ical.rs`, `kit/recur.rs` | Nothing for contacts. The calendar project will want them |
+| `tools/eds-check.sh` | Same method, extended with saves and a CardDAV server |
+
+**Recommendation: shared crates, owned by this repository.** `crates/eds` and `crates/contacts-core` live in
+this workspace, because this app has the stricter needs. Sextant later takes them as a git dependency pinned
+to a commit, and deletes its copies. That needs this repository to be somewhere Sextant's build can fetch. Until then its code is the starting point and Sextant does not change.
+Copying for good would leave two vCard parsers to fix. Both projects are GPL-3.0-or-later.
+
+For the calendar project: source discovery, sign-in warnings, the private-EDS test setup and birthdays are
+worth sharing. If it needs `eds` too, that crate moves to its own repository then. EDS already has a
+calendar backend built from contacts, which is probably how birthdays appear.
+
+## Accounts
+
+COSMIC Settings has translated strings for "Online accounts" but no code using them (cosmic-settings source,
+commit b4caefe, 2026-12-18). Today accounts are added with `gnome-online-accounts-gtk`, which is installed
+here. The app's "Online accounts" button opens it, as Sextant does. When COSMIC Settings gets a page, the
+button opens that.
+
+| Account | Route |
+|---|---|
+| Google, Nextcloud | GNOME Online Accounts, then EDS over CardDAV |
+| Fastmail, mailbox.org, other CardDAV | GNOME Online Accounts has a WebDAV account type and presets for these in its installed library; not tried |
+| iCloud | Not tried. It should need the general CardDAV route and an app password |
+| Microsoft 365, Exchange | Needs the separate `evolution-ews` package, which is available but not installed |
+
+Outside GNOME Shell nothing prompts when a sign-in expires. Sextant already detects this
+(`awaiting-credentials`), and this app uses the same check for its banner.
+
+## Panel applet
+
+A second program in the same package, `cosmic-ext-constellation-applet`.
+
+- An icon in the panel opens a popup, 360 px wide, with a focused search field.
+- Empty search: My Card, then contacts picked recently in the applet, then birthdays in the next 14 days
+  (R2).
+- Results show up to 8 people. Enter copies the first address or number, with buttons for mail, call and
+  copy on each detail. "Open card" opens the app.
+- It does not edit. New contact opens the app.
+- It reads contacts when the popup opens and drops them a minute after it closes, so an unused applet costs
+  almost nothing.
+
+## Sextant hand-off
+
+- The app accepts `show <book-uid> <contact-uid>` and `new` on its command line. A second start passes the request to the running window through libcosmic's `single-instance`
+  feature. The window comes to the front with the launcher's activation token.
+- In Sextant this is one new action on a contact row, "Open card", shown when the app is installed. Enter
+  keeps its present meaning. Sextant must first keep the book UID with each contact; today it keeps only the
+  contact UID.
+- Only identifiers are passed, never names or addresses, because other programs can read a command line.
+
+## Privacy
+
+- Contact data goes only to EDS, which syncs with the user's own accounts. No telemetry, no avatar lookup,
+  no update check.
+- Logs hold counts, timings and error codes. They never hold names, UIDs, account names, queries or EDS
+  error text, which can contain a UID.
+- A map action hands the address to another app or website. It runs only on a click, and Settings chooses
+  which (default: an installed `geo:` handler, then OpenStreetMap in the browser).
+- A photo given as a web link shows initials unless EDS has already stored the picture.
+- Drafts contain contact data. They are readable only by the user and deleted on a confirmed save.
+
+## Performance goals
+
+Measured with 5,000 made-up contacts, 1,000 of them with photos, on this machine.
+
+| What | Goal |
+|---|---|
+| Window drawn after start | 300 ms |
+| Full list ready, EDS running | 500 ms |
+| Full list ready, EDS not running | 1.5 s |
+| Search key to redraw, p95 | 25 ms |
+| Scrolling the list, p95 frame | 16.7 ms, with no blank rows |
+| Selecting a contact to its card drawn, p95 | 50 ms |
+| Save in a local book | 100 ms |
+| Applet popup with results ready | 200 ms |
+| Memory: app / idle applet | 150 MB / 30 MB |
+| CPU when idle | 0% |
+
+Photos are decoded off the UI thread, at display size, and only for visible rows. Start with libcosmic's
+software renderer, as Sextant does, and measure before considering the GPU one.
+
+## Packaging
+
+- **.deb first**, with the same `debian/` layout as Sextant: one package with the app, the applet, a
+  `text/vcard` file association and icons. App id `io.github.prestonbrown.cosmic-ext-constellation`.
+- Depends on `evolution-data-server`. Recommends `gnome-online-accounts-gtk`.
+- License GPL-3.0-or-later, as Sextant.
+- **Flatpak, later.** EDS stays on the host, and the sandbox must be allowed to talk to it. GNOME Contacts'
+  development manifest grants `AddressBook10`, `Sources5`, `Subprocess.Backend.*` and
+  `org.gnome.OnlineAccounts`, plus read access to EDS photo folders. That gives the app every contact, which
+  suits a contacts app, but the versioned names tie the build to the host's EDS. Starting the host's Online
+  Accounts tool from a sandbox and shipping an applet in a Flatpak both need checking.
+
+## Testing
+
+- **Never the user's own contacts.** Integration tests run a private D-Bus session with a scratch home and
+  their own EDS processes, as Sextant's `tools/eds-check.sh` does. The app refuses to start in test mode if
+  its data folders are not scratch folders.
+- **A local CardDAV server** (Radicale) in the same scratch folder, so the tests can change a card behind
+  EDS's back, stop the server, and make a book read-only. The trial for this document worked this way.
+- **Every row of the conflict and failed-save tables is a test.** Each ends by checking both the server's
+  card and what the user would see.
+- **vCard**: fixtures in the shape of Google, Apple, Nextcloud and Outlook exports. Edit one field and
+  compare every other line with hand-written expected text.
+- **Merge, search, duplicates**: unit tests with hand-written cases, including names without a Latin
+  alphabet, one-word names and cards with no name.
+- **UI**: only in vdesk: screenshots of each state at 1080, 800 and 400 px, and a speed gate.
+- **By hand**: one pass against real Google and Nextcloud test accounts before each release.
+- Missing EDS or Radicale fails the test run. It does not skip.
+
+## Risks to prove first
+
+In order. Each is a small throwaway test.
+
+1. **Queued edits.** Can the app always tell "queued" from "sent", and notice a queued edit that lost? If
+   not, editing while offline is turned off.
+2. **Google.** Does a real Google book keep categories, custom labels, photos and dates through a save? It
+   decides whether groups sync for Google users. Needs a test account.
+3. **The list.** 5,000 rows scrolling within a frame. libcosmic's `table` widget shows no handling for
+   drawing only visible rows. Its iced copy has a `List` widget that does, not tried here. The fallback is
+   fixed-height rows built only for the visible range, as Sextant does.
+4. **Editing without loss.** Round-trip real-world shaped cards through our document and EDS.
+5. **The form.** Many text fields, label menus, focus order and Tab in libcosmic.
+6. **The applet popup** taking keyboard focus for its search field.
+
+## Milestones
+
+| | Ends with |
+|---|---|
+| M0 Proof | Answers to risks 1–4, and this document corrected |
+| M1 Viewer | An installable app: accounts, list, search, cards, field actions, live updates. Usable daily, changes nothing |
+| M2 Editor | New, edit, delete, undo, drafts, conflicts, photos. Local and CardDAV books |
+| M3 First release | Groups, import and export, My Card, settings, all window states, .deb |
+| M4 Applet and Sextant | The applet, "Open card" in Sextant, and Sextant moved to the shared crates |
+| M5 Second release | Duplicates and merge, linked cards, smart groups, sharing, birthdays |
+| M6 Store | Flatpak, if the sandbox questions have answers |
+
+## Open questions
+
+1. **Which name?** Recommended: Asterism. Constellation is already an app on Flathub.
+2. **Are categories right for groups?** Recommended: yes, if risk 2 passes. Otherwise groups stay on this
+   computer for Google accounts, and the app says so.
+3. **Allow edits while offline?** Recommended: yes, with "Waiting to sync" and kept drafts, if risk 1
+   passes.
+4. **Should likely matches across accounts be linked automatically?** Recommended: no. Suggest them, and let
+   the user confirm, because a wrong link sends a message to the wrong person.
+5. **What should Enter do in Sextant?** Recommended: keep it writing an email. Open card gets its own key.
+6. **Is Microsoft 365 needed in the first release?** Recommended: no. Say that it needs `evolution-ews`.
+7. **Is a Google test account available?** Recommended: make one for this. Tests should not touch personal
+   contacts.
+
+## Not verified
+
+- Any real account: Google, Nextcloud, iCloud, Fastmail or Microsoft. CardDAV results come from Radicale.
+- Whether Google keeps `CATEGORIES`, or maps its labels to them.
+- That an unchanged ETag marks a queued edit. Seen only for new cards, as a missing ETag.
+- The speed of reading cards with photos, and EDS start-up time.
+- `gnome-online-accounts-gtk` was not run. Its account types were read from the installed library.
+- EDS versions other than 3.56.2.
+
+## Sources
+
+- Evolution Data Server 3.56.2, `https://gitlab.gnome.org/GNOME/evolution-data-server/-/tree/3.56.2`:
+  `src/private/*.AddressBook.xml`, `*.AddressBookView.xml`, `*.Source.xml`; `e-book-contacts-enums.h`
+  (flags), `e-book-meta-backend.c` (offline queue), `e-book-backend-carddav.c`, `e-book-backend-file.c`,
+  `e-data-book-view.c`
+- Contacts User Guide for Mac (macOS 27), `https://support.apple.com/guide/contacts/toc`: lists, Smart
+  Lists, link, merge, My Card, share, print, keyboard shortcuts
+- GNOME Contacts development manifest, `build-aux/flatpak/org.gnome.Contacts.Devel.json`, main branch
+- Sextant: `docs/DESIGN.md`, `src/accounts/`, `tools/eds-check.sh`
+- libcosmic checkout 1f8d878, `src/widget`, `src/core.rs`, `src/app/mod.rs`
