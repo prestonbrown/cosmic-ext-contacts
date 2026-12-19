@@ -1,0 +1,946 @@
+//! The save and delete steps as pure state machines.
+//!
+//! A job is given the results of calls and answers with the next call to make or the final outcome.
+//! It does no I/O, so every row of the design's tables is a unit test. The worker (`writer.rs`) makes the
+//! calls. Whether an edit "is there" is decided by a comparison the caller supplies.
+
+use std::sync::Arc;
+
+/// `(intended, stored)`: true when every change in `intended` is present in `stored`.
+pub type Matcher = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
+/// How a save ended. Every variant except `Saved` means the draft stays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveOutcome {
+    /// The server (or the local book) has the edit.
+    Saved { card: String },
+    /// EDS holds the edit and has not sent it yet, usually because the book is offline.
+    WaitingToSync { card: String },
+    /// A clean refresh finished and the server still does not have the edit. For a new card
+    /// `local_copy_removed` tells whether EDS's own copy was removed so that it stops blocking the book's
+    /// sync; the caller keeps the draft either way.
+    RefusedByServer {
+        card: String,
+        local_copy_removed: bool,
+    },
+    /// The card changed on the server and the edit is not in it. `newer` is the server's card.
+    ReplacedByNewer { newer: String },
+    /// The card is gone.
+    DeletedElsewhere,
+    /// Nothing was written. `reason` is a short code.
+    NotSaved { reason: String },
+    /// The card changed after editing began, so nothing was written. `newer` is the card to merge with.
+    Changed { newer: String },
+    /// The calls were made but the card could not be read back. Verify again later.
+    Unknown { reason: String },
+    /// The worker stopped first. The edit may or may not have been written; verify at the next start.
+    Interrupted,
+}
+
+/// How a delete ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteOutcome {
+    Deleted,
+    /// The card was not there to begin with.
+    AlreadyGone,
+    /// The card changed since the user saw it; nothing was removed. `newer` is the card now.
+    Changed { newer: String },
+    /// The book is offline, so a delete would be queued. Deletes are never queued.
+    Offline,
+    Failed { reason: String },
+    Interrupted,
+}
+
+/// What the worker found out about a refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refreshed {
+    pub clean: bool,
+    pub online: bool,
+}
+
+/// What the worker saw during one `Refresh` call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RefreshWatch {
+    /// A view sent `Progress` with an empty message.
+    pub progress_empty: bool,
+    /// The book sent an `Error` signal.
+    pub error: bool,
+}
+
+/// The design's clean refresh: `Refresh` returned, a view sent an empty `Progress`, the book sent no
+/// `Error`, `Online` is true and the source is `connected`.
+pub fn is_clean(returned: bool, watch: RefreshWatch, online: bool, connection: &str) -> bool {
+    returned && watch.progress_empty && !watch.error && online && connection == "connected"
+}
+
+/// The next step of a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action<O> {
+    /// Read the card again.
+    Read,
+    Create(String),
+    Modify(String),
+    /// Remove a card by UID.
+    Remove(String),
+    Refresh,
+    Done(O),
+}
+
+/// The result of the last action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    /// `Ok(None)`: no such card.
+    Card(Result<Option<String>, String>),
+    /// The reply to a write call; `Err` holds a short code.
+    Replied(Result<(), String>),
+    Refreshed(Refreshed),
+}
+
+/// The value of the `X-EVOLUTION-WEBDAV-ETAG` line, which EDS puts on cards of CardDAV books.
+pub fn etag_of(card: &str) -> Option<String> {
+    for line in card.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let name = name.rsplit('.').next().unwrap_or("");
+        let name = name.split(';').next().unwrap_or("");
+        if name.eq_ignore_ascii_case("X-EVOLUTION-WEBDAV-ETAG") {
+            return Some(value.trim().to_string());
+        }
+    }
+    None
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Phase {
+    ReadFirst,
+    Writing,
+    ReadBack,
+    Settling(String),
+    ReadSettled,
+    RemovingCopy(String),
+    ProbeRefresh,
+    ProbeRead,
+}
+
+/// What a card read back says about the edit.
+enum Verdict {
+    Missing,
+    /// The ETag changed and the edit is there.
+    Saved,
+    /// The ETag changed and the edit is not there.
+    Replaced,
+    /// The ETag did not change and the edit is there.
+    SameWithEdit,
+    /// The ETag did not change and the edit is not there.
+    SameWithout,
+}
+
+/// Saving one card: a new one (`original` is None) or a changed one.
+pub struct SaveJob {
+    original: Option<String>,
+    edited: String,
+    uid: String,
+    remote: bool,
+    matcher: Matcher,
+    sent_etag: Option<String>,
+    error: Option<String>,
+    phase: Phase,
+}
+
+impl SaveJob {
+    /// The first action. `remote` is true for books on a server. A save of an existing card begins with
+    /// a read so that a change since editing began is found before anything is written.
+    pub fn start(
+        original: Option<String>,
+        edited: String,
+        uid: String,
+        remote: bool,
+        matcher: Matcher,
+    ) -> (SaveJob, Action<SaveOutcome>) {
+        let sent_etag = etag_of(&edited);
+        let existing = original.is_some();
+        let job = SaveJob {
+            original,
+            edited: edited.clone(),
+            uid,
+            remote,
+            matcher,
+            sent_etag,
+            error: None,
+            phase: if existing {
+                Phase::ReadFirst
+            } else {
+                Phase::Writing
+            },
+        };
+        let first = if existing {
+            Action::Read
+        } else {
+            Action::Create(edited)
+        };
+        (job, first)
+    }
+
+    /// Reads back a save made earlier and decides again; nothing is written. Used for a card that was
+    /// waiting to sync.
+    pub fn verify(
+        original: Option<String>,
+        edited: String,
+        uid: String,
+        remote: bool,
+        matcher: Matcher,
+    ) -> (SaveJob, Action<SaveOutcome>) {
+        let (mut job, _) = SaveJob::start(original, edited, uid, remote, matcher);
+        job.phase = Phase::ReadBack;
+        (job, Action::Read)
+    }
+
+    fn is_new(&self) -> bool {
+        self.original.is_none()
+    }
+
+    fn verdict(&self, found: Option<&str>) -> Verdict {
+        let Some(card) = found else {
+            return Verdict::Missing;
+        };
+        let changed = etag_of(card) != self.sent_etag;
+        let present = (self.matcher)(&self.edited, card);
+        match (changed, present) {
+            (true, true) => Verdict::Saved,
+            (true, false) => Verdict::Replaced,
+            (false, true) => Verdict::SameWithEdit,
+            (false, false) => Verdict::SameWithout,
+        }
+    }
+
+    fn not_saved(&self) -> SaveOutcome {
+        SaveOutcome::NotSaved {
+            reason: self
+                .error
+                .clone()
+                .unwrap_or_else(|| "not-written".to_string()),
+        }
+    }
+
+    pub fn step(&mut self, input: Input) -> Action<SaveOutcome> {
+        use Action::*;
+        match (self.phase.clone(), input) {
+            (Phase::ReadFirst, Input::Card(Err(reason))) => Done(SaveOutcome::NotSaved { reason }),
+            (Phase::ReadFirst, Input::Card(Ok(None))) => Done(SaveOutcome::DeletedElsewhere),
+            (Phase::ReadFirst, Input::Card(Ok(Some(now)))) => {
+                if Some(&now) != self.original.as_ref() {
+                    Done(SaveOutcome::Changed { newer: now })
+                } else {
+                    self.phase = Phase::Writing;
+                    Modify(self.edited.clone())
+                }
+            }
+            (Phase::Writing, Input::Replied(r)) => {
+                self.error = r.err();
+                self.phase = Phase::ReadBack;
+                Read
+            }
+            (Phase::ReadBack, Input::Card(Err(reason))) => Done(SaveOutcome::Unknown { reason }),
+            (Phase::ReadBack, Input::Card(Ok(found))) => self.read_back(found),
+            (Phase::Settling(card), Input::Refreshed(r)) => {
+                if r.clean {
+                    self.phase = Phase::ReadSettled;
+                    Read
+                } else {
+                    Done(SaveOutcome::WaitingToSync { card })
+                }
+            }
+            (Phase::ReadSettled, Input::Card(Err(reason))) => Done(SaveOutcome::Unknown { reason }),
+            (Phase::ReadSettled, Input::Card(Ok(found))) => self.after_clean_refresh(found),
+            (Phase::RemovingCopy(card), Input::Replied(r)) => Done(SaveOutcome::RefusedByServer {
+                card,
+                local_copy_removed: r.is_ok(),
+            }),
+            (Phase::ProbeRefresh, Input::Refreshed(r)) => {
+                if r.clean {
+                    self.phase = Phase::ProbeRead;
+                    Read
+                } else {
+                    Done(self.not_saved())
+                }
+            }
+            (Phase::ProbeRead, Input::Card(Ok(Some(now)))) => {
+                if Some(&now) != self.original.as_ref() {
+                    Done(SaveOutcome::Changed { newer: now })
+                } else {
+                    Done(self.not_saved())
+                }
+            }
+            (Phase::ProbeRead, Input::Card(Ok(None))) => Done(SaveOutcome::DeletedElsewhere),
+            (Phase::ProbeRead, Input::Card(Err(_))) => Done(self.not_saved()),
+            (phase, input) => unreachable!("input {input:?} in phase {phase:?}"),
+        }
+    }
+
+    fn read_back(&mut self, found: Option<String>) -> Action<SaveOutcome> {
+        use Action::*;
+        match self.verdict(found.as_deref()) {
+            Verdict::Missing if self.is_new() => Done(self.not_saved()),
+            Verdict::Missing => Done(SaveOutcome::DeletedElsewhere),
+            Verdict::Saved => Done(SaveOutcome::Saved {
+                card: found.unwrap_or_default(),
+            }),
+            Verdict::Replaced => Done(SaveOutcome::ReplacedByNewer {
+                newer: found.unwrap_or_default(),
+            }),
+            Verdict::SameWithEdit if !self.remote => Done(SaveOutcome::Saved {
+                card: found.unwrap_or_default(),
+            }),
+            Verdict::SameWithEdit => {
+                self.phase = Phase::Settling(found.unwrap_or_default());
+                Refresh
+            }
+            // A refused call leaves the server's newer card unseen until a refresh brings it.
+            Verdict::SameWithout if self.remote && self.error.is_some() => {
+                self.phase = Phase::ProbeRefresh;
+                Refresh
+            }
+            Verdict::SameWithout => Done(self.not_saved()),
+        }
+    }
+
+    fn after_clean_refresh(&mut self, found: Option<String>) -> Action<SaveOutcome> {
+        use Action::*;
+        match self.verdict(found.as_deref()) {
+            Verdict::Missing if self.is_new() => Done(self.not_saved()),
+            Verdict::Missing => Done(SaveOutcome::DeletedElsewhere),
+            Verdict::Saved => Done(SaveOutcome::Saved {
+                card: found.unwrap_or_default(),
+            }),
+            Verdict::Replaced => Done(SaveOutcome::ReplacedByNewer {
+                newer: found.unwrap_or_default(),
+            }),
+            Verdict::SameWithEdit if self.is_new() => {
+                let card = found.unwrap_or_default();
+                self.phase = Phase::RemovingCopy(card);
+                Remove(self.uid.clone())
+            }
+            Verdict::SameWithEdit => Done(SaveOutcome::RefusedByServer {
+                card: found.unwrap_or_default(),
+                local_copy_removed: false,
+            }),
+            Verdict::SameWithout => Done(self.not_saved()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DeletePhase {
+    PreRefresh,
+    ReadFirst,
+    Removing,
+    ReadAfter,
+}
+
+/// Deleting one card the user has seen. Never queued: a remote book is refreshed first and must be
+/// online; the card must still be the one the user saw.
+pub struct DeleteJob {
+    seen: String,
+    uid: String,
+    remote: bool,
+    error: Option<String>,
+    phase: DeletePhase,
+}
+
+impl DeleteJob {
+    pub fn start(seen: String, uid: String, remote: bool) -> (DeleteJob, Action<DeleteOutcome>) {
+        let job = DeleteJob {
+            seen,
+            uid,
+            remote,
+            error: None,
+            phase: if remote {
+                DeletePhase::PreRefresh
+            } else {
+                DeletePhase::ReadFirst
+            },
+        };
+        let first = if remote {
+            Action::Refresh
+        } else {
+            Action::Read
+        };
+        (job, first)
+    }
+
+    /// True when `now` is the card the user saw. CardDAV cards are compared by ETag.
+    fn unchanged(&self, now: &str) -> bool {
+        match (etag_of(&self.seen), etag_of(now)) {
+            (Some(a), Some(b)) if self.remote => a == b,
+            _ => self.seen == now,
+        }
+    }
+
+    pub fn step(&mut self, input: Input) -> Action<DeleteOutcome> {
+        use Action::*;
+        let failed = |reason: String| Done(DeleteOutcome::Failed { reason });
+        match (self.phase.clone(), input) {
+            (DeletePhase::PreRefresh, Input::Refreshed(r)) => {
+                if r.clean {
+                    self.phase = DeletePhase::ReadFirst;
+                    Read
+                } else if !r.online {
+                    Done(DeleteOutcome::Offline)
+                } else {
+                    failed("not-synced".into())
+                }
+            }
+            (DeletePhase::ReadFirst, Input::Card(Err(reason))) => failed(reason),
+            (DeletePhase::ReadFirst, Input::Card(Ok(None))) => Done(DeleteOutcome::AlreadyGone),
+            (DeletePhase::ReadFirst, Input::Card(Ok(Some(now)))) => {
+                if self.unchanged(&now) {
+                    self.phase = DeletePhase::Removing;
+                    Remove(self.uid.clone())
+                } else {
+                    Done(DeleteOutcome::Changed { newer: now })
+                }
+            }
+            (DeletePhase::Removing, Input::Replied(r)) => {
+                self.error = r.err();
+                self.phase = DeletePhase::ReadAfter;
+                Read
+            }
+            (DeletePhase::ReadAfter, Input::Card(Ok(None))) => Done(DeleteOutcome::Deleted),
+            (DeletePhase::ReadAfter, Input::Card(Ok(Some(_)))) => failed(
+                self.error
+                    .clone()
+                    .unwrap_or_else(|| "still-there".to_string()),
+            ),
+            (DeletePhase::ReadAfter, Input::Card(Err(reason))) => failed(reason),
+            (phase, input) => unreachable!("input {input:?} in phase {phase:?}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ETAG: &str = "X-EVOLUTION-WEBDAV-ETAG:";
+
+    fn card(etag: Option<&str>, phone: &str) -> String {
+        let mut c = String::from("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Jamie Sample\r\n");
+        c.push_str(&format!("TEL:{phone}\r\n"));
+        if let Some(e) = etag {
+            c.push_str(&format!("{ETAG}{e}\r\n"));
+        }
+        c.push_str("END:VCARD\r\n");
+        c
+    }
+
+    /// Strict and simple: the stored card holds every line of the intended one, apart from the ETag.
+    fn strict() -> Matcher {
+        Arc::new(|intended: &str, stored: &str| {
+            intended
+                .lines()
+                .filter(|l| !l.starts_with(ETAG))
+                .all(|l| stored.lines().any(|s| s == l))
+        })
+    }
+
+    fn modify(remote: bool) -> (SaveJob, Action<SaveOutcome>) {
+        SaveJob::start(
+            Some(card(Some("v1"), "111")),
+            card(Some("v1"), "222"),
+            "u1".into(),
+            remote,
+            strict(),
+        )
+    }
+
+    /// Drives a modify to the read-back with the given reply and read.
+    fn to_read_back(job: &mut SaveJob, reply: Result<(), String>) {
+        assert_eq!(
+            job.step(Input::Card(Ok(Some(card(Some("v1"), "111"))))),
+            Action::Modify(card(Some("v1"), "222"))
+        );
+        assert_eq!(job.step(Input::Replied(reply)), Action::Read);
+    }
+
+    fn clean() -> Input {
+        Input::Refreshed(Refreshed {
+            clean: true,
+            online: true,
+        })
+    }
+
+    fn unclean() -> Input {
+        Input::Refreshed(Refreshed {
+            clean: false,
+            online: false,
+        })
+    }
+
+    fn found(c: String) -> Input {
+        Input::Card(Ok(Some(c)))
+    }
+
+    fn done(a: Action<SaveOutcome>) -> SaveOutcome {
+        match a {
+            Action::Done(o) => o,
+            other => panic!("not finished: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_save_starts_with_a_read_and_a_create_with_the_create() {
+        let (_, a) = modify(true);
+        assert_eq!(a, Action::Read);
+        let (_, a) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
+        assert_eq!(a, Action::Create(card(None, "222")));
+    }
+
+    #[test]
+    fn etag_differs_and_edit_is_there_is_saved() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Ok(()));
+        let now = card(Some("v2"), "222");
+        assert_eq!(
+            done(j.step(found(now.clone()))),
+            SaveOutcome::Saved { card: now }
+        );
+    }
+
+    #[test]
+    fn the_reply_is_not_trusted_an_error_with_the_edit_there_is_saved() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Err("timeout".into()));
+        let now = card(Some("v2"), "222");
+        assert_eq!(
+            done(j.step(found(now.clone()))),
+            SaveOutcome::Saved { card: now }
+        );
+    }
+
+    #[test]
+    fn the_reply_is_not_trusted_ok_without_the_edit_is_not_saved() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Ok(()));
+        assert_eq!(
+            done(j.step(found(card(Some("v1"), "111")))),
+            SaveOutcome::NotSaved {
+                reason: "not-written".into()
+            }
+        );
+    }
+
+    #[test]
+    fn same_etag_with_the_edit_waits_to_sync_when_the_refresh_is_not_clean() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Ok(()));
+        let mine = card(Some("v1"), "222");
+        assert_eq!(j.step(found(mine.clone())), Action::Refresh);
+        assert_eq!(
+            done(j.step(unclean())),
+            SaveOutcome::WaitingToSync { card: mine }
+        );
+    }
+
+    #[test]
+    fn same_etag_with_the_edit_after_a_clean_refresh_is_refused_by_the_server() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Ok(()));
+        let mine = card(Some("v1"), "222");
+        assert_eq!(j.step(found(mine.clone())), Action::Refresh);
+        assert_eq!(j.step(clean()), Action::Read);
+        assert_eq!(
+            done(j.step(found(mine.clone()))),
+            SaveOutcome::RefusedByServer {
+                card: mine,
+                local_copy_removed: false
+            }
+        );
+    }
+
+    #[test]
+    fn the_edit_reaching_the_server_during_the_refresh_is_saved() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Ok(()));
+        assert_eq!(j.step(found(card(Some("v1"), "222"))), Action::Refresh);
+        assert_eq!(j.step(clean()), Action::Read);
+        let sent = card(Some("v2"), "222");
+        assert_eq!(
+            done(j.step(found(sent.clone()))),
+            SaveOutcome::Saved { card: sent }
+        );
+    }
+
+    #[test]
+    fn a_queued_edit_that_lost_is_replaced_by_the_newer_version() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Ok(()));
+        let theirs = card(Some("v9"), "999");
+        assert_eq!(
+            done(j.step(found(theirs.clone()))),
+            SaveOutcome::ReplacedByNewer { newer: theirs }
+        );
+    }
+
+    #[test]
+    fn a_queued_edit_that_lost_after_a_refresh_is_replaced_by_the_newer_version() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Ok(()));
+        assert_eq!(j.step(found(card(Some("v1"), "222"))), Action::Refresh);
+        assert_eq!(j.step(clean()), Action::Read);
+        let theirs = card(Some("v9"), "999");
+        assert_eq!(
+            done(j.step(found(theirs.clone()))),
+            SaveOutcome::ReplacedByNewer { newer: theirs }
+        );
+    }
+
+    #[test]
+    fn a_missing_card_after_the_save_is_deleted_elsewhere() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Ok(()));
+        assert_eq!(
+            done(j.step(Input::Card(Ok(None)))),
+            SaveOutcome::DeletedElsewhere
+        );
+    }
+
+    #[test]
+    fn a_card_missing_before_the_save_is_deleted_elsewhere_and_nothing_is_sent() {
+        let (mut j, _) = modify(true);
+        assert_eq!(
+            done(j.step(Input::Card(Ok(None)))),
+            SaveOutcome::DeletedElsewhere
+        );
+    }
+
+    #[test]
+    fn a_card_that_changed_since_editing_began_goes_back_for_a_merge() {
+        let (mut j, _) = modify(true);
+        let newer = card(Some("v2"), "333");
+        assert_eq!(
+            done(j.step(found(newer.clone()))),
+            SaveOutcome::Changed { newer }
+        );
+    }
+
+    #[test]
+    fn a_refused_call_with_a_newer_server_card_is_a_change_not_a_failure() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Err("out-of-sync".into()));
+        assert_eq!(j.step(found(card(Some("v1"), "111"))), Action::Refresh);
+        assert_eq!(j.step(clean()), Action::Read);
+        let newer = card(Some("v2"), "333");
+        assert_eq!(
+            done(j.step(found(newer.clone()))),
+            SaveOutcome::Changed { newer }
+        );
+    }
+
+    #[test]
+    fn a_refused_call_with_nothing_newer_is_not_saved_with_the_reason() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Err("permission-denied".into()));
+        assert_eq!(j.step(found(card(Some("v1"), "111"))), Action::Refresh);
+        assert_eq!(j.step(clean()), Action::Read);
+        assert_eq!(
+            done(j.step(found(card(Some("v1"), "111")))),
+            SaveOutcome::NotSaved {
+                reason: "permission-denied".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_local_book_is_saved_when_the_edit_reads_back() {
+        let (mut j, _) = SaveJob::start(
+            Some(card(None, "111")),
+            card(None, "222"),
+            "u1".into(),
+            false,
+            strict(),
+        );
+        assert_eq!(
+            j.step(found(card(None, "111"))),
+            Action::Modify(card(None, "222"))
+        );
+        assert_eq!(j.step(Input::Replied(Ok(()))), Action::Read);
+        let now = card(None, "222");
+        assert_eq!(
+            done(j.step(found(now.clone()))),
+            SaveOutcome::Saved { card: now }
+        );
+    }
+
+    #[test]
+    fn a_local_book_without_the_edit_is_not_saved_and_is_not_refreshed() {
+        let (mut j, _) = SaveJob::start(
+            Some(card(None, "111")),
+            card(None, "222"),
+            "u1".into(),
+            false,
+            strict(),
+        );
+        j.step(found(card(None, "111")));
+        j.step(Input::Replied(Err("io".into())));
+        assert_eq!(
+            done(j.step(found(card(None, "111")))),
+            SaveOutcome::NotSaved {
+                reason: "io".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_new_card_with_an_etag_is_saved() {
+        let (mut j, _) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
+        assert_eq!(j.step(Input::Replied(Ok(()))), Action::Read);
+        let now = card(Some("e1"), "222");
+        assert_eq!(
+            done(j.step(found(now.clone()))),
+            SaveOutcome::Saved { card: now }
+        );
+    }
+
+    #[test]
+    fn a_new_card_without_an_etag_waits_to_sync_while_offline() {
+        let (mut j, _) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
+        j.step(Input::Replied(Ok(())));
+        let mine = card(None, "222");
+        assert_eq!(j.step(found(mine.clone())), Action::Refresh);
+        assert_eq!(
+            done(j.step(unclean())),
+            SaveOutcome::WaitingToSync { card: mine }
+        );
+    }
+
+    #[test]
+    fn a_new_card_the_server_keeps_refusing_loses_its_local_copy() {
+        let (mut j, _) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
+        j.step(Input::Replied(Ok(())));
+        let mine = card(None, "222");
+        assert_eq!(j.step(found(mine.clone())), Action::Refresh);
+        assert_eq!(j.step(clean()), Action::Read);
+        assert_eq!(j.step(found(mine.clone())), Action::Remove("u1".into()));
+        assert_eq!(
+            done(j.step(Input::Replied(Ok(())))),
+            SaveOutcome::RefusedByServer {
+                card: mine.clone(),
+                local_copy_removed: true
+            }
+        );
+    }
+
+    #[test]
+    fn a_refused_new_card_whose_local_copy_cannot_be_removed_says_so() {
+        let (mut j, _) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
+        j.step(Input::Replied(Ok(())));
+        let mine = card(None, "222");
+        j.step(found(mine.clone()));
+        j.step(clean());
+        j.step(found(mine.clone()));
+        assert_eq!(
+            done(j.step(Input::Replied(Err("busy".into())))),
+            SaveOutcome::RefusedByServer {
+                card: mine,
+                local_copy_removed: false
+            }
+        );
+    }
+
+    #[test]
+    fn a_new_card_that_does_not_exist_after_the_call_is_not_saved() {
+        let (mut j, _) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
+        j.step(Input::Replied(Err("permission-denied".into())));
+        assert_eq!(
+            done(j.step(Input::Card(Ok(None)))),
+            SaveOutcome::NotSaved {
+                reason: "permission-denied".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_read_back_that_fails_is_unknown_not_a_guess() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Err("no-reply".into()));
+        assert_eq!(
+            done(j.step(Input::Card(Err("gone".into())))),
+            SaveOutcome::Unknown {
+                reason: "gone".into()
+            }
+        );
+    }
+
+    #[test]
+    fn verifying_a_waiting_card_reads_back_without_writing() {
+        let (mut j, first) = SaveJob::verify(
+            Some(card(Some("v1"), "111")),
+            card(Some("v1"), "222"),
+            "u1".into(),
+            true,
+            strict(),
+        );
+        assert_eq!(first, Action::Read);
+        let now = card(Some("v2"), "222");
+        assert_eq!(
+            done(j.step(found(now.clone()))),
+            SaveOutcome::Saved { card: now }
+        );
+    }
+
+    #[test]
+    fn the_comparison_decides_whether_the_edit_is_there() {
+        let (mut j, _) = SaveJob::start(
+            Some(card(Some("v1"), "111")),
+            card(Some("v1"), "222"),
+            "u1".into(),
+            true,
+            Arc::new(|_, _| false),
+        );
+        j.step(found(card(Some("v1"), "111")));
+        j.step(Input::Replied(Ok(())));
+        let now = card(Some("v2"), "222");
+        assert_eq!(
+            done(j.step(found(now.clone()))),
+            SaveOutcome::ReplacedByNewer { newer: now }
+        );
+    }
+
+    #[test]
+    fn the_etag_is_read_from_its_line_only() {
+        assert_eq!(etag_of(&card(Some("abc"), "1")).as_deref(), Some("abc"));
+        assert_eq!(etag_of(&card(None, "1")), None);
+        assert_eq!(
+            etag_of("BEGIN:VCARD\nNOTE:X-EVOLUTION-WEBDAV-ETAG:zzz\nEND:VCARD\n"),
+            None
+        );
+        assert_eq!(
+            etag_of("BEGIN:VCARD\nx-evolution-webdav-etag;X=1:q\nEND:VCARD\n").as_deref(),
+            Some("q")
+        );
+    }
+
+    #[test]
+    fn a_clean_refresh_needs_every_condition() {
+        let good = RefreshWatch {
+            progress_empty: true,
+            error: false,
+        };
+        assert!(is_clean(true, good, true, "connected"));
+        assert!(!is_clean(false, good, true, "connected"));
+        assert!(!is_clean(
+            true,
+            RefreshWatch {
+                progress_empty: false,
+                ..good
+            },
+            true,
+            "connected"
+        ));
+        assert!(!is_clean(
+            true,
+            RefreshWatch {
+                error: true,
+                ..good
+            },
+            true,
+            "connected"
+        ));
+        assert!(!is_clean(true, good, false, "connected"));
+        assert!(!is_clean(true, good, true, "disconnected"));
+        assert!(!is_clean(true, good, true, ""));
+    }
+
+    fn delete(remote: bool) -> (DeleteJob, Action<DeleteOutcome>) {
+        DeleteJob::start(card(Some("v1"), "111"), "u1".into(), remote)
+    }
+
+    #[test]
+    fn a_delete_on_a_server_book_refreshes_first_and_never_queues_offline() {
+        let (mut j, first) = delete(true);
+        assert_eq!(first, Action::Refresh);
+        assert_eq!(j.step(unclean()), Action::Done(DeleteOutcome::Offline));
+    }
+
+    #[test]
+    fn an_online_book_that_cannot_sync_does_not_delete() {
+        let (mut j, _) = delete(true);
+        assert_eq!(
+            j.step(Input::Refreshed(Refreshed {
+                clean: false,
+                online: true
+            })),
+            Action::Done(DeleteOutcome::Failed {
+                reason: "not-synced".into()
+            })
+        );
+    }
+
+    #[test]
+    fn the_card_the_user_saw_is_removed_and_must_be_gone_afterwards() {
+        let (mut j, _) = delete(true);
+        assert_eq!(j.step(clean()), Action::Read);
+        assert_eq!(
+            j.step(found(card(Some("v1"), "111"))),
+            Action::Remove("u1".into())
+        );
+        assert_eq!(j.step(Input::Replied(Ok(()))), Action::Read);
+        assert_eq!(
+            j.step(Input::Card(Ok(None))),
+            Action::Done(DeleteOutcome::Deleted)
+        );
+    }
+
+    #[test]
+    fn a_card_whose_etag_changed_is_not_deleted() {
+        let (mut j, _) = delete(true);
+        j.step(clean());
+        let newer = card(Some("v2"), "111");
+        assert_eq!(
+            j.step(found(newer.clone())),
+            Action::Done(DeleteOutcome::Changed { newer })
+        );
+    }
+
+    #[test]
+    fn a_refused_remove_reports_why() {
+        let (mut j, _) = delete(true);
+        j.step(clean());
+        j.step(found(card(Some("v1"), "111")));
+        j.step(Input::Replied(Err("out-of-sync".into())));
+        assert_eq!(
+            j.step(found(card(Some("v1"), "111"))),
+            Action::Done(DeleteOutcome::Failed {
+                reason: "out-of-sync".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_card_already_gone_is_not_an_error() {
+        let (mut j, _) = delete(true);
+        j.step(clean());
+        assert_eq!(
+            j.step(Input::Card(Ok(None))),
+            Action::Done(DeleteOutcome::AlreadyGone)
+        );
+    }
+
+    #[test]
+    fn a_local_delete_skips_the_refresh_and_compares_text() {
+        let (mut j, first) = DeleteJob::start(card(None, "111"), "u1".into(), false);
+        assert_eq!(first, Action::Read);
+        let newer = card(None, "222");
+        assert_eq!(
+            j.step(found(newer.clone())),
+            Action::Done(DeleteOutcome::Changed { newer })
+        );
+        let (mut j, _) = DeleteJob::start(card(None, "111"), "u1".into(), false);
+        assert_eq!(
+            j.step(found(card(None, "111"))),
+            Action::Remove("u1".into())
+        );
+    }
+}

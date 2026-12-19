@@ -19,6 +19,7 @@ mod log;
 mod mirror;
 mod photo;
 mod source;
+mod steps;
 mod vcard;
 mod worker;
 
@@ -29,6 +30,10 @@ pub use accounts::{online_accounts_installed, open_online_accounts};
 pub use event::{Book, CardBatch, Event, Status, Unavailable};
 pub use log::{LogSink, clock, discard};
 pub use photo::{PhotoError, PhotoRoots, read_photo, read_photo_in};
+pub use steps::{
+    Action, DeleteJob, DeleteOutcome, Input, Matcher, RefreshWatch, Refreshed, SaveJob, SaveOutcome, etag_of,
+    is_clean,
+};
 pub use vcard::card_uid;
 
 pub use async_channel::Receiver;
