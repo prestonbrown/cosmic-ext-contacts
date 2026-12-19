@@ -1,6 +1,6 @@
 //! All the cards of all books, kept sorted and searchable. Plain data, no threads.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::Card;
 use crate::collate::{Heading, NameClass, collation, fold};
@@ -360,8 +360,12 @@ impl Directory {
     pub fn groups(&self) -> Vec<(String, usize)> {
         let mut map: BTreeMap<String, (String, usize)> = BTreeMap::new();
         for e in self.slots.iter().flatten() {
+            let mut seen = BTreeSet::new();
             for c in &e.contact().categories {
-                map.entry(fold(c)).or_insert_with(|| (c.clone(), 0)).1 += 1;
+                let key = fold(c);
+                if seen.insert(key.clone()) {
+                    map.entry(key).or_insert_with(|| (c.clone(), 0)).1 += 1;
+                }
             }
         }
         map.into_values().collect()

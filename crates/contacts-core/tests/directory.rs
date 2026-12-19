@@ -679,3 +679,16 @@ fn notes_are_searched_up_to_a_limit_without_splitting_a_character() {
     assert_eq!(found(&d, "tail"), Vec::<String>::new());
     assert_eq!(found(&d, "eee"), ["Zed"]);
 }
+
+#[test]
+fn a_card_naming_one_group_in_two_spellings_counts_once() {
+    let mut d = Directory::new();
+    d.put(
+        ContactId::new("b", "1"),
+        Card::parse("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ann\r\nCATEGORIES:Friends,friends,Club\r\nEND:VCARD\r\n"),
+    );
+    assert_eq!(
+        d.groups(),
+        vec![("Club".to_string(), 1), ("Friends".to_string(), 1)]
+    );
+}
