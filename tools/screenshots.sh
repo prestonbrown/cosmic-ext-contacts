@@ -4,13 +4,35 @@
 #   tools/screenshots.sh OUTDIR [SCENE...]     SCENEs are names from the list below; none means all
 #
 # Files are OUTDIR/<scene>-<width>-<theme>.png. Only made-up people. Needs a release build.
+# Each width and theme runs on its own virtual desktop and private EDS at the same time (WIDTHS and THEMES narrow it).
 set -euo pipefail
-. "$(dirname "$0")/gui-lib.sh"
+HERE=$(cd "$(dirname "$0")" && pwd)
+ALL_WIDTHS="1080x720 800x640 400x700"
+ALL_THEMES="dark light"
+
+if [ -z "${SHOT_CHILD:-}" ]; then
+    # The parent starts one child per width and theme and waits for them.
+    OUT=${1:?usage: screenshots.sh OUTDIR [SCENE...]}
+    OUT=$(cd "$(mkdir -p "$OUT" && echo "$OUT")" && pwd)
+    shift || true
+    pids=()
+    for w in ${WIDTHS:-$ALL_WIDTHS}; do
+        for t in ${THEMES:-$ALL_THEMES}; do
+            SHOT_CHILD=1 WIDTHS=$w THEMES=$t VDESK_NAME=contacts-${w%%x*}-$t "$0" "$OUT" "$@" &
+            pids+=($!)
+        done
+    done
+    fail=0
+    for p in "${pids[@]}"; do wait "$p" || fail=1; done
+    [ "$fail" = 0 ] && echo "screenshots in $OUT" >&2
+    exit "$fail"
+fi
+
+. "$HERE/gui-lib.sh"
 gui_init
-OUT=${1:?usage: screenshots.sh OUTDIR [SCENE...]}
+OUT=$1
 shift || true
 WANT=" $* "
-mkdir -p "$OUT"
 BOOK=system-address-book
 
 keys() { vdesk key "$@" > /dev/null; sleep 0.3; }
@@ -32,11 +54,11 @@ run_scene() {
     local log=$WORK/scene.log
     app_start "$log" CONTACTS_TEST_MODE=1 --  "$@"
     wait_state "$log" "$re" 30 || { gsay "FAIL: $name never reached /$re/ at $W $THEME"; tail -3 "$log" >&2; kill "$APP_PID" 2> /dev/null; exit 1; }
-    sleep 0.8
-    if declare -F "key_$name" > /dev/null; then "key_$name"; sleep 0.8; fi
+    sleep 0.5
+    if declare -F "key_$name" > /dev/null; then "key_$name"; sleep 0.5; fi
     shot "$OUT/$name-$W-$THEME.png"
     kill "$APP_PID" 2> /dev/null; wait "$APP_PID" 2> /dev/null || true
-    sleep 0.3
+    sleep 0.2
 }
 
 # ---- keys for scenes that need them
@@ -50,10 +72,13 @@ key_locked_book() { keys F6; keys F6; keys Down; }
 key_group() { keys F6; keys F6; for _ in 1 2 3 4 5 6; do keys Down; done; }
 key_copy_focus() { chord shift Tab; }
 # The pointer sits over the first field of the card; the copy button shows on hover.
+# Shift+Tab from the top of a long card lands on its last control, far below the first screen.
+key_focus_scroll() { chord shift Tab; sleep 0.5; }
 key_card_hover() { vdesk sh swaymsg seat seat0 cursor set "$HOVER_X" "$HOVER_Y" > /dev/null; sleep 0.3; vdesk sh swaymsg seat seat0 cursor set $((HOVER_X + 2)) "$HOVER_Y" > /dev/null; }
 
 main_rig_scenes() {
-    run_scene list 'view=rows rows=.* selected=false'
+    run_scene list 'selected=true' show $BOOK show-p00
+    run_scene list_none 'view=rows rows=.* selected=false'
     run_scene card_full 'selected=true' show $BOOK show-full
     run_scene card_ru 'selected=true' show $BOOK show-ru
     run_scene card_ar 'selected=true' show $BOOK show-ar
@@ -62,6 +87,7 @@ main_rig_scenes() {
     run_scene card_group 'selected=true' show $BOOK show-group
     run_scene card_company 'selected=true' show $BOOK show-company
     run_scene card_nameless 'selected=true' show $BOOK show-nameless
+    run_scene focus_scroll 'selected=true' show $BOOK show-full
     run_scene copy_focus 'selected=true' show $BOOK show-ru
     case $W in 1080) HOVER_X=800 HOVER_Y=270 ;; 800) HOVER_X=600 HOVER_Y=200 ;; *) HOVER_X=200 HOVER_Y=420 ;; esac
     run_scene card_hover 'selected=true' show $BOOK show-ru
@@ -75,34 +101,35 @@ main_rig_scenes() {
     run_scene group 'view=rows rows=.* selected=false'
 }
 
-width_theme_loop() { # runs "$@" for each width and theme
-    local w
-    for w in 1080x720 800x640 400x700; do
-        W=${w%%x*}
-        vd_start "$w"
-        for THEME in dark light; do
-            set_theme "$THEME"
-            "$@"
-        done
-        vd_stop
-    done
+width_theme_loop() { # runs "$@" for this child's width and theme
+    local w=${WIDTHS%% *}
+    W=${w%%x*}
+    THEME=${THEMES%% *}
+    vd_start "$w"
+    set_theme "$THEME"
+    "$@"
+    vd_stop
 }
 
-rig_start --local 14 --dav 6 --ro 3
+wanted_any() { local n; for n in "$@"; do want "$n" && return 0; done; return 1; }
+
+export RIG_VARIED=1
+rig_start --local 14 --dav 5 --ro 3
 "$GUI_REPO/tools/test-eds.sh" ctl "$RIG" exec python3 -I "$GUI_REPO/tools/rig-cards.py" showcase > /dev/null
 width_theme_loop main_rig_scenes
 
-# Nothing in any book and no account that needs a sign-in: the empty state.
-rig_start --local 0 --dav 0 --ro 0
-rm -f "$RIG/config/evolution/sources/rig-locked.source" "$RIG/config/evolution/sources/rig-dav.source" "$RIG/config/evolution/sources/rig-ro.source"
-sleep 1.5
-empty_scenes() {
-    run_scene empty 'view=empty'
-}
-width_theme_loop empty_scenes
+if wanted_any empty; then
+    # Nothing in any book and no account that needs a sign-in: the empty state.
+    rig_start --local 0 --dav 0 --ro 0
+    rm -f "$RIG/config/evolution/sources/rig-locked.source" "$RIG/config/evolution/sources/rig-dav.source" "$RIG/config/evolution/sources/rig-ro.source"
+    sleep 1.5
+    empty_scenes() { run_scene empty 'view=empty'; }
+    width_theme_loop empty_scenes
+fi
 
-# No EDS at all.
-rig_start --no-eds
-none_scenes() { run_scene unavailable 'view=unavailable'; }
-width_theme_loop none_scenes
-gsay "screenshots in $OUT"
+if wanted_any unavailable; then
+    rig_start --no-eds
+    none_scenes() { run_scene unavailable 'view=unavailable'; }
+    width_theme_loop none_scenes
+fi
+gsay "done $W $THEME"

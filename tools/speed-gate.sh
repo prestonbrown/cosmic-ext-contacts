@@ -12,7 +12,7 @@ gui_init
 OUT=${1:-$WORK/speed.json}
 
 # Goals (DESIGN.md, Performance goals): ms unless noted.
-G_FIRST_FRAME=300 G_READY_RUNNING=500 G_READY_COLD=1500 G_SEARCH=25 G_WORK=16.7 G_SPACING=20 G_SELECT=50 G_RSS_MB=150 G_IDLE=0.5
+G_FIRST_FRAME=300 G_READY_RUNNING=500 G_READY_COLD=1500 G_SEARCH=25 G_WORK=16.7 G_SPACING=20 G_SELECT=50 G_RSS_MB=150 G_IDLE=0.3
 
 load() { cut -d' ' -f1-3 /proc/loadavg; }
 gsay "load before: $(load), $(nproc) cores"
@@ -66,7 +66,7 @@ bad = 0
 for name, v, goal in rows:
     flag = "ok  " if v is not None and v <= goal else "OVER"
     bad += flag == "OVER"
-    print("%s %-44s %8s  (goal %s)" % (flag, name, "n/a" if v is None else "%.1f" % v, goal))
+    print("%s %-44s %8s  (goal %s)" % (flag, name, "n/a" if v is None else "%.2f" % v, goal))
 print("all books settled (the unreachable one gave up) at %.0f ms" % r["list_ready_ms"])
 print("frames: steady %s, fling %s; searches %s, selections %s" % (
     r["steady"]["frames"], r["fling"]["frames"], r["search_n"], r["select_n"]))
