@@ -3,9 +3,9 @@
 Contacts (`cosmic-ext-contacts`) is a contacts app for the COSMIC™ desktop, with the
 scope of macOS Contacts. A small panel applet for quick lookup comes with it.
 
-Status: draft for review, 2026-12-18. Nothing is built. Risks 1, 3 and 4 have been tested; the results are folded in
-below. The test code and full tables are in `REPORT.md` in the `contacts-spike-sync` (`0cc5810`) and
-`contacts-spike-list` (`a61fab6`) folders.
+Status: design written 2026-12-18; version 0.1.0 (the viewer, milestone M1) is built. This document describes the
+whole plan, including editing and the applet, which come later. `docs/PLAN.md` says what each version contains.
+Risks 1, 3 and 4 were tested before the build; the results are folded in below.
 
 ## Intent
 
@@ -248,7 +248,7 @@ between cards.
 
 ## What EDS gives us
 
-"Source" means read in the EDS 3.56.2 source or its D-Bus XML, the version installed here. "Run" means also
+"Source" means read in the EDS 3.56.2 source or its D-Bus XML, the version the tests ran against. "Run" means also
 seen on 2026-12-18 in a private EDS with a scratch home, made-up cards and a local test CardDAV server
 (Radicale 3.9.3).
 
@@ -392,7 +392,7 @@ A second program in the same package, `cosmic-ext-contacts-applet`.
 
 ## Performance goals
 
-Measured with 5,000 made-up contacts, 1,000 of them with photos, on this machine.
+Measured with 5,000 made-up contacts, 1,000 of them with photos, on a desktop PC (32 cores) with the software renderer.
 
 | What | Goal |
 |---|---|
@@ -430,7 +430,8 @@ At scale 2 the fixed software renderer is fast enough for 60 Hz but not for 120 
 ## Packaging
 
 - **.deb first**, with the same `debian/` layout as Sextant: one package with the app, the applet, a
-  `text/vcard` file association and icons. App id `io.github.prestonbrown.cosmic_ext_contacts`: libcosmic builds the single-instance D-Bus object path from the id and does not turn hyphens into underscores, so a hyphenated id cannot start.
+  `text/vcard` file association and icons. Version 0.1.0 ships the app and its icons; the file association comes
+  with import and the applet with its milestone. App id `io.github.prestonbrown.cosmic_ext_contacts`: libcosmic builds the single-instance D-Bus object path from the id and does not turn hyphens into underscores, so a hyphenated id cannot start.
 - Depends on `evolution-data-server`. Recommends `gnome-online-accounts-gtk`.
 - License GPL-3.0-or-later, as Sextant.
 - **Flatpak, later.** EDS stays on the host, and the sandbox must be allowed to talk to it. GNOME Contacts'
@@ -454,7 +455,7 @@ At scale 2 the fixed software renderer is fast enough for 60 Hz but not for 120 
   compare every other line with hand-written expected text.
 - **Merge, search, duplicates**: unit tests with hand-written cases, including names without a Latin
   alphabet, one-word names and cards with no name.
-- **UI**: only in vdesk: screenshots of each state at 1080, 800 and 400 px, and a speed gate.
+- **UI**: only in a virtual desktop (`tools/gui-lib.sh`): screenshots of each state at 1080, 800 and 400 px, and a speed gate.
 - **By hand**: one pass against real Google and Nextcloud test accounts before each release.
 - Missing EDS or Radicale fails the test run. It does not skip.
 

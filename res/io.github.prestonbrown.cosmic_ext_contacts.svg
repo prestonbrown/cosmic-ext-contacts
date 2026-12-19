@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c2487f"/><stop offset="1" stop-color="#5a1740"/></linearGradient>
+    <clipPath id="clip"><rect x="6" y="6" width="116" height="116" rx="28"/></clipPath>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#tile)"/>
+  <g clip-path="url(#clip)">
+    <rect x="6" y="6" width="116" height="116" fill="url(#glow)"/>
+    <ellipse cx="64" cy="64" rx="66" ry="25" transform="rotate(-24 64 64)" fill="none" stroke="#f4f7fd" stroke-opacity=".3" stroke-width="2.5"/>
+  </g>
+  <circle cx="26.5" cy="99.2" r="5.5" fill="#ffb3d9"/>
+  <g transform="translate(-3 0)">
+  <rect x="84" y="35" width="22" height="12" rx="5" fill="#ffb3d9" stroke="#16213f" stroke-width="3.5"/><rect x="84" y="53" width="22" height="12" rx="5" fill="#c3cee6" stroke="#16213f" stroke-width="3.5"/><rect x="84" y="71" width="22" height="12" rx="5" fill="#ffb3d9" stroke="#16213f" stroke-width="3.5"/>
+  <rect x="32" y="24" width="62" height="80" rx="9" fill="#16213f"/>
+  <rect x="37" y="29" width="52" height="70" rx="5" fill="#f4f7fd"/>
+  <clipPath id="page"><rect x="37" y="29" width="52" height="70" rx="5"/></clipPath>
+  <g clip-path="url(#page)">
+    <path d="M42 99C42 77 84 77 84 99Z" fill="#c3cee6"/>
+  </g>
+  <circle cx="63" cy="55" r="11" fill="#ffb3d9"/>
+  </g>
+</svg>

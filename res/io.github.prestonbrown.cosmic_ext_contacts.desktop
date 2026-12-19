@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Contacts
+GenericName=Address book
+Comment=Look up the contacts of your online accounts
+Keywords=contacts;address book;people;phone;email;carddav;
+Exec=cosmic-ext-contacts
+Icon=io.github.prestonbrown.cosmic_ext_contacts
+Terminal=false
+Categories=Office;ContactManagement;
+StartupNotify=true
+StartupWMClass=io.github.prestonbrown.cosmic_ext_contacts

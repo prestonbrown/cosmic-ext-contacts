@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<component type="desktop-application">
+  <id>io.github.prestonbrown.cosmic_ext_contacts</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Contacts</name>
+  <summary>Contacts viewer for the COSMIC™ desktop</summary>
+
+  <developer id="io.github.prestonbrown">
+    <name>Preston Brown</name>
+  </developer>
+
+  <description>
+    <p>
+      Shows the contacts kept by Evolution Data Server: Google, Nextcloud and
+      other CardDAV accounts added in Online Accounts, and local address books.
+    </p>
+    <ul>
+      <li>Lists every contact, by address book or group, and finds one as you type</li>
+      <li>Shows a contact's phone numbers, email and postal addresses, websites, dates and notes</li>
+      <li>Opens an email, phone, message, map or web link from a card, and copies any field</li>
+      <li>Follows changes made in other apps while it is open</li>
+    </ul>
+    <p>
+      This is an early version. It only reads: it does not edit, add or delete contacts.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.prestonbrown.cosmic_ext_contacts.desktop</launchable>
+
+  <url type="homepage">https://github.com/prestonbrown/cosmic-ext-contacts</url>
+  <url type="bugtracker">https://github.com/prestonbrown/cosmic-ext-contacts/issues</url>
+  <url type="vcs-browser">https://github.com/prestonbrown/cosmic-ext-contacts</url>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>The contact list and a contact card</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-contacts/v0.1.0/docs/images/list.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A contact card</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-contacts/v0.1.0/docs/images/card.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A narrow window shows one pane at a time</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-contacts/v0.1.0/docs/images/narrow.png</image>
+    </screenshot>
+  </screenshots>
+
+  <content_rating type="oars-1.1"/>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <provides>
+    <binary>cosmic-ext-contacts</binary>
+  </provides>
+
+  <releases>
+    <release version="0.1.0" date="2026-12-19">
+      <description>
+        <p>First release. It only reads contacts.</p>
+      </description>
+    </release>
+  </releases>
+</component>

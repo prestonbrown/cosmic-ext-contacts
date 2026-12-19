@@ -1,0 +1,39 @@
+.TH COSMIC-EXT-CONTACTS 1 "December 2026" "cosmic-ext-contacts 0.1.0" "User Commands"
+.SH NAME
+cosmic-ext-contacts \- contacts viewer for the COSMIC desktop
+.SH SYNOPSIS
+.B cosmic-ext-contacts
+.br
+.B cosmic-ext-contacts show
+.I BOOK-UID CONTACT-UID
+.br
+.B cosmic-ext-contacts
+.RB [ \-\-version | \-\-help ]
+.SH DESCRIPTION
+Contacts shows the contacts kept by Evolution Data Server: accounts added in Online Accounts
+(Google, Nextcloud and other CardDAV servers) and local address books.
+It lists them, searches them as you type, and opens a contact's email, phone, message, map and web links.
+This version only reads; it does not edit, add or delete contacts.
+.PP
+Only one window runs at a time. Starting the program again shows the window that is open.
+.SH COMMANDS
+.TP
+.B show \fIBOOK-UID CONTACT-UID\fR
+Show one contact, in the open window if there is one. The UIDs are Evolution Data Server's.
+.TP
+.BR \-\-version ", " \-V
+Print the version.
+.TP
+.BR \-\-help ", " \-h
+Print the usage.
+.SH FILES
+.TP
+.I ~/.config/cosmic/io.github.prestonbrown.cosmic_ext_contacts/
+Settings (sort order, name order, map choice), kept by cosmic-config.
+.PP
+Contacts itself keeps no copy of any contact. Evolution Data Server keeps its own cache under
+.IR ~/.cache/evolution/ .
+.SH ENVIRONMENT
+Contacts talks to Evolution Data Server over the session D-Bus.
+.SH SEE ALSO
+Project page: https://github.com/prestonbrown/cosmic-ext-contacts
