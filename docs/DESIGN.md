@@ -3,8 +3,9 @@
 Contacts (`cosmic-ext-contacts`) is a contacts app for the COSMIC™ desktop, with the
 scope of macOS Contacts. A small panel applet for quick lookup comes with it.
 
-Status: draft for review, 2026-12-18. Nothing is built. Risks 1 and 4 have been tested; the results are folded in below.
-The test code and full tables are in the `contacts-spike-sync` folder, commit `0cc5810`, `REPORT.md`.
+Status: draft for review, 2026-12-18. Nothing is built. Risks 1, 3 and 4 have been tested; the results are folded in
+below. The test code and full tables are in `REPORT.md` in the `contacts-spike-sync` (`0cc5810`) and
+`contacts-spike-list` (`a61fab6`) folders.
 
 ## Intent
 
@@ -120,7 +121,11 @@ step is the app's.
 Widgets to use, all present in the libcosmic checkout Sextant builds against: `nav_bar`, `menu`,
 `search_input`, `context_menu`, `context_drawer` (settings, import preview), `dialog`, `toaster` (a toast
 can carry an action button), `warning`, `settings`, `dropdown`, `calendar`, `dnd_destination`. The contact
-list needs a custom choice: see Risks.
+list is fixed-height rows built only for the visible range, as Sextant does. iced's `List` was tried and rejected: it has no
+insert, so a search or a new contact makes it measure every row again.
+
+The list needs its own letter strip or scrollbar, because with 5,000 rows the standard thumb is 2 px tall. When a contact is
+added above the view, the scroll offset changes in the same update, so the list doesn't jump.
 
 ## Editing, undo and failed saves
 
@@ -395,15 +400,32 @@ Measured with 5,000 made-up contacts, 1,000 of them with photos, on this machine
 | Full list ready, EDS running | 500 ms |
 | Full list ready, EDS not running | 1.5 s |
 | Search key to redraw, p95 | 25 ms |
-| Scrolling the list, p95 frame | 16.7 ms, with no blank rows |
+| Scrolling the list, p95, at scale 1 and 2 | 16.7 ms of work and even frame spacing, with no blank rows |
 | Selecting a contact to its card drawn, p95 | 50 ms |
 | Save in a local book | 100 ms |
 | Applet popup with results ready | 200 ms |
 | Memory: app / idle applet | 150 MB / 30 MB |
 | CPU when idle | 0% |
 
-Photos are decoded off the UI thread, at display size, and only for visible rows. Start with libcosmic's
-software renderer, as Sextant does, and measure before considering the GPU one.
+Photos are decoded off the UI thread, at display size, and only for visible rows.
+
+**Renderer: the software one, with a small fix carried in our own libcosmic.** libcosmic redraws the whole window background for
+every changed rectangle, about 12 times a frame. The fix (`tools/damage-merge.patch` in the list test, about 20 lines)
+merges the rectangles. The problem should be reported upstream. The GPU renderer is the fallback: it needs no fix, but
+starts later and uses more memory.
+
+Measured with 5,000 made-up contacts at 1080 × 720 on a 62 Hz virtual display, p95:
+
+| | Software | Software + fix | GPU (AMD) | GPU (NVIDIA) |
+|---|---|---|---|---|
+| Scroll work per frame | 15.8 ms | 3.6 ms | 1.6 ms | similar to AMD |
+| Frame spacing (perfect is 16.1) | 21.1 ms | 16.5 ms | 16.5 ms | similar to AMD |
+| Scroll work at scale 2 | 51 ms | 10 ms | 1.6 ms | not recorded here |
+| Search key to redraw | 9.7 ms | 5.3 ms | 3.0 ms | not recorded here |
+| First frame | 28–83 ms | 30–47 ms | 75–89 ms, once 220 | 139 and 414 ms |
+| Memory | 37 MB | 37 MB | 103 MB | 177 and 254 MB |
+
+At scale 2 the fixed software renderer is fast enough for 60 Hz but not for 120 Hz.
 
 ## Packaging
 
@@ -444,9 +466,8 @@ In order. Each is a small throwaway test.
 2. **Google.** Does a real Google book keep categories, custom labels, photos and dates through a save? It
    decides whether groups sync for Google users. Also: does Google alter a card and still return an ETag?
    Compare Google's own copy after a save. Needs a test account.
-3. **The list.** 5,000 rows scrolling within a frame. libcosmic's `table` widget shows no handling for
-   drawing only visible rows. Its iced copy has a `List` widget that does, not tried here. The fallback is
-   fixed-height rows built only for the visible range, as Sextant does.
+3. **The list: done.** 5,000 rows scroll smoothly with rows built only for the visible range and the renderer fix under
+   Performance goals. Not yet tried on the real desktop, above 60 Hz, or with contacts loading from EDS.
 4. **Editing without loss: done.** 13 made-up cards came back byte for byte, and 28 edits changed only their
    own lines. EDS does damage three things, repaired in step 3 of Saving.
 5. **The form.** Many text fields, label menus, focus order and Tab in libcosmic.
