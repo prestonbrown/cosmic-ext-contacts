@@ -7,7 +7,7 @@ save, no delete, no import. Version 0.1.0.
 
 | Item | Contents | Needs | State |
 |---|---|---|---|
-| 1a Core | `contacts-core`: lossless vCard reading, contact model, search, sorting and letter headings | – | in progress |
+| 1a Core | `contacts-core`: lossless vCard reading, contact model, search, sorting and letter headings | – | done |
 | 1b EDS | `eds`: address books, live views, photos, account status, the private test EDS | – | in progress |
 | 1c App | Window, sidebar, list, card, search, field actions, window states, settings | 1a, 1b | |
 | 1d Package | .deb, icon, desktop file, README, speed gate, COSMIC checklist | 1c | |
