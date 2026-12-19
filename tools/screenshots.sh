@@ -88,6 +88,8 @@ key_book_failed() { if [ "$W" = 1080 ]; then keys F6; keys F6; else keys F9; fi;
 main_rig_scenes() {
     run_scene list 'selected=true' show $BOOK show-p00
     run_scene list_none 'view=rows rows=.* selected=false'
+    run_scene readme 'selected=true' show $BOOK show-p04
+    run_scene card_portrait 'selected=true' show $BOOK show-p00
     run_scene card_full 'selected=true' show $BOOK show-full
     run_scene card_ru 'selected=true' show $BOOK show-ru
     run_scene card_ar 'selected=true' show $BOOK show-ar

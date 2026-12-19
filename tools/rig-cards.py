@@ -266,6 +266,8 @@ def more_people():
                  "EMAIL;TYPE=HOME:%s@example.test" % slug, "TEL;TYPE=CELL:+1 555 02%02d" % n, "ORG:" + org]
         if job:
             lines.append("TITLE:" + job)
+        if n < 8:
+            lines += ["URL:https://example.test/" + slug, "ADR;TYPE=WORK:;;%d Mill Road;Riverton;;;" % (10 + n)]
         c = vcard(*lines)
         out.append(with_portrait(c, n) if n < 8 else c)
     return out
