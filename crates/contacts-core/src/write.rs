@@ -248,7 +248,7 @@ impl RawLine {
 
     /// Drops every TYPE word for which `drop` is true, whether written as `TYPE=a,b` or as bare 2.1 words. Returns
     /// whether the line used bare words.
-    pub fn filter_types(&mut self, drop: impl Fn(&str) -> bool) -> bool {
+    pub fn filter_types(&mut self, drop: impl Fn(&str) -> bool, version: Version) -> bool {
         let mut bare = false;
         let mut out = vec![self.tokens[0].clone()];
         for t in &self.tokens[1..] {
@@ -266,16 +266,27 @@ impl RawLine {
                 }
                 continue;
             }
-            let kept: Vec<&[u8]> = split_unquoted(token_value(t), b',')
+            let all: Vec<&[u8]> = split_unquoted(token_value(t), b',')
                 .into_iter()
                 .flat_map(|piece| unquote(piece).split(|&b| b == b','))
                 .map(unquote)
+                .collect();
+            let kept: Vec<&[u8]> = all
+                .iter()
+                .copied()
                 .filter(|w| !drop(&String::from_utf8_lossy(w).to_lowercase()))
                 .collect();
+            let had_quotes = token_value(t).contains(&b'"');
+            // A token that loses nothing stays as written, unless it is a quoted list in a card whose readers
+            // (EDS) do not split one.
+            if kept.len() == all.len() && !(had_quotes && version != Version::V40) {
+                out.push(t.clone());
+                continue;
+            }
             if !kept.is_empty() {
                 let mut tok = t[..=t.iter().position(|&b| b == b'=').unwrap_or(0)].to_vec();
                 let joined = kept.join(&b',');
-                if kept.len() > 1 {
+                if kept.len() > 1 && had_quotes && version == Version::V40 {
                     tok.push(b'"');
                     tok.extend_from_slice(&joined);
                     tok.push(b'"');
@@ -313,8 +324,12 @@ impl RawLine {
                         t.push(b',');
                         t.extend_from_slice(w.as_bytes());
                     }
-                    if quoted {
+                    // Only a 4.0 card may hold a quoted list; EDS does not split one in 3.0.
+                    if quoted && version == Version::V40 {
                         t.push(b'"');
+                    } else if quoted {
+                        let eq = t.iter().position(|&b| b == b'"').unwrap_or(0);
+                        t.remove(eq);
                     }
                 }
                 None => self

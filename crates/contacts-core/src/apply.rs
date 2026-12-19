@@ -464,7 +464,7 @@ impl<'a> Cx<'a> {
             label_line = None;
         }
         rl.tokens.retain(|t| !crate::document::is_android_custom(t));
-        rl.filter_types(|w| !NON_LABEL_TYPES.contains(&w));
+        rl.filter_types(|w| !NON_LABEL_TYPES.contains(&w), self.version);
         let words = if label.custom {
             None
         } else if label.name.is_empty() {

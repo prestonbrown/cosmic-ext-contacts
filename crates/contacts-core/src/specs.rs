@@ -55,7 +55,7 @@ pub(crate) fn apply_enc(rl: &mut RawLine, enc: &Enc, version: Version) {
 }
 
 pub(crate) fn set_pref(rl: &mut RawLine, on: bool, version: Version) {
-    rl.filter_types(|w| w == "pref");
+    rl.filter_types(|w| w == "pref", version);
     rl.remove_param("PREF");
     if on {
         if version == Version::V40 {
