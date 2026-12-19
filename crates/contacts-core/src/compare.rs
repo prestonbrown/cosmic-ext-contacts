@@ -8,13 +8,28 @@ use crate::Card;
 use crate::form::{
     Form, Item, ListKind, address_key, date_key, email_key, phone_key, related_key, url_key,
 };
+use crate::form::{PhotoEdit, photo_edit};
 use crate::merge::{Field, Part, normalized};
-use crate::model::Photo;
-use crate::sameness::{Sameness, photo_cmp};
+use crate::photo::{NoPhotos, PhotoReader, Picture};
+use crate::sameness::Sameness;
 
 /// The fields of `edited` (changed from `original`) that `current` does not hold. Empty means the edit is there.
 /// For a repeated entry, `Field::Entry::base` is the line of the entry in `edited`.
+/// Pictures behind `file:` links count as unknown (`Field::PhotoUnknown`); see `edit_missing_with`.
 pub fn edit_missing(original: &Card, edited: &Card, current: &Card) -> Vec<Field> {
+    edit_missing_with(original, edited, current, &NoPhotos)
+}
+
+/// Like `edit_missing`, reading the picture behind a `file:` link of `current` through `reader`. A picture change is
+/// held when the bytes behind `current`'s picture are the edited ones. `Field::PhotoUnknown` stands for a picture
+/// that cannot be read: it is neither held nor lost, and the app should say it cannot confirm the photo. `original`
+/// and `edited` are the cards of the edit; `current` must be a card read back after the save.
+pub fn edit_missing_with(
+    original: &Card,
+    edited: &Card,
+    current: &Card,
+    reader: &dyn PhotoReader,
+) -> Vec<Field> {
     let (o, e, c) = (
         normalized(Form::from_card(original)),
         normalized(Form::from_card(edited)),
@@ -95,9 +110,7 @@ pub fn edit_missing(original: &Card, edited: &Card, current: &Card) -> Vec<Field
             missing.push(field);
         }
     }
-    if !photo_held(original, edited, current) {
-        missing.push(Field::Photo);
-    }
+    missing.extend(photo_missing(original, edited, current, reader));
     list_missing(
         &mut missing,
         ListKind::Phones,
@@ -154,27 +167,38 @@ pub fn edit_present(original: &Card, edited: &Card, current: &Card) -> bool {
     edit_missing(original, edited, current).is_empty()
 }
 
+/// `edit_present` with a photo reader.
+pub fn edit_present_with(
+    original: &Card,
+    edited: &Card,
+    current: &Card,
+    reader: &dyn PhotoReader,
+) -> bool {
+    edit_missing_with(original, edited, current, reader).is_empty()
+}
+
 fn chk<T: PartialEq>(missing: &mut Vec<Field>, f: Field, o: &T, e: &T, c: &T) {
     if o != e && e != c {
         missing.push(f);
     }
 }
 
-/// Whether `current` holds the picture change from `original` to `edited`.
-fn photo_held(original: &Card, edited: &Card, current: &Card) -> bool {
-    if photo_cmp(original, edited) == Sameness::Same {
-        return true;
-    }
-    match photo_cmp(edited, current) {
-        Sameness::Same => true,
-        Sameness::Different => false,
-        // The current picture is a file link that may or may not hold the edited data. It is only evidence of the
-        // edit when the original had no picture, or the link is not the original's own.
-        Sameness::Unknown => match (&original.contact().photo, &current.contact().photo) {
-            (None, _) => true,
-            (Some(Photo::Location(a)), Some(Photo::Location(b))) => a.trim() != b.trim(),
-            _ => false,
-        },
+/// The picture field when `current` does not hold the picture change from `original` to `edited`.
+fn photo_missing(
+    original: &Card,
+    edited: &Card,
+    current: &Card,
+    reader: &dyn PhotoReader,
+) -> Option<Field> {
+    let wanted = match photo_edit(original, edited) {
+        PhotoEdit::Keep => return None,
+        PhotoEdit::Remove => Picture::Absent,
+        PhotoEdit::Replace { bytes, .. } => Picture::of_bytes(&bytes),
+    };
+    match wanted.cmp(&Picture::of(current, reader)) {
+        Sameness::Same => None,
+        Sameness::Different => Some(Field::Photo),
+        Sameness::Unknown => Some(Field::PhotoUnknown),
     }
 }
 

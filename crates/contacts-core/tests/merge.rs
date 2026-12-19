@@ -258,10 +258,17 @@ fn a_photo_that_became_a_file_link_cannot_be_compared_so_my_change_clashes() {
     let m = merge(&b, &mine, &moved);
     assert_eq!(m.clashes.len(), 1);
     assert_eq!(m.clashes[0].field, Field::Photo);
-    // A link that is the same on both sides is the same picture.
+    // With the bytes behind the link, the same picture is the same.
+    let bytes = |_: &str| Some(vec![1, 2, 3, 4]);
+    let pics = Pictures {
+        reader: &bytes,
+        base: None,
+    };
+    assert!(merge_with(&b, &mine, &moved, &pics).is_clean());
+    // A link alone says nothing, even the same link on both sides.
     let mut mine = Form::from_card(&moved);
     mine.photo = PhotoEdit::Remove;
-    assert!(merge(&moved, &mine, &moved).is_clean());
+    assert!(!merge(&moved, &mine, &moved).is_clean());
 }
 
 #[test]
@@ -406,7 +413,9 @@ fn a_photo_moved_to_a_link_still_counts_but_a_missing_one_does_not() {
         "PHOTO;VALUE=uri:file:///x/p.jpg\r\n",
     ));
     assert!(moved.contact().photo.is_some());
-    assert!(edit_present(&o, &e, &moved));
+    let bytes = |_: &str| Some(vec![1, 2, 3, 4]);
+    assert!(edit_present_with(&o, &e, &moved, &bytes));
+    assert!(!edit_present(&o, &e, &moved));
     assert!(!edit_present(&o, &e, &o));
     let other = apply(&o, &{
         let mut g = Form::from_card(&o);

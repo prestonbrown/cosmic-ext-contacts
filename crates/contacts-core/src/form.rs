@@ -10,7 +10,6 @@ use crate::model::Photo;
 use crate::model::{
     Address, Contact, Label, Labeled, NameParts, Organization, PartialDate, Related,
 };
-use crate::sameness::{Sameness, photo_cmp};
 
 /// One repeated field: a phone, an email, an address, a link, a date or a related person.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -247,21 +246,27 @@ fn rebase<T>(onto: &[Item<T>], mut list: Vec<Item<T>>, key: &dyn Fn(&T) -> Strin
     list
 }
 
-/// What turns `original` into `edited`'s picture. A link on either side that cannot be compared with data counts as
-/// a change when `edited` holds data, because the data is what can be written.
-fn photo_edit(original: &Card, edited: &Card) -> PhotoEdit {
+/// What turns `original`'s picture into `edited`'s. Embedded data in `edited` is a change unless `original` holds
+/// the same data; a link in `edited` is never one, because only data can be written.
+pub(crate) fn photo_edit(original: &Card, edited: &Card) -> PhotoEdit {
     match &edited.contact().photo {
         None if original.contact().photo.is_none() => PhotoEdit::Keep,
         None => PhotoEdit::Remove,
-        Some(Photo::Embedded { mime, .. }) => {
-            match (photo_cmp(original, edited), edited.photo_bytes()) {
-                (Sameness::Same, _) | (_, None) => PhotoEdit::Keep,
-                (_, Some(bytes)) => PhotoEdit::Replace {
-                    bytes,
-                    mime: mime.clone().unwrap_or_else(|| "image/jpeg".into()),
-                },
+        Some(Photo::Embedded { mime, .. }) => match edited.photo_bytes() {
+            None => PhotoEdit::Keep,
+            Some(bytes) => {
+                let unchanged = matches!(original.contact().photo, Some(Photo::Embedded { .. }))
+                    && original.photo_bytes().as_deref() == Some(bytes.as_slice());
+                if unchanged {
+                    PhotoEdit::Keep
+                } else {
+                    PhotoEdit::Replace {
+                        bytes,
+                        mime: mime.clone().unwrap_or_else(|| "image/jpeg".into()),
+                    }
+                }
             }
-        }
+        },
         Some(Photo::Location(_)) => PhotoEdit::Keep,
     }
 }

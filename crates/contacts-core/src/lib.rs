@@ -10,6 +10,7 @@ mod draft;
 mod form;
 mod merge;
 mod model;
+mod photo;
 mod plan;
 mod repair;
 mod sameness;
@@ -20,15 +21,18 @@ mod write;
 
 pub use apply::{apply, new_card};
 pub use collate::{Heading, fold};
-pub use compare::{edit_missing, edit_present};
+pub use compare::{edit_missing, edit_missing_with, edit_present, edit_present_with};
 pub use directory::{
     Applied, Batch, ContactId, Directory, Entry, Hit, MatchField, Row, Scope, SortOrder,
 };
 pub use document::{Document, Param, Prop};
 pub use draft::{Draft, DraftError, DraftState, Drafts, Listing, Problem};
 pub use form::{Form, Item, ListKind, PhotoEdit, label_choices};
-pub use merge::{Clash, Field, Merged, Part, merge, merge_choosing};
+pub use merge::{
+    Clash, Field, Merged, Part, merge, merge_choosing, merge_choosing_with, merge_with,
+};
 pub use model::*;
+pub use photo::{NoPhotos, PhotoReader, Picture, Pictures};
 pub use repair::repair;
 pub use undo::Undo;
 

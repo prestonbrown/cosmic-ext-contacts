@@ -842,6 +842,7 @@ name = "contacts-core"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "sha2",
  "tempfile",
  "unicode-normalization",
 ]

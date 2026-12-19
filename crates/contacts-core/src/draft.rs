@@ -5,6 +5,7 @@
 //! reader sees the old draft or the new one. A file that is cut short, damaged or not a draft is reported and left
 //! alone; saving over one moves it aside as `*.damaged-*`.
 
+use crate::photo::Picture;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -51,6 +52,9 @@ pub struct Draft {
     pub state: DraftState,
     /// The card as editing began; None for a new card.
     pub original: Option<Vec<u8>>,
+    /// The original's picture as read when editing began. A server may replace the file behind the original's link,
+    /// so the merge on reopening takes this as the base picture (`Pictures::base`).
+    pub original_picture: Picture,
     pub edited: Vec<u8>,
 }
 
@@ -147,6 +151,47 @@ fn unpct(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+fn picture_word(p: &Picture) -> String {
+    match p {
+        Picture::Absent => "none".into(),
+        Picture::Unknown => "unknown".into(),
+        Picture::Link(l) => format!("link {}", pct(l)),
+        Picture::Bytes(d) => {
+            let hex: String = d.iter().map(|b| format!("{b:02x}")).collect();
+            format!("sha256 {hex}")
+        }
+    }
+}
+
+fn parse_picture(w: &str) -> Result<Picture, DraftError> {
+    let bad = DraftError::Corrupt("picture");
+    match w {
+        "none" => Ok(Picture::Absent),
+        "unknown" => Ok(Picture::Unknown),
+        _ => {
+            if let Some(l) = w.strip_prefix("link ") {
+                return unpct(l).map(Picture::Link).ok_or(bad);
+            }
+            let hex = w
+                .strip_prefix("sha256 ")
+                .ok_or(DraftError::Corrupt("picture"))?;
+            if hex.len() != 64 {
+                return Err(bad);
+            }
+            let mut d = [0u8; 32];
+            for (i, b) in d.iter_mut().enumerate() {
+                *b = u8::from_str_radix(
+                    hex.get(2 * i..2 * i + 2)
+                        .ok_or(DraftError::Corrupt("picture"))?,
+                    16,
+                )
+                .map_err(|_| DraftError::Corrupt("picture"))?;
+            }
+            Ok(Picture::Bytes(d))
+        }
+    }
+}
+
 fn encode(d: &Draft) -> Vec<u8> {
     let mut out =
         Vec::with_capacity(d.edited.len() + d.original.as_ref().map_or(0, Vec::len) + 256);
@@ -168,6 +213,7 @@ fn encode(d: &Draft) -> Vec<u8> {
         }
         None => out.extend_from_slice(b"original none\n"),
     }
+    out.extend_from_slice(format!("picture {}\n", picture_word(&d.original_picture)).as_bytes());
     out.extend_from_slice(format!("edited {}\n", d.edited.len()).as_bytes());
     out.extend_from_slice(&d.edited);
     out.push(b'\n');
@@ -247,6 +293,7 @@ fn decode(bytes: &[u8]) -> Result<Draft, DraftError> {
             Some(r.blob(len)?)
         }
     };
+    let original_picture = parse_picture(r.field("picture")?)?;
     let len = r
         .field("edited")?
         .parse()
@@ -265,6 +312,7 @@ fn decode(bytes: &[u8]) -> Result<Draft, DraftError> {
         contact_uid: contact,
         state,
         original,
+        original_picture,
         edited,
     })
 }

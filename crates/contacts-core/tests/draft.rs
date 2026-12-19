@@ -1,6 +1,6 @@
 //! Drafts on disk.
 
-use contacts_core::{Draft, DraftError, DraftState, Drafts};
+use contacts_core::{Draft, DraftError, DraftState, Drafts, Picture};
 use std::os::unix::fs::PermissionsExt;
 
 fn draft(book: &str, uid: &str) -> Draft {
@@ -9,6 +9,7 @@ fn draft(book: &str, uid: &str) -> Draft {
         contact_uid: uid.into(),
         state: DraftState::Editing,
         original: Some(b"BEGIN:VCARD\r\nFN:Old\r\nEND:VCARD\r\n".to_vec()),
+        original_picture: Picture::Absent,
         edited: b"BEGIN:VCARD\r\nFN:New \xc3\xa9\r\nEND:VCARD\r\n".to_vec(),
     }
 }
@@ -187,4 +188,24 @@ fn saving_over_a_damaged_draft_keeps_the_damaged_file() {
         std::fs::read(t.path().join(&kept[0])).unwrap(),
         b"cosmic-ext-contacts-draft 1\nbook b\n"
     );
+}
+
+#[test]
+fn the_original_picture_survives_a_round_trip() {
+    let t = tempfile::tempdir().unwrap();
+    let drafts = Drafts::new(t.path().join("d"));
+    for pic in [
+        Picture::Absent,
+        Picture::Unknown,
+        Picture::Link("http://x.example/a b.png".into()),
+        Picture::of_bytes(&[1, 2, 3]),
+    ] {
+        let mut d = draft("b", "u");
+        d.original_picture = pic.clone();
+        drafts.save(&d).unwrap();
+        assert_eq!(
+            drafts.load("b", "u").unwrap().unwrap().original_picture,
+            pic
+        );
+    }
 }

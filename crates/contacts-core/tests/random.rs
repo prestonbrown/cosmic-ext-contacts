@@ -723,23 +723,30 @@ mod prefs_and_photos {
             let e = apply(&o, &f);
             assert_eq!(flags(&e), want, "seed {seed}");
             let edited_flags = want != start;
-            let photo_edit_effective = match (&new_photo, &o.contact().photo) {
-                (PhotoEdit::Keep, _) => false,
-                (PhotoEdit::Remove, p) => p.is_some(),
-                (PhotoEdit::Replace { bytes, .. }, _) => o.photo_bytes().as_deref() != Some(bytes),
+            let photo_edit_effective = match &new_photo {
+                PhotoEdit::Keep => false,
+                PhotoEdit::Remove => photo.is_some(),
+                PhotoEdit::Replace { bytes, .. } => photo.as_ref() != Some(bytes),
             };
+            // The file behind the card's link holds the picture the card started with.
+            let behind = photo.clone();
+            let disk = move |_: &str| behind.clone();
             let changed = edited_flags || photo_edit_effective;
             // The saved card holds the edit; the unsaved one holds it only if there was nothing to hold.
-            assert!(edit_present(&o, &e, &e), "seed {seed}");
+            assert!(edit_present_with(&o, &e, &e, &disk), "seed {seed}");
             if changed {
                 assert!(
-                    !edit_present(&o, &e, &o),
+                    !edit_present_with(&o, &e, &o, &disk),
                     "seed {seed}: lost edit called present"
                 );
             }
             // A merge against a card someone else changed elsewhere keeps both.
             let theirs = Card::parse(&text.replace("FN:R\r\n", "FN:R\r\nTITLE:Boss\r\n"));
-            let m = merge(&o, &f, &theirs);
+            let pics = Pictures {
+                reader: &disk,
+                base: None,
+            };
+            let m = merge_with(&o, &f, &theirs, &pics);
             assert!(m.is_clean(), "seed {seed}: {:?}", m.clashes);
             let out = m.apply(&theirs);
             assert_eq!(flags(&out), want, "seed {seed}");

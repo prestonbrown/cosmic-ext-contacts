@@ -9,7 +9,8 @@ use crate::form::{
     url_key,
 };
 use crate::model::{Address, PartialDate, Related};
-use crate::sameness::{Sameness, photo_cmp, value_cmp};
+use crate::photo::{Picture, Pictures};
+use crate::sameness::{Sameness, value_cmp};
 
 /// A field of a form, as named in a clash.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -28,6 +29,8 @@ pub enum Field {
     Notes,
     Categories,
     Photo,
+    /// A picture that could not be read, so a save cannot be confirmed. Only `edit_missing` reports it.
+    PhotoUnknown,
     /// One part of a repeated entry, named by the line it had in the base card.
     Entry {
         list: ListKind,
@@ -74,7 +77,12 @@ impl Merged {
 
 /// Merges with every clash resolved as Mine.
 pub fn merge(base: &Card, mine: &Form, theirs: &Card) -> Merged {
-    merge_choosing(base, mine, theirs, &HashSet::new())
+    merge_with(base, mine, theirs, &Pictures::none())
+}
+
+/// Merges, comparing pictures by their bytes through `pics`.
+pub fn merge_with(base: &Card, mine: &Form, theirs: &Card, pics: &Pictures<'_>) -> Merged {
+    merge_choosing_with(base, mine, theirs, &HashSet::new(), pics)
 }
 
 /// Merges, taking Theirs for the fields in `use_theirs`.
@@ -83,6 +91,17 @@ pub fn merge_choosing(
     mine: &Form,
     theirs: &Card,
     use_theirs: &HashSet<Field>,
+) -> Merged {
+    merge_choosing_with(base, mine, theirs, use_theirs, &Pictures::none())
+}
+
+/// `merge_choosing` with pictures compared by their bytes through `pics`.
+pub fn merge_choosing_with(
+    base: &Card,
+    mine: &Form,
+    theirs: &Card,
+    use_theirs: &HashSet<Field>,
+    pics: &Pictures<'_>,
 ) -> Merged {
     let b = normalized(Form::from_card(base));
     let m = normalized(mine.clone());
@@ -154,7 +173,7 @@ pub fn merge_choosing(
     );
     out.nicknames = merge_set(&b.nicknames, &m.nicknames, &t.nicknames);
     out.categories = merge_set(&b.categories, &m.categories, &t.categories);
-    out.photo = merge_photo(&mut cx, base, theirs, &m.photo);
+    out.photo = merge_photo(&mut cx, base, theirs, &m.photo, pics);
 
     out.phones = cx.list(
         ListKind::Phones,
@@ -518,32 +537,42 @@ pub(crate) fn match_items<T>(
     out
 }
 
-fn merge_photo(cx: &mut Cx<'_>, base: &Card, theirs: &Card, mine: &PhotoEdit) -> PhotoEdit {
+fn merge_photo(
+    cx: &mut Cx<'_>,
+    base: &Card,
+    theirs: &Card,
+    mine: &PhotoEdit,
+    pics: &Pictures<'_>,
+) -> PhotoEdit {
     if *mine == PhotoEdit::Keep {
         return PhotoEdit::Keep;
     }
-    let already = match mine {
-        PhotoEdit::Remove => theirs.contact().photo.is_none(),
-        PhotoEdit::Replace { bytes, .. } => {
-            theirs.photo_bytes().as_deref() == Some(bytes.as_slice())
-        }
-        PhotoEdit::Keep => true,
+    let theirs_pic = Picture::of(theirs, pics.reader);
+    let wanted = match mine {
+        PhotoEdit::Remove => Picture::Absent,
+        PhotoEdit::Replace { bytes, .. } => Picture::of_bytes(bytes),
+        PhotoEdit::Keep => return PhotoEdit::Keep,
     };
-    if already {
+    if wanted.cmp(&theirs_pic) == Sameness::Same {
         return PhotoEdit::Keep;
     }
     // Only a picture provably unchanged since the base lets my change through.
-    if photo_cmp(base, theirs) == Sameness::Same {
+    if pics.base_of(base).cmp(&theirs_pic) == Sameness::Same {
         return mine.clone();
     }
     let text = match mine {
         PhotoEdit::Remove => "removed",
         _ => "new picture",
     };
+    let theirs_text = if theirs_pic == Picture::Unknown {
+        "cannot be read"
+    } else {
+        "changed"
+    };
     cx.clash(
         Field::Photo,
         text.into(),
-        "changed".into(),
+        theirs_text.into(),
         mine,
         &PhotoEdit::Keep,
     )
