@@ -1,8 +1,9 @@
-//! Evolution Data Server over D-Bus: address books, live views and account status.
+//! Evolution Data Server over D-Bus: address books, live views, account status and card writes.
 //!
-//! [`start`] runs a worker thread that talks to EDS and sends [`Event`]s over a channel. The crate
-//! never creates, modifies or removes a card and never writes a source: every D-Bus call it can make
-//! is on the read-only list in `bus.rs`, and every call has a time limit.
+//! [`start`] runs a worker thread that talks to EDS and sends [`Event`]s over a channel. Writes are
+//! requested with [`Handle::save`], [`Handle::delete`] and friends; each returns a receiver for its
+//! outcome. The crate never writes a source, and its only card writes always carry the fail-on-conflict
+//! flag (`bus.rs`). Reads and views have a time limit; writes wait long (`Config::write_timeout`).
 //!
 //! Order of events:
 //! - [`Event::Available`] comes before any book event on every connection.
@@ -22,6 +23,7 @@ mod source;
 mod steps;
 mod vcard;
 mod worker;
+mod writer;
 
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -31,8 +33,8 @@ pub use event::{Book, CardBatch, Event, Status, Unavailable};
 pub use log::{LogSink, clock, discard};
 pub use photo::{PhotoError, PhotoRoots, read_photo, read_photo_in};
 pub use steps::{
-    Action, DeleteJob, DeleteOutcome, Input, Matcher, RefreshWatch, Refreshed, SaveJob, SaveOutcome, etag_of,
-    is_clean,
+    Action, DeleteJob, DeleteOutcome, Input, Matcher, RefreshWatch, Refreshed, SaveJob,
+    SaveOutcome, etag_of, is_clean,
 };
 pub use vcard::card_uid;
 
@@ -46,6 +48,9 @@ pub struct Config {
     pub log: LogSink,
     /// The limit for each D-Bus call.
     pub call_timeout: Duration,
+    /// The limit for a write call, a refresh and the wait for a book to return after EDS restarted. Long:
+    /// a sign-in that fails took up to 110 s.
+    pub write_timeout: Duration,
     /// The limit for opening a book, which may wait for its server.
     pub open_timeout: Duration,
     /// The most cards in one event.
@@ -63,6 +68,7 @@ impl Default for Config {
             bus_address: None,
             log: discard(),
             call_timeout: Duration::from_secs(15),
+            write_timeout: Duration::from_secs(300),
             open_timeout: Duration::from_secs(30),
             batch_size: 500,
             retry_min: Duration::from_secs(1),
@@ -75,6 +81,7 @@ impl Default for Config {
 pub(crate) enum Command {
     Refresh,
     Retry,
+    Write(writer::WriteReq),
 }
 
 /// The running worker. Dropping it stops the thread.
@@ -110,7 +117,99 @@ pub fn start(config: Config) -> Handle {
     }
 }
 
+/// A card to save: a new one (`original` is None) or a changed one.
+pub struct Save {
+    pub book: String,
+    /// The card as it was when editing began, exactly as EDS delivered it.
+    pub original: Option<String>,
+    /// The card to write, with the ETag line unchanged. It must carry a UID.
+    pub edited: String,
+    /// True when every change of `edited` (first argument) is present in the stored card (second).
+    pub matcher: Matcher,
+}
+
 impl Handle {
+    fn save_with(&self, s: Save, verify: bool) -> Receiver<SaveOutcome> {
+        let (reply, rx) = writer::Reply::new();
+        let Some(uid) = card_uid(&s.edited) else {
+            reply.send(SaveOutcome::NotSaved {
+                reason: "no-uid".into(),
+            });
+            return rx;
+        };
+        let _ = self
+            .commands
+            .try_send(Command::Write(writer::WriteReq::Save(writer::SaveReq {
+                book: s.book,
+                uid,
+                original: s.original,
+                edited: s.edited,
+                matcher: s.matcher,
+                verify,
+                reply,
+            })));
+        rx
+    }
+
+    /// Saves a card by the design's steps: read, write with the fail-on-conflict flag, read back, and
+    /// decide. The reply to the write call is never used. Closing the returned receiver does not cancel it.
+    pub fn save(&self, s: Save) -> Receiver<SaveOutcome> {
+        self.save_with(s, false)
+    }
+
+    /// Reads a card saved earlier back and decides again, for a card that was `WaitingToSync`. Writes
+    /// nothing.
+    pub fn verify(&self, s: Save) -> Receiver<SaveOutcome> {
+        self.save_with(s, true)
+    }
+
+    /// Deletes a card the user has seen (`seen`, as EDS delivered it). Never queued: a server book must be
+    /// online, is refreshed first, and the card must not have changed since `seen`.
+    pub fn delete(&self, book: &str, seen: &str) -> Receiver<DeleteOutcome> {
+        let (reply, rx) = writer::Reply::new();
+        match card_uid(seen) {
+            Some(uid) => {
+                let _ = self
+                    .commands
+                    .try_send(Command::Write(writer::WriteReq::Delete {
+                        book: book.to_string(),
+                        uid,
+                        seen: seen.to_string(),
+                        reply,
+                    }));
+            }
+            None => reply.send(DeleteOutcome::Failed {
+                reason: "no-uid".into(),
+            }),
+        }
+        rx
+    }
+
+    /// Reads one card from EDS. `Ok(None)` means there is no such card.
+    pub fn read_card(&self, book: &str, uid: &str) -> Receiver<Result<Option<String>, String>> {
+        let (reply, rx) = writer::Reply::new();
+        let _ = self
+            .commands
+            .try_send(Command::Write(writer::WriteReq::Read {
+                book: book.to_string(),
+                uid: uid.to_string(),
+                reply,
+            }));
+        rx
+    }
+
+    /// Syncs one book with its server now and reports whether the refresh was clean.
+    pub fn refresh_book(&self, book: &str) -> Receiver<Refreshed> {
+        let (reply, rx) = writer::Reply::new();
+        let _ = self
+            .commands
+            .try_send(Command::Write(writer::WriteReq::Refresh {
+                book: book.to_string(),
+                reply,
+            }));
+        rx
+    }
+
     /// The events, oldest first. Works from async code (`recv().await`) and blocking code
     /// (`recv_blocking()`, `try_recv()`).
     pub fn events(&self) -> &Receiver<Event> {

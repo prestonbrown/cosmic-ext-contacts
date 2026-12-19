@@ -1,6 +1,7 @@
-//! Every D-Bus call the crate makes goes through [`call`]: it has a time limit and it is on the
-//! read-only list. Nothing that creates, modifies or removes a card or writes a source is on the list,
-//! so no such call can be made from this crate.
+//! Every D-Bus call the crate makes goes through [`call`] or [`write_call`]. `call` has a time limit and
+//! a read-only list of method names; nothing that writes is on it. The only writes are the three card
+//! calls of [`write_call`], which always pass the fail-on-conflict flag: no caller can choose a flag, so
+//! the flags that overwrite the server (0) or silently drop the edit (4) cannot be sent.
 
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ pub(crate) const READ_ONLY_CALLS: &[&str] = &[
     "Open",
     "Close",
     "Refresh",
+    "GetContact",
     "GetView",
     "SetFlags",
     "Start",
@@ -126,6 +128,43 @@ where
     Ok(reply)
 }
 
+/// The flag that makes EDS refuse a write when the server's card is newer than the one we hold.
+const FAIL_ON_CONFLICT: u32 = 1;
+
+/// A card write. The cards go one at a time.
+pub(crate) enum CardWrite<'a> {
+    Create(&'a str),
+    Modify(&'a str),
+    /// By UID.
+    Remove(&'a str),
+}
+
+pub(crate) async fn write_call(
+    conn: &Connection,
+    dest: &str,
+    path: &str,
+    write: CardWrite<'_>,
+    limit: Duration,
+) -> Result<(), Failure> {
+    let (member, item) = match write {
+        CardWrite::Create(c) => ("CreateContacts", c),
+        CardWrite::Modify(c) => ("ModifyContacts", c),
+        CardWrite::Remove(u) => ("RemoveContacts", u),
+    };
+    with_timeout(
+        limit,
+        conn.call_method(
+            Some(dest),
+            path,
+            Some("org.gnome.evolution.dataserver.AddressBook"),
+            member,
+            &(vec![item], FAIL_ON_CONFLICT),
+        ),
+    )
+    .await??;
+    Ok(())
+}
+
 /// A property of an object, with the answer decoded as `T`.
 pub(crate) async fn get_property<T>(
     conn: &Connection,
@@ -158,6 +197,7 @@ mod tests {
 
     #[test]
     fn nothing_that_writes_is_on_the_list() {
+        // The write calls are not reachable through `call`.
         for write in [
             "CreateContacts",
             "ModifyContacts",

@@ -44,10 +44,14 @@ pub enum DeleteOutcome {
     /// The card was not there to begin with.
     AlreadyGone,
     /// The card changed since the user saw it; nothing was removed. `newer` is the card now.
-    Changed { newer: String },
+    Changed {
+        newer: String,
+    },
     /// The book is offline, so a delete would be queued. Deletes are never queued.
     Offline,
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
     Interrupted,
 }
 
@@ -96,18 +100,28 @@ pub enum Input {
     Refreshed(Refreshed),
 }
 
-/// The value of the `X-EVOLUTION-WEBDAV-ETAG` line, which EDS puts on cards of CardDAV books.
+/// The value of the `X-EVOLUTION-WEBDAV-ETAG` line, which EDS puts on cards of CardDAV books. Folded
+/// continuation lines are joined.
 pub fn etag_of(card: &str) -> Option<String> {
-    for line in card.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
+    let mut lines = card
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .peekable();
+    while let Some(line) = lines.next() {
         let Some((name, value)) = line.split_once(':') else {
             continue;
         };
         let name = name.rsplit('.').next().unwrap_or("");
         let name = name.split(';').next().unwrap_or("");
-        if name.eq_ignore_ascii_case("X-EVOLUTION-WEBDAV-ETAG") {
-            return Some(value.trim().to_string());
+        if !name.eq_ignore_ascii_case("X-EVOLUTION-WEBDAV-ETAG") {
+            continue;
         }
+        let mut value = value.to_string();
+        while let Some(more) = lines.peek().and_then(|l| l.strip_prefix([' ', '\t'])) {
+            value.push_str(more);
+            lines.next();
+        }
+        return Some(value.trim().to_string());
     }
     None
 }
@@ -267,7 +281,9 @@ impl SaveJob {
                 }
             }
             (Phase::ProbeRead, Input::Card(Ok(Some(now)))) => {
-                if Some(&now) != self.original.as_ref() {
+                if etag_of(&now) != self.sent_etag && (self.matcher)(&self.edited, &now) {
+                    Done(SaveOutcome::Saved { card: now })
+                } else if Some(&now) != self.original.as_ref() {
                     Done(SaveOutcome::Changed { newer: now })
                 } else {
                     Done(self.not_saved())
@@ -639,6 +655,19 @@ mod tests {
     }
 
     #[test]
+    fn a_call_that_failed_but_reached_the_server_is_saved_once_a_refresh_shows_it() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Err("no-reply".into()));
+        assert_eq!(j.step(found(card(Some("v1"), "111"))), Action::Refresh);
+        assert_eq!(j.step(clean()), Action::Read);
+        let now = card(Some("v2"), "222");
+        assert_eq!(
+            done(j.step(found(now.clone()))),
+            SaveOutcome::Saved { card: now }
+        );
+    }
+
+    #[test]
     fn a_refused_call_with_nothing_newer_is_not_saved_with_the_reason() {
         let (mut j, _) = modify(true);
         to_read_back(&mut j, Err("permission-denied".into()));
@@ -806,6 +835,12 @@ mod tests {
             done(j.step(found(now.clone()))),
             SaveOutcome::ReplacedByNewer { newer: now }
         );
+    }
+
+    #[test]
+    fn a_folded_etag_is_joined() {
+        let c = "BEGIN:VCARD\r\nX-EVOLUTION-WEBDAV-ETAG:abcd\r\n efgh\r\nFN:X\r\nEND:VCARD";
+        assert_eq!(etag_of(c).as_deref(), Some("abcdefgh"));
     }
 
     #[test]
