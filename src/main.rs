@@ -5,11 +5,23 @@ use cosmic_ext_contacts::guard;
 const USAGE: &str = "usage: cosmic-ext-contacts [show BOOK-UID CONTACT-UID]";
 
 fn main() {
+    cosmic_ext_contacts::install_panic_hook();
     if let Err(e) = guard::check_process_env() {
         eprintln!("{} refusing to start: {e}", cosmic_ext_contacts::clock());
         std::process::exit(2);
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `args()` panics on text that is not UTF-8, and would print it.
+    let args: Vec<String> = match std::env::args_os()
+        .skip(1)
+        .map(|a| a.into_string())
+        .collect()
+    {
+        Ok(a) => a,
+        Err(_) => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    };
     let cli = match args
         .iter()
         .map(String::as_str)

@@ -1,6 +1,7 @@
 //! All the cards of all books, kept sorted and searchable. Plain data, no threads.
 
 use std::collections::{BTreeMap, HashMap};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::Card;
 use crate::collate::{Heading, NameClass, collation, fold};
@@ -62,6 +63,8 @@ pub struct Applied {
     pub added: usize,
     pub changed: usize,
     pub removed: usize,
+    /// Cards whose reading panicked; they are left out and the old version, if any, stays.
+    pub skipped: usize,
 }
 
 pub struct Entry {
@@ -274,12 +277,19 @@ impl Directory {
     }
 
     pub fn apply(&mut self, batch: Batch) -> Applied {
+        self.apply_with(batch, Card::parse)
+    }
+
+    /// `apply` with the reader named. A card whose reading panics is counted in `skipped` and the batch goes on;
+    /// the panic happens before the directory changes, so it stays consistent.
+    fn apply_with(&mut self, batch: Batch, parse: impl Fn(&str) -> Card) -> Applied {
         let mut done = Applied::default();
         for (id, text) in batch.put {
-            if self.put(id, Card::parse(&text)) {
-                done.added += 1;
-            } else {
-                done.changed += 1;
+            let put = catch_unwind(AssertUnwindSafe(|| self.put(id, parse(&text))));
+            match put {
+                Ok(true) => done.added += 1,
+                Ok(false) => done.changed += 1,
+                Err(_) => done.skipped += 1,
             }
         }
         for id in batch.remove {
@@ -365,5 +375,51 @@ impl Directory {
             }
         }
         map.into_values().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(id: &str, text: &str) -> (ContactId, String) {
+        (
+            ContactId::new("b", id),
+            format!("BEGIN:VCARD\r\nFN:{text}\r\nEND:VCARD\r\n"),
+        )
+    }
+
+    #[test]
+    fn a_card_whose_reading_panics_is_skipped_and_counted() {
+        let mut d = Directory::new();
+        d.apply(Batch {
+            put: vec![put("old", "Old Name")],
+            remove: vec![],
+        });
+        let done = d.apply_with(
+            Batch {
+                put: vec![
+                    put("a", "Ann Test"),
+                    put("old", "BOOM"),
+                    put("boom", "BOOM"),
+                    put("c", "Cy Test"),
+                ],
+                remove: vec![],
+            },
+            |text| {
+                assert!(!text.contains("BOOM"), "reader failed");
+                Card::parse(text)
+            },
+        );
+        assert_eq!((done.added, done.changed, done.skipped), (2, 0, 2));
+        assert_eq!(d.len(), 3);
+        assert!(d.get(&ContactId::new("b", "boom")).is_none());
+        assert_eq!(
+            d.get(&ContactId::new("b", "old"))
+                .unwrap()
+                .contact()
+                .display_name,
+            "Old Name"
+        );
     }
 }
