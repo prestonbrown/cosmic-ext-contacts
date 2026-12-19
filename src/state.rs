@@ -58,6 +58,8 @@ pub enum ListView {
     EmptyScope,
     /// A search with no hit.
     NoMatches,
+    /// Nothing to show, and a book in the scope could not be opened.
+    BookFailed,
 }
 
 /// What a change did, for the caller to carry out.
@@ -191,12 +193,29 @@ impl State {
         }
     }
 
+    /// Contacts are still arriving for the current scope. A book that failed to open is not loading.
     pub fn loading(&self) -> bool {
+        let opening = |b: &BookInfo| !b.loaded && b.book.status != Status::Error;
         match self.service {
             Service::Starting => true,
             Service::Unavailable(_) => false,
-            Service::Available => self.books.is_empty() || self.books.values().any(|b| !b.loaded),
+            Service::Available => match &self.nav {
+                Nav::Book(uid) => self.books.get(uid).is_some_and(opening),
+                _ => self.books.is_empty() || self.books.values().any(opening),
+            },
         }
+    }
+
+    /// Books in the current scope that could not be opened.
+    pub fn failed_books(&self) -> Vec<&BookInfo> {
+        self.books()
+            .into_iter()
+            .filter(|b| b.book.status == Status::Error)
+            .filter(|b| match &self.nav {
+                Nav::Book(uid) => *uid == b.book.uid,
+                _ => true,
+            })
+            .collect()
     }
 
     pub fn list_view(&self) -> ListView {
@@ -213,6 +232,9 @@ impl State {
         }
         if self.loading() {
             return ListView::Loading;
+        }
+        if !self.failed_books().is_empty() {
+            return ListView::BookFailed;
         }
         if self.all_count == 0 {
             ListView::NoContacts
@@ -254,6 +276,7 @@ impl State {
             ListView::NoContacts => "empty",
             ListView::EmptyScope => "empty-scope",
             ListView::NoMatches => "no-matches",
+            ListView::BookFailed => "book-failed",
         };
         let nav = match self.nav {
             Nav::All => "all",
@@ -279,7 +302,6 @@ impl State {
 
     pub fn apply_events(&mut self, events: impl IntoIterator<Item = Event>) -> Outcome {
         let mut touched = Vec::new();
-        let mut finished: Vec<String> = Vec::new();
         for ev in events {
             match ev {
                 Event::Available => self.service = Service::Available,
@@ -322,7 +344,6 @@ impl State {
                     if let Some(i) = self.books.get_mut(&book) {
                         i.loaded = true;
                     }
-                    finished.push(book);
                 }
             }
         }
@@ -350,10 +371,10 @@ impl State {
         } else {
             self.rebuild()
         };
-        if let Some(p) = &self.pending_show
-            && finished.contains(&p.book)
+        if let Some(p) = self.pending_show.clone()
+            && self.books.get(&p.book).is_some_and(|b| b.loaded)
         {
-            self.pending_show = None;
+            self.contact_missing();
         }
         Outcome { scroll, touched }
     }
@@ -425,6 +446,7 @@ impl State {
     /// Sets the search text. A new search starts at the top and selects its best hit unless the selected contact
     /// is among the hits.
     pub fn set_query(&mut self, q: &str) -> Outcome {
+        self.pending_show = None;
         self.query = q.to_string();
         self.typed.clear();
         let mut scroll = self.reset_view();
@@ -451,6 +473,7 @@ impl State {
 
     /// Switches the sidebar entry. The search text stays and now covers the new scope.
     pub fn set_nav(&mut self, nav: Nav) -> Option<f32> {
+        self.pending_show = None;
         self.nav = nav;
         self.typed.clear();
         if self.layout != Layout::Wide {
@@ -501,6 +524,7 @@ impl State {
 
     /// Selects a contact and brings its row into view. `open` shows the card on a narrow window.
     pub fn select(&mut self, id: ContactId, open: bool) -> Option<f32> {
+        self.pending_show = None;
         self.selected = Some(id.clone());
         self.card_gone = false;
         if open && self.layout == Layout::Narrow {
@@ -654,9 +678,30 @@ impl State {
     pub fn show(&mut self, id: ContactId) -> Option<f32> {
         self.pending_show = Some(id);
         if self.try_show() {
-            self.rebuild_at_top_of_target()
-        } else {
-            None
+            return self.rebuild_at_top_of_target();
+        }
+        if let Some(p) = self.pending_show.clone()
+            && self.books.get(&p.book).is_some_and(|b| b.loaded)
+        {
+            self.contact_missing();
+        }
+        None
+    }
+
+    /// Stops waiting for the contact of a `show` request, for a book that never appeared.
+    pub fn give_up_show(&mut self) {
+        if self.pending_show.is_some() {
+            self.contact_missing();
+        }
+    }
+
+    /// The requested contact does not exist: the card pane says so and the request is dropped.
+    fn contact_missing(&mut self) {
+        self.pending_show = None;
+        self.selected = None;
+        self.card_gone = true;
+        if self.layout == Layout::Narrow {
+            self.pane = Pane::Card;
         }
     }
 

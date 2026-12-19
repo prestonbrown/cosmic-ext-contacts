@@ -40,6 +40,9 @@ const EVENT_QUIET: Duration = Duration::from_millis(20);
 const EVENT_WINDOW_MAX: Duration = Duration::from_millis(100);
 /// A pause before "Loading contacts…" appears.
 const LOADING_LABEL_AFTER: Duration = Duration::from_millis(300);
+const RESCROLL_AFTER: Duration = Duration::from_millis(80);
+/// How long a `show` request waits for a book that has not appeared.
+const SHOW_WAIT: Duration = Duration::from_secs(8);
 
 static EVENTS: Mutex<Option<eds::Receiver<Event>>> = Mutex::new(None);
 
@@ -179,6 +182,10 @@ pub enum Message {
     Retry,
     Handlers(Handlers),
     LoadingLabel,
+    /// Scrolls the list to where the state says it is.
+    Rescroll,
+    /// A `show` request waited long enough for its book.
+    ShowTimeout,
     CloseToast(ToastId),
     CloseSettings,
     SetSort(usize),
@@ -225,6 +232,13 @@ pub struct App {
     select_seq: u64,
     perf: Option<crate::perf::Script>,
     last_summary: String,
+}
+
+fn show_timeout() -> Task<Message> {
+    cosmic::task::future(async {
+        tokio::time::sleep(SHOW_WAIT).await;
+        Message::ShowTimeout
+    })
 }
 
 fn log(msg: &str) {
@@ -328,7 +342,7 @@ impl App {
                 let y = self.state.show(id);
                 self.want_big();
                 self.want_photos();
-                self.scroll_task(y)
+                Task::batch([self.scroll_task(y), show_timeout()])
             }
         }
     }
@@ -375,6 +389,7 @@ impl App {
 
     fn on_eds(&mut self, events: Vec<Event>) -> Task<Message> {
         let n = events.len();
+        let had_rows = self.state.list_view() == crate::state::ListView::Rows;
         let out = self.state.apply_events(events);
         if probe::enabled() {
             let sel = self
@@ -431,7 +446,15 @@ impl App {
             self.state.all_count(),
             self.state.lines().len()
         ));
-        self.scroll_task(out.scroll)
+        // The list widget does not exist until the first rows do, so a scroll asked for with them is repeated once
+        // they are laid out.
+        let rescroll = (out.scroll.is_some() && !had_rows).then(|| {
+            cosmic::task::future(async {
+                tokio::time::sleep(RESCROLL_AFTER).await;
+                Message::Rescroll
+            })
+        });
+        Task::batch([self.scroll_task(out.scroll)].into_iter().chain(rescroll))
     }
 
     fn perf_step(&mut self) -> Task<Message> {
@@ -560,6 +583,7 @@ impl Application for App {
             last_summary: String::new(),
         };
         app.core.set_keyboard_nav(true);
+        let show_requested = flags.flags.show.is_some();
         if let Some(id) = flags.flags.show {
             app.state.show(id);
         }
@@ -574,7 +598,12 @@ impl Application for App {
             Message::LoadingLabel
         });
         log("started");
-        (app, Task::batch([handlers, label]))
+        let wait = if show_requested {
+            show_timeout()
+        } else {
+            Task::none()
+        };
+        (app, Task::batch([handlers, label, wait]))
     }
 
     fn on_window_resize(&mut self, _id: cosmic::iced::window::Id, width: f32, height: f32) {
@@ -850,6 +879,10 @@ impl App {
             Message::Retry => self.eds.retry(),
             Message::Handlers(h) => self.handlers = h,
             Message::LoadingLabel => self.show_loading_label = true,
+            Message::Rescroll => return self.scroll_to(self.state.offset),
+            Message::ShowTimeout => {
+                self.state.give_up_show();
+            }
             Message::CloseToast(id) => self.toasts.remove(id),
             Message::CloseSettings => self.core.set_show_context(false),
             Message::SetSort(i) => {

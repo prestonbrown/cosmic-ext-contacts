@@ -272,6 +272,12 @@ fn banners(app: &App) -> Vec<Element<'_, Message>> {
             Some((fl!("sign-in-open"), Message::OpenAccounts)),
         ));
     }
+    if !st.failed_books().is_empty() && st.list_view() != ListView::BookFailed {
+        out.push(banner(
+            fl!("book-failed", books = failed_names(st)),
+            Some((fl!("try-again"), Message::Retry)),
+        ));
+    }
     if let Some(u) = st.service_banner() {
         out.push(banner(
             unavailable_text(u),
@@ -319,6 +325,12 @@ fn message(app: &App) -> Option<Element<'static, Message>> {
             String::new(),
             None,
         ),
+        ListView::BookFailed => placeholder(
+            "dialog-error-symbolic",
+            fl!("book-failed", books = failed_names(st)),
+            fl!("book-failed-body"),
+            Some((fl!("try-again"), Message::Retry)),
+        ),
         ListView::NoMatches => match st.scope_name() {
             Some(scope) => placeholder(
                 "system-search-symbolic",
@@ -350,6 +362,14 @@ fn list_pane(app: &App, width: Length) -> Element<'_, Message> {
         col = col.push(b);
     }
     col.push(message(app).unwrap_or_else(|| rows(app))).into()
+}
+
+fn failed_names(st: &crate::state::State) -> String {
+    st.failed_books()
+        .iter()
+        .map(|b| b.book.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// With no rows to list, one message is centered over the list and card panes together.
