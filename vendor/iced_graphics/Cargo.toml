@@ -20,8 +20,8 @@ web-colors = []
 fira-sans = []
 
 [dependencies]
-iced_core = { version = "0.14.0", git = "https://github.com/pop-os/libcosmic.git", rev = "1f8d8786940cc6db59d412153c5a03f69a20375c" }
-iced_futures = { version = "0.14.0", git = "https://github.com/pop-os/libcosmic.git", rev = "1f8d8786940cc6db59d412153c5a03f69a20375c" }
+iced_core = { version = "0.14.0", git = "https://github.com/pop-os/libcosmic.git" }
+iced_futures = { version = "0.14.0", git = "https://github.com/pop-os/libcosmic.git" }
 
 bitflags = "2.5"
 bytemuck = { version = "1.0", features = ["derive"] }
