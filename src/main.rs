@@ -2,9 +2,22 @@ use cosmic::iced::Size;
 use cosmic_ext_contacts::app::{App, Cli, DEFAULT_SIZE};
 use cosmic_ext_contacts::guard;
 
-const USAGE: &str = "usage: cosmic-ext-contacts [show BOOK-UID CONTACT-UID]";
+const USAGE: &str = "usage: cosmic-ext-contacts [show BOOK-UID CONTACT-UID]\n       cosmic-ext-contacts --version | --help";
 
 fn main() {
+    if let Some(flag) = std::env::args().nth(1) {
+        match flag.as_str() {
+            "--version" | "-V" => {
+                println!("cosmic-ext-contacts {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return;
+            }
+            _ => {}
+        }
+    }
     if let Err(e) = guard::check_process_env() {
         eprintln!("{} refusing to start: {e}", cosmic_ext_contacts::clock());
         std::process::exit(2);
