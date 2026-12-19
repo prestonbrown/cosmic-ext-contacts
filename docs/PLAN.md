@@ -9,7 +9,7 @@ save, no delete, no import. Version 0.1.0.
 |---|---|---|---|
 | 1a Core | `contacts-core`: lossless vCard reading, contact model, search, sorting and letter headings | – | done |
 | 1b EDS | `eds`: address books, live views, photos, account status, the private test EDS | – | done |
-| 1c App | Window, sidebar, list, card, search, field actions, window states, settings | 1a, 1b | landed on `app`, awaiting review (see APP-REPORT.md) |
+| 1c App | Window, sidebar, list, card, search, field actions, window states, settings | 1a, 1b | done |
 | 1d Package | .deb, icon, desktop file, README (the speed gate is `tools/speed-gate.sh`; app id is `io.github.prestonbrown.cosmic_ext_contacts`), COSMIC checklist | 1c | in progress |
 | Review | One review of the whole milestone, then fixes | 1d | |
 
