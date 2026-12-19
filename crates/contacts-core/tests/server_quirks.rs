@@ -1,5 +1,4 @@
-// Second-look tests for edit-core at 4d7f8b1. Copy to crates/contacts-core/tests/. `ok_*`, reformatted_then_label_present, case_only,
-// role_org_clear, shared_custom_label and draft_of_new_card_keeps_photo pass; every other one fails and is in the report.
+//! What servers and exports do to cards: reformatted numbers, mislabeled text, TYPE lists, twin entries, tel: URIs.
 use contacts_core::*;
 fn cv(v: &str, b: &str) -> Card {
     Card::parse(&format!("BEGIN:VCARD\r\nVERSION:{v}\r\n{b}END:VCARD\r\n"))

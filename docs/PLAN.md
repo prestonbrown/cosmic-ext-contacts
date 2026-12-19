@@ -72,22 +72,40 @@ an entry's label against its value.
 `original` that `current` does not hold; `edit_present` is true when it is empty. Plain text, names, dates, labels,
 preferred flags, categories and nicknames must match exactly. A phone, email, link or address may come back with other
 punctuation or case and still count, unless the edit itself only changed punctuation: then the card cannot show
-whether the old or the new value is there, and the edit counts as missing. A picture that is a `file:` link where
-data was expected is also unknown, so missing, unless the original had no picture or a different link. `X-EVOLUTION-*`
-lines and parameter order never matter. For a repeated entry `Field::Entry::base` is the line in `edited`.
+whether the old or the new value is there, and the edit counts as missing. `X-EVOLUTION-*` lines and parameter order
+never matter. For a repeated entry `Field::Entry::base` is the line in `edited`. `original` and `edited` are the
+cards of the edit; `current` must be a card read back after the save.
+
+**Pictures.** A `file:` link says nothing about the picture: on CardDAV EDS keeps one link while the file behind it
+changes, a local book hands out a new link for the same picture. The caller gives the core a `PhotoReader` (any
+`Fn(&str) -> Option<Vec<u8>>`, a link in, the bytes out; `eds::read_photo` fits behind one) and the core compares
+SHA-256 digests (`Picture::{Absent, Bytes, Link, Unknown}`). Pictures behind links are read by `edit_missing_with`,
+`edit_present_with`, `merge_with`, `merge_choosing_with`, `Undo::with_reader` and `Undo::against_with`; the plain
+forms use no reader, so every `file:` link is unknown. A picture that cannot be read is unknown: `edit_missing_with`
+returns `Field::PhotoUnknown` for it, which is neither held nor lost, so the app can say "can't confirm the photo"
+instead of "not saved" and keep the draft. A lost or foreign picture is `Field::Photo`. In a merge, my picture or
+removal goes through only when theirs holds the base's bytes; theirs holding my bytes already is fine; anything else,
+unknown included, is a `Field::Photo` clash. The base picture is read through the reader unless
+`Pictures::base` carries its digest: the file behind a CardDAV link is overwritten by the save, so the digest is
+taken when editing begins. `Draft::original_picture` stores it, `Undo::with_reader` takes it from `after`, and
+`Pictures { reader, base: Some(&draft.original_picture) }` goes to `merge_with` when a draft is reopened. EDS does
+not re-encode a PNG (probe on the private EDS, local and CardDAV books); a re-encoded picture would read as lost,
+which keeps the draft.
 
 **Before sending.** `repair(&Card) -> Card` is step 3 of Saving: drops `X-EVOLUTION-E164` from phones, writes
 `https\:` as `https:`, writes `data:` photos as `PHOTO;ENCODING=b;TYPE=…`. Unchanged bytes if nothing needs it.
 
 **Drafts.** `Drafts::new(dir)` with `save(&Draft)`, `load(book, contact)`, `list() -> Listing { drafts, problems }`
-and `delete(book, contact)`. `Draft { book_uid, contact_uid, state: DraftState, original: Option<Vec<u8>>, edited }`;
-`original` is None for a new card. One file per card named by a hash, mode 0600 in a 0700 folder, written to a
+and `delete(book, contact)`. `Draft { book_uid, contact_uid, state: DraftState, original: Option<Vec<u8>>,
+original_picture: Picture, edited }`; `original` is None for a new card (then `Picture::Absent`). One file per card named by a hash, mode 0600 in a 0700 folder, written to a
 temporary name and renamed. A cut-off, damaged or foreign file is an `Err` (or a `problems` entry), never a panic,
 never deleted; `save` over one moves it aside as `*.damaged-*`. `delete` removes only a valid draft of that card.
 
 **Reopening a draft.** `Form::from_draft(&original, &edited)` is the only way to turn a draft back into a form. It
 gives entries the line numbers of `original`, so `merge(&original, &form, &theirs)` behaves exactly like the live
 form did, and it carries the picture change. `Form::from_card(&edited)` does neither and must not be used for this.
+Entries that an edit changed in value and label are paired with their originals by order, so a reopened draft keeps
+their `X-ABADR` lines and unknown parameters. For a new card `original` is `Card::parse("")`.
 
 **Undo.** `Undo::new(&before, &after)` then `undo.against(&current) -> Merged`: the revert as a merge against the
 card as it is now, so it cannot overwrite a later change. A photo is restored only when `before` held embedded data.
@@ -97,10 +115,19 @@ card as it is now, so it cannot overwrite a later change. A photo is restored on
 - One rule decides whether two values are the same: same, different or unknown (`sameness.rs`). Loose keys only
   pair entries between two copies of a card. Whether something was edited is exact equality. Unknown is never taken
   as "present" and never as "nobody edited it": a merge reports a clash, a save check reports the edit missing.
-- A picture edit merges only against a picture provably unchanged since the base. A base picture that is data and
-  a current picture that is a `file:` link is unknown, so it clashes.
-- Text in a character set other than UTF-8 is decoded with `encoding_rs` by its label (Windows-1252 without one).
-  A line that is rewritten is written as UTF-8.
+- A picture edit merges only against a picture whose bytes are provably those of the base (see Pictures).
+- Text in a character set other than UTF-8 is decoded with `encoding_rs` by its label. Valid UTF-8 is read as UTF-8
+  whatever the label says; bytes that do not fit the label (a mislabeled UTF-8) are read as Windows-1252, which maps
+  every byte, so no letter is lost. A line that is rewritten is written as UTF-8. Not handled: ISO-2022-JP, whose
+  escape bytes include `;`, and a Shift_JIS letter whose second byte is a backslash.
+- A phone number a server only reformatted (punctuation) is not an edit by the other side: my edit or deletion wins
+  without a clash and my value is written exactly. When both sides reformat the same number, mine wins. A label or
+  preferred change keeps theirs' formatting.
+- TYPE lists keep the form the line had. A quoted list (`TYPE="WORK,VOICE"`) is written only in a 4.0 card that
+  already had one; EDS does not split a quoted list in a 3.0 card, so `WORK,VOICE` would stop being a work phone. New
+  lines use `TYPE=WORK,VOICE`. A TYPE token that loses nothing is not rewritten.
+- A value with a `;` on a `tel:` line is written as plain text without `VALUE=uri`, because the `;` would read back
+  as a URI parameter. An extension (`x12`) keeps the URI form.
 
 - `Contact::lines` records the document line behind each part of the contact (`Lines`); the form and `apply` use it.
 - Not editable through the form: messaging (IMPP and `X-JABBER`-style), social profiles, mailing-list members, group
