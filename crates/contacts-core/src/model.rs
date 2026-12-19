@@ -125,6 +125,10 @@ impl PartialDate {
     pub fn parse(text: &str, omit_year: bool) -> Option<PartialDate> {
         let t = text.trim();
         let t = t.split(['T', 't', ' ']).next()?;
+        // Every slice below is by byte position, which only holds for ASCII.
+        if !t.is_ascii() {
+            return None;
+        }
         let digits = |s: &str| -> Option<u32> {
             (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
         };
@@ -136,7 +140,7 @@ impl PartialDate {
             (None, digits(&rest[..2])?, digits(&rest[2..])?)
         } else {
             let compact = t.replace('-', "");
-            if compact.len() != 8 || !compact.is_ascii() {
+            if compact.len() != 8 {
                 return None;
             }
             let y = digits(&compact[..4])?;
