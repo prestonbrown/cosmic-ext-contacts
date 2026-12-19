@@ -3,6 +3,7 @@
 use std::sync::LazyLock;
 
 use contacts_core::{ContactId, Heading, Kind};
+use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
 use cosmic::iced::core::text::Wrapping;
 use cosmic::iced::{Alignment, Length};
 use cosmic::widget::menu::Item;
@@ -69,12 +70,15 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
 
 /// The search field. In the narrow layout the header has no room for it, so it heads the list instead.
 fn search_field(app: &App, width: Length) -> Element<'_, Message> {
-    widget::search_input(fl!("search-placeholder"), app.state.query.as_str())
+    let input = widget::search_input(fl!("search-placeholder"), app.state.query.as_str())
         .id(app.search_id.clone())
         .on_input(Message::Search)
-        .on_clear(Message::SearchClear)
-        .width(width)
-        .into()
+        .width(width);
+    if app.state.query.is_empty() {
+        input.into()
+    } else {
+        input.on_clear(Message::SearchClear).into()
+    }
 }
 
 pub fn header_center(app: &App) -> Vec<Element<'_, Message>> {
@@ -86,11 +90,18 @@ pub fn header_center(app: &App) -> Vec<Element<'_, Message>> {
     vec![search_field(app, Length::Fixed(width))]
 }
 
+/// Text on one line, cut with an ellipsis at the end of its width.
+fn one_line<'a>(t: widget::Text<'a, cosmic::Theme>) -> widget::Text<'a, cosmic::Theme> {
+    t.wrapping(Wrapping::None)
+        .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
+}
+
 // ---- layout of the panes
 
 pub fn content(app: &App) -> Element<'_, Message> {
     let st = &app.state;
     let sp = theme::spacing();
+    let rows_shown = st.list_view() == ListView::Rows;
     let base: Element<'_, Message> = match st.layout {
         Layout::Wide => {
             let mut r = row::with_capacity(3)
@@ -99,10 +110,15 @@ pub fn content(app: &App) -> Element<'_, Message> {
             if st.sidebar_open {
                 r = r.push(sidebar(app));
             }
-            r.push(list_pane(app, Length::Fixed(LIST_W)))
-                .push(card_pane(app))
-                .into()
+            if rows_shown {
+                r.push(list_pane(app, Length::Fixed(LIST_W)))
+                    .push(card_pane(app))
+                    .into()
+            } else {
+                r.push(message_pane(app)).into()
+            }
         }
+        Layout::Medium if !rows_shown => message_pane(app),
         Layout::Medium => row::with_capacity(2)
             .spacing(sp.space_xxs)
             .height(Length::Fill)
@@ -129,19 +145,7 @@ pub fn content(app: &App) -> Element<'_, Message> {
 
 fn overlay_sidebar(app: &App) -> Element<'_, Message> {
     container(sidebar(app))
-        .class(theme::Container::custom(|t| {
-            let c = t.cosmic();
-            cosmic::iced::widget::container::Style {
-                background: Some(cosmic::iced::Background::Color(
-                    c.background(false).base.into(),
-                )),
-                border: cosmic::iced::Border {
-                    radius: c.corner_radii.radius_s.into(),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        }))
+        .class(theme::Container::Dialog(true))
         .height(Length::Fill)
         .into()
 }
@@ -166,11 +170,7 @@ fn sidebar_item<'a>(
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
         .push(icon::from_name(icon_name).size(16))
-        .push(
-            text::body(label)
-                .wrapping(Wrapping::None)
-                .width(Length::Fill),
-        );
+        .push(one_line(text::body(label)).width(Length::Fill));
     r = match trailing {
         Trailing::Count(n) => r.push(text::caption(n.to_string())),
         Trailing::Lock => r.push(icon::from_name("changes-prevent-symbolic").size(14)),
@@ -251,30 +251,41 @@ fn section_heading<'a>(label: String) -> Element<'a, Message> {
 
 // ---- list
 
-fn list_pane(app: &App, width: Length) -> Element<'_, Message> {
+/// The sign-in and service banners that sit above the list.
+fn banners(app: &App) -> Vec<Element<'_, Message>> {
     let st = &app.state;
-    let sp = theme::spacing();
-    let mut col = column::with_capacity(5)
-        .spacing(sp.space_xxs)
-        .width(width)
-        .height(Length::Fill);
-    if st.layout == Layout::Narrow {
-        col = col.push(search_field(app, Length::Fill));
-    }
+    let mut out = Vec::new();
+    // A book with nothing in it that needs a sign-in says so in the empty state instead.
+    let in_empty_scope = st.list_view() == ListView::EmptyScope;
     for b in st.sign_in_books() {
-        col = col.push(banner(
-            fl!("sign-in-banner", account = account_name(&b.book)),
+        if in_empty_scope {
+            continue;
+        }
+        let account = account_name(&b.book);
+        let text = if st.book_count(&b.book.uid) > 0 {
+            fl!("sign-in-banner", account = account)
+        } else {
+            fl!("sign-in-banner-empty", account = account)
+        };
+        out.push(banner(
+            text,
             Some((fl!("sign-in-open"), Message::OpenAccounts)),
         ));
     }
     if let Some(u) = st.service_banner() {
-        col = col.push(banner(
+        out.push(banner(
             unavailable_text(u),
             Some((fl!("try-again"), Message::Retry)),
         ));
     }
-    let body: Element<'_, Message> = match st.list_view() {
-        ListView::Rows => rows(app),
+    out
+}
+
+/// What fills the list when there are no rows to show; `None` when there are rows.
+fn message(app: &App) -> Option<Element<'static, Message>> {
+    let st = &app.state;
+    Some(match st.list_view() {
+        ListView::Rows => return None,
         ListView::Loading => {
             let label = if app.loading_label() {
                 fl!("loading")
@@ -296,6 +307,12 @@ fn list_pane(app: &App, width: Length) -> Element<'_, Message> {
             Some((fl!("online-accounts"), Message::OpenAccounts))
                 .filter(|_| app.accounts_installed()),
         ),
+        ListView::EmptyScope if !st.sign_in_books().is_empty() => placeholder(
+            "dialog-warning-symbolic",
+            fl!("empty-sign-in"),
+            fl!("empty-sign-in-body"),
+            Some((fl!("sign-in-open"), Message::OpenAccounts)).filter(|_| app.accounts_installed()),
+        ),
         ListView::EmptyScope => placeholder(
             "system-users-symbolic",
             fl!("empty-scope"),
@@ -316,8 +333,37 @@ fn list_pane(app: &App, width: Length) -> Element<'_, Message> {
                 None,
             ),
         },
-    };
-    col.push(body).into()
+    })
+}
+
+fn list_pane(app: &App, width: Length) -> Element<'_, Message> {
+    let st = &app.state;
+    let sp = theme::spacing();
+    let mut col = column::with_capacity(5)
+        .spacing(sp.space_xxs)
+        .width(width)
+        .height(Length::Fill);
+    if st.layout == Layout::Narrow {
+        col = col.push(search_field(app, Length::Fill));
+    }
+    for b in banners(app) {
+        col = col.push(b);
+    }
+    col.push(message(app).unwrap_or_else(|| rows(app))).into()
+}
+
+/// With no rows to list, one message is centered over the list and card panes together.
+fn message_pane(app: &App) -> Element<'_, Message> {
+    let sp = theme::spacing();
+    let mut col = column::with_capacity(3)
+        .spacing(sp.space_xxs)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    for b in banners(app) {
+        col = col.push(b);
+    }
+    col.push(message(app).expect("there is a message when there are no rows"))
+        .into()
 }
 
 fn account_name(b: &eds::Book) -> String {
@@ -411,11 +457,16 @@ fn rows(app: &App) -> Element<'_, Message> {
         });
     }
     col = col.push(space(lines.total() - lines.top(range.end)));
-    let list = widget::scrollable(container(col).width(Length::Fill))
-        .id(app.scroll_id.clone())
-        .on_scroll(Message::Scrolled)
-        .width(Length::Fill)
-        .height(Length::Fill);
+    let list = widget::scrollable(container(col).width(Length::Fill).padding([
+        0,
+        theme::spacing().space_s,
+        0,
+        0,
+    ]))
+    .id(app.scroll_id.clone())
+    .on_scroll(Message::Scrolled)
+    .width(Length::Fill)
+    .height(Length::Fill);
     let strip = if st.query.trim().is_empty() {
         letter_strip(app)
     } else {
@@ -442,7 +493,7 @@ fn heading<'a>(h: Heading) -> Element<'a, Message> {
 }
 
 fn letter_strip(app: &App) -> Option<Element<'_, Message>> {
-    let heads = app.state.lines().headings();
+    let heads = names::strip_entries(&app.state.lines().headings());
     if heads.len() < 2 {
         return None;
     }
@@ -468,7 +519,7 @@ fn letter_strip(app: &App) -> Option<Element<'_, Message>> {
 fn avatar<'a>(
     app: &App,
     id: &ContactId,
-    name: &str,
+    initials: &str,
     kind: Kind,
     size: f32,
     big: bool,
@@ -488,7 +539,7 @@ fn avatar<'a>(
         Kind::MailingList | Kind::AppleGroup => icon::from_name("system-users-symbolic")
             .size((size * 0.5) as u16)
             .into(),
-        _ => text(names::initials(name)).size(size * 0.36).into(),
+        _ => text(initials.to_string()).size(size * 0.36).into(),
     };
     container(inner)
         .center(Length::Fixed(size))
@@ -528,7 +579,7 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
             | contacts_core::NameSource::Phone
             | contacts_core::NameSource::Email
     );
-    let title = text::body(name.clone()).wrapping(Wrapping::None);
+    let title = one_line(text::body(name.clone())).width(Length::Fill);
     let title: Element<'_, Message> = if weak {
         title.class(theme::Text::Default).into()
     } else {
@@ -537,14 +588,23 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
     let body = row::with_capacity(2)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
-        .push(avatar(app, id, &name, c.kind, ROW_PHOTO, false))
+        .push(avatar(
+            app,
+            id,
+            &names::contact_initials(c),
+            c.kind,
+            ROW_PHOTO,
+            false,
+        ))
         .push(
             column::with_capacity(2)
                 .width(Length::Fill)
                 .push(title)
-                .push_maybe((!sub.is_empty()).then(|| text::caption(sub).wrapping(Wrapping::None))),
+                .push_maybe(
+                    (!sub.is_empty()).then(|| one_line(text::caption(sub)).width(Length::Fill)),
+                ),
         );
-    button::custom(body)
+    button::custom(container(body).height(Length::Fill).center_y(Length::Fill))
         .padding([0, sp.space_xs])
         .width(Length::Fill)
         .height(Length::Fixed(ROW_H))
@@ -591,7 +651,7 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         Kind::AppleGroup => head = head.push(text::caption(fl!("subtitle-group"))),
         _ => {}
     }
-    let photo = avatar(app, &id, &view.name, view.kind, CARD_PHOTO, true);
+    let photo = avatar(app, &id, &view.initials, view.kind, CARD_PHOTO, true);
     col = col.push(if st.layout == Layout::Narrow {
         // Beside the photo a long name has too little width left.
         Element::from(
@@ -680,9 +740,12 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         r = r.push(text::caption(fl!("saved-in", book = book.clone())));
         col = col.push(r);
     }
-    container(widget::scrollable(
-        container(col).padding([sp.space_s, sp.space_m, sp.space_m, sp.space_m]),
-    ))
+    container(
+        widget::scrollable(
+            container(col).padding([sp.space_s, sp.space_m, sp.space_m, sp.space_m]),
+        )
+        .id(app.card_scroll_id.clone()),
+    )
     .width(Length::Fill)
     .height(Length::Fill)
     .into()

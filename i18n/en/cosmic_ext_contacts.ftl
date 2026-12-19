@@ -57,6 +57,9 @@ unavailable-not-installed = Contacts needs Evolution Data Server. Install the ev
 unavailable-no-bus = Contacts could not find the desktop's message bus. Start it from a desktop session, then try again.
 unavailable-not-responding = Evolution Data Server did not answer. Try again in a moment.
 unavailable-lost = The contacts service stopped. Contacts shows what it had and reconnects by itself.
+sign-in-banner-empty = { $account } needs you to sign in again.
+empty-sign-in = Sign in to see these contacts
+empty-sign-in-body = This address book needs you to sign in again.
 sign-in-banner = { $account } needs you to sign in again. Its saved contacts are shown.
 sign-in-open = Open Online Accounts
 

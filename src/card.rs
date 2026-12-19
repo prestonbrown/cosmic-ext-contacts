@@ -54,6 +54,8 @@ pub struct Member {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CardView {
     pub name: String,
+    /// The letters of the avatar when the card has no photo.
+    pub initials: String,
     pub kind: Kind,
     /// Weak names (a phone number used as the name) are drawn dimmer.
     pub name_is_weak: bool,
@@ -304,6 +306,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
 
     CardView {
         name: names::display_name(c, ctx.name_order),
+        initials: names::contact_initials(c),
         kind: c.kind,
         name_is_weak: matches!(
             c.name_source,
