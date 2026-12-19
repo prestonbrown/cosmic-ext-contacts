@@ -2,7 +2,9 @@
 
 use std::sync::OnceLock;
 
-use cosmic::iced::core::{Layout, Length, Rectangle, Size, Widget, layout, mouse, renderer, widget::Tree};
+use cosmic::iced::core::{
+    Layout, Length, Rectangle, Size, Widget, layout, mouse, renderer, widget::Tree,
+};
 
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -27,7 +29,10 @@ pub fn process_cpu_us() -> u128 {
 }
 
 fn cpu_us(clock: libc::clockid_t) -> u128 {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     // SAFETY: `t` is a valid timespec for the call to fill.
     unsafe { libc::clock_gettime(clock, &mut t) };
     t.tv_sec as u128 * 1_000_000 + t.tv_nsec as u128 / 1000
@@ -38,8 +43,14 @@ pub fn rss_kb() -> u64 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
         .and_then(|s| {
-            s.lines()
-                .find_map(|l| l.strip_prefix("VmRSS:")?.trim().trim_end_matches("kB").trim().parse().ok())
+            s.lines().find_map(|l| {
+                l.strip_prefix("VmRSS:")?
+                    .trim()
+                    .trim_end_matches("kB")
+                    .trim()
+                    .parse()
+                    .ok()
+            })
         })
         .unwrap_or(0)
 }
@@ -79,7 +90,12 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for Frame {
     ) {
         mark(
             "frame",
-            &format!("cpu={} search={} select={}", thread_cpu_us(), self.search, self.select),
+            &format!(
+                "cpu={} search={} select={}",
+                thread_cpu_us(),
+                self.search,
+                self.select
+            ),
         );
     }
 }

@@ -9,8 +9,8 @@ pub mod layout;
 pub mod list;
 pub mod names;
 pub mod perf;
-pub mod probe;
 pub mod photos;
+pub mod probe;
 pub mod settings;
 pub mod state;
 pub mod view;
@@ -23,7 +23,15 @@ pub const APP_ID: &str = "io.github.prestonbrown.cosmic_ext_contacts";
 /// UTC time of day with milliseconds, for log lines.
 pub fn clock() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
-    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
     let s = d.as_secs() % 86_400;
-    format!("{:02}:{:02}:{:02}.{:03}", s / 3600, s / 60 % 60, s % 60, d.subsec_millis())
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        s / 3600,
+        s / 60 % 60,
+        s % 60,
+        d.subsec_millis()
+    )
 }

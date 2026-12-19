@@ -7,21 +7,21 @@ use std::time::{Duration, Instant};
 use contacts_core::{ContactId, Heading, Kind};
 use cosmic::app::{Core, Task};
 use cosmic::cosmic_config;
+use cosmic::iced::Subscription;
 use cosmic::iced::core::keyboard::{Key, Modifiers, key::Named};
 use cosmic::iced::event::{self, Event as IcedEvent};
 use cosmic::iced::keyboard;
 use cosmic::iced::widget::scrollable::{AbsoluteOffset, Viewport};
-use cosmic::iced::Subscription;
+use cosmic::widget;
 use cosmic::widget::menu::{self, KeyBind};
 use cosmic::widget::toaster::{Toast, ToastId, Toasts};
-use cosmic::widget;
 use cosmic::{Application, Element};
 use eds::Event;
 
 use crate::actions::{Handlers, Launch};
 use crate::card::{self, CardView};
 use crate::fl;
-use crate::layout::{Pane, Zone};
+use crate::layout::{Layout, Pane, Zone};
 use crate::photos::{self, Cache, Loader, Source};
 use crate::probe;
 use crate::settings::{self, Config, NameOrder, SortBy};
@@ -129,7 +129,13 @@ pub fn keybinds() -> HashMap<KeyBind, MenuAction> {
     let ch = |c: &str| Key::Character(c.into());
     let mut m = HashMap::new();
     let mut bind = |mods: Vec<menu::key_bind::Modifier>, key: Key, a: MenuAction| {
-        m.insert(KeyBind { modifiers: mods, key }, a);
+        m.insert(
+            KeyBind {
+                modifiers: mods,
+                key,
+            },
+            a,
+        );
     };
     bind(vec![Ctrl], ch("f"), MenuAction::Find);
     bind(vec![], named(Named::F9), MenuAction::ToggleSidebar);
@@ -150,6 +156,7 @@ pub enum Message {
     Photos(Vec<photos::Done>),
     Search(String),
     SearchClear,
+    FocusSearch,
     Nav(Nav),
     Select(ContactId),
     Scrolled(Viewport),
@@ -237,7 +244,10 @@ impl App {
     fn scroll_to(&self, y: f32) -> Task<Message> {
         cosmic::iced::widget::operation::scroll_to(
             self.scroll_id.clone(),
-            AbsoluteOffset { x: None, y: Some(y) },
+            AbsoluteOffset {
+                x: None,
+                y: Some(y),
+            },
         )
     }
 
@@ -247,7 +257,10 @@ impl App {
 
     /// Asks for the photos of the rows in and near the view.
     fn want_photos(&mut self) {
-        let range = self.state.lines().built(self.state.offset, self.state.view_h);
+        let range = self
+            .state
+            .lines()
+            .built(self.state.offset, self.state.view_h);
         let mut with_photo = Vec::new();
         for l in &self.state.lines().items()[range] {
             if let crate::list::Line::Contact(id) = l
@@ -361,13 +374,23 @@ impl App {
         let n = events.len();
         let out = self.state.apply_events(events);
         if probe::enabled() {
-            let sel = self.state.selected().is_some_and(|s| out.touched.contains(s));
-            probe::mark("touched", &format!("n={} selected={sel}", out.touched.len()));
+            let sel = self
+                .state
+                .selected()
+                .is_some_and(|s| out.touched.contains(s));
+            probe::mark(
+                "touched",
+                &format!("n={} selected={sel}", out.touched.len()),
+            );
         }
         for id in &out.touched {
             self.cache.invalidate(id);
         }
-        if self.state.selected().is_some_and(|s| out.touched.contains(s)) {
+        if self
+            .state
+            .selected()
+            .is_some_and(|s| out.touched.contains(s))
+        {
             self.big = None;
         }
         self.want_big();
@@ -465,7 +488,9 @@ fn detect_handlers() -> Handlers {
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .output()
-            .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+            .is_ok_and(|o| {
+                o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty()
+            })
     };
     Handlers {
         tel: has("tel"),
@@ -535,7 +560,9 @@ impl Application for App {
             app.state.show(id);
         }
         let handlers = cosmic::task::future(async {
-            let h = tokio::task::spawn_blocking(detect_handlers).await.unwrap_or_default();
+            let h = tokio::task::spawn_blocking(detect_handlers)
+                .await
+                .unwrap_or_default();
             Message::Handlers(h)
         });
         let label = cosmic::task::future(async {
@@ -594,8 +621,11 @@ impl Application for App {
             return None;
         }
         Some(
-            cosmic::app::context_drawer::context_drawer(view::settings(self), Message::CloseSettings)
-                .title(fl!("settings-title")),
+            cosmic::app::context_drawer::context_drawer(
+                view::settings(self),
+                Message::CloseSettings,
+            )
+            .title(fl!("settings-title")),
         )
     }
 
@@ -643,10 +673,14 @@ impl Application for App {
                 })
             }),
             photos::results().map(Message::Photos),
-            self.core.watch_config::<Config>(crate::APP_ID).map(|u| Message::ConfigChanged(u.config)),
+            self.core
+                .watch_config::<Config>(crate::APP_ID)
+                .map(|u| Message::ConfigChanged(u.config)),
         ];
         if self.perf.as_ref().is_some_and(|p| p.ticking()) {
-            subs.push(cosmic::iced::time::every(Duration::from_millis(8)).map(|_| Message::PerfStep));
+            subs.push(
+                cosmic::iced::time::every(Duration::from_millis(8)).map(|_| Message::PerfStep),
+            );
         }
         Subscription::batch(subs)
     }
@@ -705,6 +739,7 @@ impl App {
                 self.want_photos();
                 return self.scroll_task(out.scroll);
             }
+            Message::FocusSearch => return widget::text_input::focus(self.search_id.clone()),
             Message::SearchClear => {
                 let out = self.state.set_query("");
                 self.want_photos();
@@ -723,7 +758,8 @@ impl App {
                 return self.scroll_task(y);
             }
             Message::Scrolled(v) => {
-                self.state.scrolled(v.absolute_offset().y, v.bounds().height);
+                self.state
+                    .scrolled(v.absolute_offset().y, v.bounds().height);
                 self.want_photos();
             }
             Message::Letter(h) => {
@@ -780,7 +816,10 @@ impl App {
                     log(&format!("could not start Online Accounts: {:?}", e.kind()));
                     return self
                         .toasts
-                        .push(Toast::new(fl!("online-accounts-missing")).duration(Duration::from_secs(4)))
+                        .push(
+                            Toast::new(fl!("online-accounts-missing"))
+                                .duration(Duration::from_secs(4)),
+                        )
                         .map(cosmic::Action::App);
                 }
             }
@@ -799,7 +838,11 @@ impl App {
                 return self.apply_config(c);
             }
             Message::SetNames(i) => {
-                let v = if i == 1 { NameOrder::LastFirst } else { NameOrder::FirstLast };
+                let v = if i == 1 {
+                    NameOrder::LastFirst
+                } else {
+                    NameOrder::FirstLast
+                };
                 self.save(|c, h| {
                     let _ = c.set_name_order(h, v);
                 });
@@ -818,19 +861,27 @@ impl App {
             }
             Message::ConfigChanged(c) => return self.apply_config(c),
             Message::Surface(a) => {
-                return cosmic::task::message(cosmic::Action::Cosmic(cosmic::app::Action::Surface(a)));
+                return cosmic::task::message(cosmic::Action::Cosmic(
+                    cosmic::app::Action::Surface(a),
+                ));
             }
             Message::Show(id) => return self.launch(Launch::Show(id)),
             Message::PerfStep => return self.perf_step(),
             Message::PerfIdleStart => {
-                probe::mark("idle-start", &format!("cpu={} rss_kb={}", probe::process_cpu_us(), probe::rss_kb()));
+                probe::mark(
+                    "idle-start",
+                    &format!("cpu={} rss_kb={}", probe::process_cpu_us(), probe::rss_kb()),
+                );
                 return cosmic::task::future(async {
                     tokio::time::sleep(Duration::from_secs(8)).await;
                     Message::PerfIdleEnd
                 });
             }
             Message::PerfIdleEnd => {
-                probe::mark("idle-end", &format!("cpu={} rss_kb={}", probe::process_cpu_us(), probe::rss_kb()));
+                probe::mark(
+                    "idle-end",
+                    &format!("cpu={} rss_kb={}", probe::process_cpu_us(), probe::rss_kb()),
+                );
                 if let Some(p) = &mut self.perf {
                     p.start_ticks(&self.state);
                 }
@@ -839,7 +890,6 @@ impl App {
         }
         Task::none()
     }
-
 }
 
 impl App {
@@ -851,7 +901,18 @@ impl App {
             app.scroll_task(y)
         };
         match a {
-            MenuAction::Find => widget::text_input::focus(self.search_id.clone()),
+            MenuAction::Find => {
+                if self.state.layout == Layout::Narrow && self.state.pane == Pane::Card {
+                    // The field lives on the list, which has to be drawn before it can take focus.
+                    self.state.pane = Pane::List;
+                    self.state.zone = Zone::List;
+                    return Task::future(async {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        cosmic::Action::App(Message::FocusSearch)
+                    });
+                }
+                widget::text_input::focus(self.search_id.clone())
+            }
             MenuAction::ToggleSidebar => {
                 self.state.toggle_sidebar();
                 Task::none()
@@ -861,7 +922,11 @@ impl App {
                 Task::none()
             }
             MenuAction::Previous | MenuAction::Next | MenuAction::First | MenuAction::Last => {
-                let dir = if matches!(a, MenuAction::Previous | MenuAction::First) { -1 } else { 1 };
+                let dir = if matches!(a, MenuAction::Previous | MenuAction::First) {
+                    -1
+                } else {
+                    1
+                };
                 match self.state.zone {
                     Zone::Sidebar => {
                         let y = self.state.step_nav(dir);

@@ -173,7 +173,11 @@ impl State {
     /// Every sidebar entry in the order it is drawn.
     pub fn nav_items(&self) -> Vec<Nav> {
         let mut v = vec![Nav::All];
-        v.extend(self.books().into_iter().map(|b| Nav::Book(b.book.uid.clone())));
+        v.extend(
+            self.books()
+                .into_iter()
+                .map(|b| Nav::Book(b.book.uid.clone())),
+        );
         v.extend(self.groups.iter().map(|(g, _)| Nav::Group(g.clone())));
         v
     }
@@ -282,7 +286,8 @@ impl State {
                 Event::Unavailable(u) => self.service = Service::Unavailable(u),
                 Event::BookFound(b) | Event::BookChanged(b) => {
                     let loaded = self.books.get(&b.uid).is_some_and(|i| i.loaded);
-                    self.books.insert(b.uid.clone(), BookInfo { book: b, loaded });
+                    self.books
+                        .insert(b.uid.clone(), BookInfo { book: b, loaded });
                 }
                 Event::BookGone { uid } => {
                     self.books.remove(&uid);
@@ -332,12 +337,19 @@ impl State {
             }
         }
         if let Nav::Group(g) = &self.nav
-            && !self.groups.iter().any(|(n, _)| contacts_core::fold(n) == contacts_core::fold(g))
+            && !self
+                .groups
+                .iter()
+                .any(|(n, _)| contacts_core::fold(n) == contacts_core::fold(g))
         {
             self.nav = Nav::All;
         }
         let shown = self.try_show();
-        let scroll = if shown { self.rebuild_at_top_of_target() } else { self.rebuild() };
+        let scroll = if shown {
+            self.rebuild_at_top_of_target()
+        } else {
+            self.rebuild()
+        };
         if let Some(p) = &self.pending_show
             && finished.contains(&p.book)
         {
@@ -417,12 +429,12 @@ impl State {
         self.typed.clear();
         let mut scroll = self.reset_view();
         if !self.query.trim().is_empty() {
-            let keep = self.selected.as_ref().is_some_and(|s| self.lines.contains(s));
+            let keep = self
+                .selected
+                .as_ref()
+                .is_some_and(|s| self.lines.contains(s));
             if !keep {
-                self.selected = self
-                    .lines
-                    .first_contact()
-                    .and_then(|i| self.contact_at(i));
+                self.selected = self.lines.first_contact().and_then(|i| self.contact_at(i));
                 self.card_gone = false;
             }
             if let Some(s) = self.selected.clone()
@@ -446,7 +458,11 @@ impl State {
         }
         self.pane = Pane::List;
         let scroll = self.reset_view();
-        if self.selected.as_ref().is_some_and(|s| !self.lines.contains(s)) {
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|s| !self.lines.contains(s))
+        {
             self.selected = None;
             self.card_gone = false;
         }
@@ -510,7 +526,11 @@ impl State {
         let id = self.contact_at(to)?;
         let scroll = self.select(id, false);
         // Home and End also bring the very top and bottom of the list into view.
-        let y = if last { self.lines.max_offset(self.view_h) } else { 0.0 };
+        let y = if last {
+            self.lines.max_offset(self.view_h)
+        } else {
+            0.0
+        };
         if scroll.is_some() || (self.offset - y).abs() > f32::EPSILON {
             self.offset = y;
             return Some(y);
@@ -528,7 +548,9 @@ impl State {
         let hit = self.lines.items().iter().find_map(|l| match l {
             Line::Contact(id) => {
                 let e = self.dir.get(id)?;
-                names::jump_key(e.contact(), sort).starts_with(&typed).then(|| id.clone())
+                names::jump_key(e.contact(), sort)
+                    .starts_with(&typed)
+                    .then(|| id.clone())
             }
             Line::Heading(_) => None,
         })?;
@@ -580,7 +602,11 @@ impl State {
             } else {
                 Pane::List
             };
-            self.zone = if self.pane == Pane::Card { Zone::Card } else { Zone::List };
+            self.zone = if self.pane == Pane::Card {
+                Zone::Card
+            } else {
+                Zone::List
+            };
             return;
         }
         let sidebar = self.layout == Layout::Wide || self.sidebar_open;
@@ -657,7 +683,8 @@ impl State {
         let target = self.selected.clone()?;
         let i = self.lines.position(&target)?;
         // Put the row in the upper third of the view.
-        let y = (self.lines.top(i) - self.view_h / 3.0).clamp(0.0, self.lines.max_offset(self.view_h));
+        let y =
+            (self.lines.top(i) - self.view_h / 3.0).clamp(0.0, self.lines.max_offset(self.view_h));
         self.offset = y;
         Some(y)
     }

@@ -37,7 +37,9 @@ pub fn encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for b in text.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -54,9 +56,17 @@ pub fn mail(address: &str) -> Option<Launch> {
     let mut out = String::from("mailto:");
     for b in a.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'@' | b'+' | b'!' | b'\'' => {
-                out.push(b as char)
-            }
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b'@'
+            | b'+'
+            | b'!'
+            | b'\'' => out.push(b as char),
             _ => out.push_str(&format!("%{b:02X}")),
         }
     }
@@ -94,10 +104,15 @@ pub fn web(url: &str) -> Option<Launch> {
     // Another scheme (`javascript:`, `file:`, `tel:`) does not open from here.
     if let Some(colon) = u.find(':') {
         let scheme = &u[..colon];
-        if !scheme.is_empty() && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b)) {
+        if !scheme.is_empty()
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+        {
             let rest = &u[colon + 1..];
             // `example.test:8080` is a host and port, not a scheme.
-            let port = scheme.contains('.') && rest.bytes().next().is_some_and(|b| b.is_ascii_digit());
+            let port =
+                scheme.contains('.') && rest.bytes().next().is_some_and(|b| b.is_ascii_digit());
             if !port {
                 return None;
             }
@@ -148,7 +163,10 @@ mod tests {
     #[test]
     fn mail_opens_a_mailto_link_and_keeps_plus_addressing() {
         assert_eq!(mail("ann@example.test"), open("mailto:ann@example.test"));
-        assert_eq!(mail(" ann+news@example.test "), open("mailto:ann+news@example.test"));
+        assert_eq!(
+            mail(" ann+news@example.test "),
+            open("mailto:ann+news@example.test")
+        );
         assert_eq!(mail("a b@example.test"), open("mailto:a%20b@example.test"));
     }
 
@@ -169,10 +187,16 @@ mod tests {
 
     #[test]
     fn web_opens_http_and_https_and_adds_https_to_a_bare_host() {
-        assert_eq!(web("https://example.test/a?b=1"), open("https://example.test/a?b=1"));
+        assert_eq!(
+            web("https://example.test/a?b=1"),
+            open("https://example.test/a?b=1")
+        );
         assert_eq!(web("HTTP://Example.test"), open("HTTP://Example.test"));
         assert_eq!(web("example.test/page"), open("https://example.test/page"));
-        assert_eq!(web("example.test:8080/x"), open("https://example.test:8080/x"));
+        assert_eq!(
+            web("example.test:8080/x"),
+            open("https://example.test:8080/x")
+        );
     }
 
     #[test]

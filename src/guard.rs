@@ -18,7 +18,8 @@ pub fn check_test_env(env: &Env) -> Result<(), String> {
     if (env.get)(TEST_MODE).as_deref() != Some("1") {
         return Ok(());
     }
-    let rig = (env.get)("EDS_RIG_DIR").ok_or("test mode needs EDS_RIG_DIR from tools/test-eds.sh")?;
+    let rig =
+        (env.get)("EDS_RIG_DIR").ok_or("test mode needs EDS_RIG_DIR from tools/test-eds.sh")?;
     let rig = Path::new(&rig);
     if !(env.is_scratch)(rig) {
         return Err(format!("{} is not a scratch folder", rig.display()));
@@ -61,7 +62,10 @@ mod tests {
     use std::collections::HashMap;
 
     fn run(vars: &[(&str, &str)], scratch: bool) -> Result<(), String> {
-        let m: HashMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let m: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         check_test_env(&Env {
             get: &|k| m.get(k).cloned(),
             is_scratch: &|_| scratch,
@@ -80,7 +84,10 @@ mod tests {
             ("XDG_CACHE_HOME", "/tmp/contacts-rig-abc123/cache"),
             ("XDG_STATE_HOME", "/tmp/contacts-rig-abc123/state"),
             ("XDG_RUNTIME_DIR", "/tmp/contacts-rig-abc123/run"),
-            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/contacts-rig-abc123/run/bus"),
+            (
+                "DBUS_SESSION_BUS_ADDRESS",
+                "unix:path=/tmp/contacts-rig-abc123/run/bus",
+            ),
         ]
     }
 
@@ -112,8 +119,18 @@ mod tests {
 
     #[test]
     fn every_data_folder_must_be_inside_the_rig() {
-        for var in ["HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"] {
-            assert!(run(&with(var, "/home/someone/.local"), true).is_err(), "{var}");
+        for var in [
+            "HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_STATE_HOME",
+            "XDG_RUNTIME_DIR",
+        ] {
+            assert!(
+                run(&with(var, "/home/someone/.local"), true).is_err(),
+                "{var}"
+            );
             assert!(run(&without(var), true).is_err(), "{var} unset");
         }
     }
@@ -126,8 +143,20 @@ mod tests {
 
     #[test]
     fn the_live_bus_is_refused() {
-        assert!(run(&with("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"), true).is_err());
+        assert!(
+            run(
+                &with("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+                true
+            )
+            .is_err()
+        );
         assert!(run(&without("DBUS_SESSION_BUS_ADDRESS"), true).is_err());
-        assert!(run(&with("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/other/bus"), true).is_err());
+        assert!(
+            run(
+                &with("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/other/bus"),
+                true
+            )
+            .is_err()
+        );
     }
 }

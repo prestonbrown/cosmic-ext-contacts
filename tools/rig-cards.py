@@ -6,6 +6,8 @@
   rig-cards.py local COUNT [PHOTOS]   create COUNT cards plus the photo set in the local
                                       address book, over the bus named by DBUS_SESSION_BUS_ADDRESS;
                                       the first PHOTOS of the COUNT cards carry a made-up picture
+  rig-cards.py showcase               add people in many alphabets and the odd kinds of card (list, group,
+                                      company, no name, one very long card) to the local book
   rig-cards.py modify BOOKUID UID OLD NEW
                                       replace the text OLD with NEW in one card of a book
 
@@ -97,7 +99,8 @@ def dav(folder, count, prefix):
             f.write(text)
 
 
-def local(count, photos=0):
+def create_in_local(make_cards):
+    """Opens the local address book over the bus named by DBUS_SESSION_BUS_ADDRESS and creates make_cards()."""
     import gi
 
     gi.require_version("Gio", "2.0")
@@ -122,12 +125,70 @@ def local(count, photos=0):
     else:
         sys.exit("cannot open the local book: %s" % last)
     call(name, path, d + "AddressBook", "Open")
-    cards = [card("rig-local", i)[1] for i in range(count)]
-    cards = [with_photo(c, i) if i < photos else c for i, c in enumerate(cards)] + photo_cards()
+    cards = make_cards()
     for start in range(0, len(cards), 500):
         call(name, path, d + "AddressBook", "CreateContacts",
              GLib.Variant("(asu)", (cards[start:start + 500], 0)))
     call(name, path, d + "AddressBook", "Close")
+
+
+def local(count, photos=0):
+    def make():
+        if count == 0:
+            return []
+        cards = [card("rig-local", i)[1] for i in range(count)]
+        return [with_photo(c, i) if i < photos else c for i, c in enumerate(cards)] + photo_cards()
+
+    create_in_local(make)
+
+
+def vcard(*lines):
+    return "\r\n".join(("BEGIN:VCARD", "VERSION:3.0") + lines + ("END:VCARD",)) + "\r\n"
+
+
+def showcase_cards():
+    """People in several alphabets, and the odd kinds of card: a long full card, a list, a group, a company."""
+    people = [
+        ("show-ru", "Анастасия Волкова", "Волкова;Анастасия;;;", "Вега Технологии"),
+        ("show-zh", "李小龙", "李;小龙;;;", "星河科技"),
+        ("show-ar", "ليلى الحسن", "الحسن;ليلى;;;", "شركة النخيل"),
+        ("show-el", "Αθηνά Παπαδοπούλου", "Παπαδοπούλου;Αθηνά;;;", "Εταιρεία Ελιά"),
+        ("show-ja", "山田 花子", "山田;花子;;;", "桜デザイン"),
+        ("show-he", "נועה כהן", "כהן;נועה;;;", "חברת הזית"),
+        ("show-hi", "प्रिया शर्मा", "शर्मा;प्रिया;;;", "कमल सॉफ्टवेयर"),
+        ("show-ko", "김민준", "김;민준;;;", "별빛 연구소"),
+        ("show-th", "สมชาย ใจดี", "ใจดี;สมชาย;;;", "บริษัท ดอกไม้"),
+        ("show-fr", "Élodie Brûlé-Lefèvre", "Brûlé-Lefèvre;Élodie;;;", "Atelier Étoile"),
+    ]
+    cards = []
+    for uid, fn, n, org in people:
+        cards.append(vcard("UID:" + uid, "FN:" + fn, "N:" + n, "ORG:" + org, "EMAIL;TYPE=WORK:%s@example.test" % uid,
+                           "TEL;TYPE=CELL:+1 555 01%02d" % len(cards)))
+    cards.append(vcard(
+        "UID:show-full", "FN:Dr. Maximiliana Featherstonehaugh-Ravenscroft III", "N:Featherstonehaugh-Ravenscroft;Maximiliana;;Dr.;III",
+        "NICKNAME:Max", "ORG:Ravenscroft Institute for Extremely Long Organization Names;Department of Made-Up Studies",
+        "TITLE:Director of Imaginary Research and Fictional Development",
+        "EMAIL;TYPE=WORK:maximiliana.featherstonehaugh-ravenscroft@institute-of-made-up-studies.example.test",
+        "EMAIL;TYPE=HOME:max@example.test", "TEL;TYPE=CELL:+1 555 0142", "TEL;TYPE=WORK:+1 555 0143",
+        "ADR;TYPE=HOME:;;12 Imaginary Lane;Springfield;IL;62704;USA",
+        "ADR;TYPE=WORK:;;1 Institute Plaza\\, Suite 400;Shelbyville;IL;62565;USA",
+        "URL:https://example.test/max", "BDAY:1984-03-09", "ANNIVERSARY:2010-06-12",
+        "X-EVOLUTION-SPOUSE:Pat Featherstonehaugh", "CATEGORIES:Work,Chess",
+        "NOTE:A long note that wraps over several lines so the card shows how notes flow: the quick brown fox jumps "
+        "over the lazy dog, and then does it again because the first time went unnoticed. Made-up person.",
+    ))
+    cards.append(vcard("UID:show-list", "FN:Book club list", "X-EVOLUTION-LIST:TRUE",
+                       "EMAIL:show-fr@example.test", "EMAIL:outsider@example.test", "EMAIL:show-ru@example.test"))
+    cards.append(vcard("UID:show-group", "FN:Chess night", "X-ADDRESSBOOKSERVER-KIND:group",
+                       "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:show-ru", "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:show-zh"))
+    cards.append(vcard("UID:show-company", "FN:Dunmere Hardware", "ORG:Dunmere Hardware",
+                       "TEL;TYPE=WORK:+1 555 0100", "URL:https://example.test/dunmere"))
+    cards.append(vcard("UID:show-nameless", "EMAIL:nobody@example.test"))
+    return cards
+
+
+def showcase():
+    create_in_local(showcase_cards)
 
 
 def modify(book, uid, old, new):
@@ -181,6 +242,8 @@ if __name__ == "__main__":
         dump(sys.argv[2])
     elif len(sys.argv) in (3, 4) and sys.argv[1] == "local":
         local(int(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) == 4 else 0)
+    elif len(sys.argv) == 2 and sys.argv[1] == "showcase":
+        showcase()
     elif len(sys.argv) == 6 and sys.argv[1] == "modify":
         modify(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
     else:

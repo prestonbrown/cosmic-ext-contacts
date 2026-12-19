@@ -73,11 +73,25 @@ fn loaded() -> State {
 #[test]
 fn contacts_arrive_sorted_under_letter_headings() {
     let s = loaded();
-    assert_eq!(names(&s), ["#A", "Ann Placeholder", "#B", "Bea Example", "Boris Sample", "#C", "Carl Mock"]);
+    assert_eq!(
+        names(&s),
+        [
+            "#A",
+            "Ann Placeholder",
+            "#B",
+            "Bea Example",
+            "Boris Sample",
+            "#C",
+            "Carl Mock"
+        ]
+    );
     assert_eq!(s.all_count(), 4);
     assert_eq!(s.book_count("p"), 3);
     assert_eq!(s.book_count("w"), 1);
-    assert_eq!(s.groups(), [("Book club".to_string(), 2), ("Chess".to_string(), 1)]);
+    assert_eq!(
+        s.groups(),
+        [("Book club".to_string(), 2), ("Chess".to_string(), 1)]
+    );
     assert_eq!(s.list_view(), ListView::Rows);
 }
 
@@ -186,7 +200,9 @@ fn home_and_end_select_the_ends_and_scroll_there() {
 #[test]
 fn moving_the_selection_scrolls_it_into_view() {
     let mut s = State::new(Config::default(), 1080.0);
-    let many: Vec<String> = (0..60).map(|i| card(&format!("u{i:02}"), "Ann", &format!("Name{i:02}"), "")).collect();
+    let many: Vec<String> = (0..60)
+        .map(|i| card(&format!("u{i:02}"), "Ann", &format!("Name{i:02}"), ""))
+        .collect();
     s.apply_events([
         Event::Available,
         Event::BookFound(book("p", "Personal", true, Status::Ready)),
@@ -274,7 +290,10 @@ fn a_changed_card_updates_the_card_on_screen() {
         ..CardBatch::default()
     })]);
     assert_eq!(s.selected(), Some(&id("p", "a")));
-    assert_eq!(s.selected_entry().unwrap().contact().organization.name, "Sample Software");
+    assert_eq!(
+        s.selected_entry().unwrap().contact().organization.name,
+        "Sample Software"
+    );
     assert_eq!(out.touched, vec![id("p", "a")]);
     assert!(!s.card_gone);
 }
@@ -341,7 +360,12 @@ fn the_list_view_follows_the_loading_stages() {
     assert_eq!(s.list_view(), ListView::Loading);
     s.apply_events([Event::Available]);
     assert_eq!(s.list_view(), ListView::Loading);
-    s.apply_events([Event::BookFound(book("p", "Personal", true, Status::Loading))]);
+    s.apply_events([Event::BookFound(book(
+        "p",
+        "Personal",
+        true,
+        Status::Loading,
+    ))]);
     assert_eq!(s.list_view(), ListView::Loading);
     s.apply_events([Event::FirstLoadFinished { book: "p".into() }]);
     assert_eq!(s.list_view(), ListView::NoContacts);
@@ -364,7 +388,10 @@ fn rows_show_while_the_first_book_is_still_loading() {
 #[test]
 fn an_empty_book_is_not_the_same_as_no_contacts() {
     let mut s = loaded();
-    s.apply_events([Event::BookFound(book("e", "Empty", true, Status::Ready)), Event::FirstLoadFinished { book: "e".into() }]);
+    s.apply_events([
+        Event::BookFound(book("e", "Empty", true, Status::Ready)),
+        Event::FirstLoadFinished { book: "e".into() },
+    ]);
     s.set_nav(Nav::Book("e".into()));
     assert_eq!(s.list_view(), ListView::EmptyScope);
 }
@@ -373,7 +400,10 @@ fn an_empty_book_is_not_the_same_as_no_contacts() {
 fn a_missing_service_with_nothing_cached_says_why() {
     let mut s = State::new(Config::default(), 1080.0);
     s.apply_events([Event::Unavailable(Unavailable::NotInstalled)]);
-    assert_eq!(s.list_view(), ListView::Unavailable(Unavailable::NotInstalled));
+    assert_eq!(
+        s.list_view(),
+        ListView::Unavailable(Unavailable::NotInstalled)
+    );
     assert_eq!(s.service_banner(), None);
 }
 
@@ -391,7 +421,12 @@ fn a_service_that_goes_away_keeps_the_cards_and_shows_a_banner() {
 #[test]
 fn a_book_that_needs_sign_in_is_named_in_the_scopes_that_include_it() {
     let mut s = loaded();
-    s.apply_events([Event::BookChanged(book("w", "Work", false, Status::NeedsSignIn))]);
+    s.apply_events([Event::BookChanged(book(
+        "w",
+        "Work",
+        false,
+        Status::NeedsSignIn,
+    ))]);
     assert_eq!(s.sign_in_books().len(), 1);
     // The cards it cached still show.
     assert_eq!(s.lines().contact_count(), 4);
@@ -404,7 +439,12 @@ fn a_book_that_needs_sign_in_is_named_in_the_scopes_that_include_it() {
 #[test]
 fn a_book_changing_status_keeps_its_loaded_flag() {
     let mut s = loaded();
-    s.apply_events([Event::BookChanged(book("w", "Work", false, Status::Offline))]);
+    s.apply_events([Event::BookChanged(book(
+        "w",
+        "Work",
+        false,
+        Status::Offline,
+    ))]);
     assert!(s.book("w").unwrap().loaded);
     assert!(!s.loading());
 }
@@ -430,13 +470,21 @@ fn sidebar_books_are_sorted_by_name() {
 
 #[test]
 fn the_sort_setting_orders_the_list() {
-    let mut cfg = Config::default();
-    cfg.sort = SortBy::Last;
+    let cfg = Config {
+        sort: SortBy::Last,
+        ..Config::default()
+    };
     let mut s = State::new(cfg, 1080.0);
     s.apply_events([
         Event::Available,
         Event::BookFound(book("p", "Personal", true, Status::Ready)),
-        cards("p", vec![card("a", "Ann", "Zimmer", ""), card("b", "Zoe", "Adams", "")]),
+        cards(
+            "p",
+            vec![
+                card("a", "Ann", "Zimmer", ""),
+                card("b", "Zoe", "Adams", ""),
+            ],
+        ),
         Event::FirstLoadFinished { book: "p".into() },
     ]);
     assert_eq!(s.sort_order(), SortOrder::Last);
@@ -462,7 +510,13 @@ fn typing_jumps_to_the_first_name_that_starts_with_the_letters() {
 #[test]
 fn typing_ignores_accents_and_other_scripts() {
     let mut s = loaded();
-    s.apply_events([cards("p", vec![card("e", "Éva", "Beispiel", ""), card("f", "Иван", "Петров", "")])]);
+    s.apply_events([cards(
+        "p",
+        vec![
+            card("e", "Éva", "Beispiel", ""),
+            card("f", "Иван", "Петров", ""),
+        ],
+    )]);
     s.type_char("e", Duration::ZERO);
     assert_eq!(s.selected(), Some(&id("p", "e")));
     s.type_char("и", Duration::from_secs(5));
@@ -612,10 +666,19 @@ fn up_and_down_in_the_sidebar_move_between_scopes() {
 fn show_waits_for_the_contact_and_then_selects_it_in_all_contacts() {
     let mut s = State::new(Config::default(), 1080.0);
     s.show(id("p", "c"));
-    s.apply_events([Event::Available, Event::BookFound(book("p", "Personal", true, Status::Loading))]);
+    s.apply_events([
+        Event::Available,
+        Event::BookFound(book("p", "Personal", true, Status::Loading)),
+    ]);
     assert_eq!(s.selected(), None);
     s.set_query("x");
-    s.apply_events([cards("p", vec![card("a", "Ann", "Placeholder", ""), card("c", "Boris", "Sample", "")])]);
+    s.apply_events([cards(
+        "p",
+        vec![
+            card("a", "Ann", "Placeholder", ""),
+            card("c", "Boris", "Sample", ""),
+        ],
+    )]);
     assert_eq!(s.selected(), Some(&id("p", "c")));
     assert_eq!(s.nav, Nav::All);
     assert_eq!(s.query, "");
@@ -655,7 +718,11 @@ fn show_scrolls_the_contact_into_the_upper_part_of_the_view() {
     s.show(id("p", "u150"));
     let i = s.lines().position(&id("p", "u150")).unwrap();
     let top = s.lines().top(i);
-    assert!(s.offset <= top && top < s.offset + s.view_h, "offset {} top {top}", s.offset);
+    assert!(
+        s.offset <= top && top < s.offset + s.view_h,
+        "offset {} top {top}",
+        s.offset
+    );
 }
 
 #[test]

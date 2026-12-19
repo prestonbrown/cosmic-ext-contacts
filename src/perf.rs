@@ -29,8 +29,8 @@ enum Phase {
 }
 
 const SEARCHES: [&str; 24] = [
-    "a", "al", "ald", "alde", "alder", "b", "br", "bry", "bryn", "c", "co", "cor", "corin", "d", "da", "dar", "dara",
-    "ex", "exa", "exam", "example", "test", "work", "555",
+    "a", "al", "ald", "alde", "alder", "b", "br", "bry", "bryn", "c", "co", "cor", "corin", "d",
+    "da", "dar", "dara", "ex", "exa", "exam", "example", "test", "work", "555",
 ];
 
 pub struct Script {
@@ -137,7 +137,13 @@ impl Script {
                 if let Ok(s) = std::fs::read_to_string("/proc/self/status")
                     && let Some(l) = s.lines().find(|l| l.starts_with("VmHWM:"))
                 {
-                    probe::mark("rss-peak", l.trim_start_matches("VmHWM:").trim().trim_end_matches("kB").trim());
+                    probe::mark(
+                        "rss-peak",
+                        l.trim_start_matches("VmHWM:")
+                            .trim()
+                            .trim_end_matches("kB")
+                            .trim(),
+                    );
                 }
                 Step::Exit
             }

@@ -31,7 +31,8 @@ macro_rules! fl {
 
 /// Loads the requested languages; only English exists, so this keeps the fallback.
 pub fn init() {
-    let localizer: Box<dyn Localizer> = Box::from(DefaultLocalizer::new(&*LANGUAGE_LOADER, &Localizations));
+    let localizer: Box<dyn Localizer> =
+        Box::from(DefaultLocalizer::new(&*LANGUAGE_LOADER, &Localizations));
     let requested = i18n_embed::DesktopLanguageRequester::requested_languages();
     if let Err(e) = localizer.select(&requested) {
         eprintln!("{} i18n: could not select a language: {e}", crate::clock());

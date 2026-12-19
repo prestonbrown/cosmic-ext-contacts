@@ -10,7 +10,7 @@ use cosmic::widget::{self, button, column, container, icon, mouse_area, row, tex
 use cosmic::{Element, theme};
 use eds::{Status, Unavailable};
 
-use crate::app::{App, CARD_PHOTO, LIST_W, Message, MenuAction, ROW_PHOTO, SIDEBAR_W};
+use crate::app::{App, CARD_PHOTO, LIST_W, MenuAction, Message, ROW_PHOTO, SIDEBAR_W};
 use crate::card::{ActionKind, Field, FieldKind};
 use crate::fl;
 use crate::layout::{Layout, Pane};
@@ -67,20 +67,23 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
     v
 }
 
+/// The search field. In the narrow layout the header has no room for it, so it heads the list instead.
+fn search_field(app: &App, width: Length) -> Element<'_, Message> {
+    widget::search_input(fl!("search-placeholder"), app.state.query.as_str())
+        .id(app.search_id.clone())
+        .on_input(Message::Search)
+        .on_clear(Message::SearchClear)
+        .width(width)
+        .into()
+}
+
 pub fn header_center(app: &App) -> Vec<Element<'_, Message>> {
     let width = match app.state.layout {
         Layout::Wide => 320.0,
         Layout::Medium => 260.0,
-        Layout::Narrow => 180.0,
+        Layout::Narrow => return Vec::new(),
     };
-    vec![
-        widget::search_input(fl!("search-placeholder"), app.state.query.as_str())
-            .id(app.search_id.clone())
-            .on_input(Message::Search)
-            .on_clear(Message::SearchClear)
-            .width(Length::Fixed(width))
-            .into(),
-    ]
+    vec![search_field(app, Length::Fixed(width))]
 }
 
 // ---- layout of the panes
@@ -90,7 +93,9 @@ pub fn content(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
     let base: Element<'_, Message> = match st.layout {
         Layout::Wide => {
-            let mut r = row::with_capacity(3).spacing(sp.space_xxs).height(Length::Fill);
+            let mut r = row::with_capacity(3)
+                .spacing(sp.space_xxs)
+                .height(Length::Fill);
             if st.sidebar_open {
                 r = r.push(sidebar(app));
             }
@@ -110,8 +115,12 @@ pub fn content(app: &App) -> Element<'_, Message> {
         },
     };
     if st.layout != Layout::Wide && st.sidebar_open {
-        let scrim = mouse_area(widget::space::horizontal().width(Length::Fill).height(Length::Fill))
-            .on_press(Message::ToggleSidebar);
+        let scrim = mouse_area(
+            widget::space::horizontal()
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .on_press(Message::ToggleSidebar);
         let overlay = row::with_capacity(2).push(overlay_sidebar(app)).push(scrim);
         return cosmic::iced::widget::stack([base, overlay.into()]).into();
     }
@@ -123,7 +132,9 @@ fn overlay_sidebar(app: &App) -> Element<'_, Message> {
         .class(theme::Container::custom(|t| {
             let c = t.cosmic();
             cosmic::iced::widget::container::Style {
-                background: Some(cosmic::iced::Background::Color(c.background(false).base.into())),
+                background: Some(cosmic::iced::Background::Color(
+                    c.background(false).base.into(),
+                )),
                 border: cosmic::iced::Border {
                     radius: c.corner_radii.radius_s.into(),
                     ..Default::default()
@@ -155,7 +166,11 @@ fn sidebar_item<'a>(
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
         .push(icon::from_name(icon_name).size(16))
-        .push(text::body(label).wrapping(Wrapping::None).width(Length::Fill));
+        .push(
+            text::body(label)
+                .wrapping(Wrapping::None)
+                .width(Length::Fill),
+        );
     r = match trailing {
         Trailing::Count(n) => r.push(text::caption(n.to_string())),
         Trailing::Lock => r.push(icon::from_name("changes-prevent-symbolic").size(14)),
@@ -199,7 +214,13 @@ fn sidebar(app: &App) -> Element<'_, Message> {
             "folder-remote-symbolic"
         };
         let nav = Nav::Book(b.book.uid.clone());
-        col = col.push(sidebar_item(icon_name, b.book.name.clone(), trailing, st.nav == nav, nav));
+        col = col.push(sidebar_item(
+            icon_name,
+            b.book.name.clone(),
+            trailing,
+            st.nav == nav,
+            nav,
+        ));
     }
     if !st.groups().is_empty() {
         col = col.push(section_heading(fl!("nav-groups")));
@@ -233,7 +254,13 @@ fn section_heading<'a>(label: String) -> Element<'a, Message> {
 fn list_pane(app: &App, width: Length) -> Element<'_, Message> {
     let st = &app.state;
     let sp = theme::spacing();
-    let mut col = column::with_capacity(4).spacing(sp.space_xxs).width(width).height(Length::Fill);
+    let mut col = column::with_capacity(5)
+        .spacing(sp.space_xxs)
+        .width(width)
+        .height(Length::Fill);
+    if st.layout == Layout::Narrow {
+        col = col.push(search_field(app, Length::Fill));
+    }
     for b in st.sign_in_books() {
         col = col.push(banner(
             fl!("sign-in-banner", account = account_name(&b.book)),
@@ -241,12 +268,19 @@ fn list_pane(app: &App, width: Length) -> Element<'_, Message> {
         ));
     }
     if let Some(u) = st.service_banner() {
-        col = col.push(banner(unavailable_text(u), Some((fl!("try-again"), Message::Retry))));
+        col = col.push(banner(
+            unavailable_text(u),
+            Some((fl!("try-again"), Message::Retry)),
+        ));
     }
     let body: Element<'_, Message> = match st.list_view() {
         ListView::Rows => rows(app),
         ListView::Loading => {
-            let label = if app.loading_label() { fl!("loading") } else { String::new() };
+            let label = if app.loading_label() {
+                fl!("loading")
+            } else {
+                String::new()
+            };
             placeholder("system-users-symbolic", label, String::new(), None)
         }
         ListView::Unavailable(u) => placeholder(
@@ -259,9 +293,15 @@ fn list_pane(app: &App, width: Length) -> Element<'_, Message> {
             "system-users-symbolic",
             fl!("empty-title"),
             fl!("empty-body"),
-            Some((fl!("online-accounts"), Message::OpenAccounts)).filter(|_| app.accounts_installed()),
+            Some((fl!("online-accounts"), Message::OpenAccounts))
+                .filter(|_| app.accounts_installed()),
         ),
-        ListView::EmptyScope => placeholder("system-users-symbolic", fl!("empty-scope"), String::new(), None),
+        ListView::EmptyScope => placeholder(
+            "system-users-symbolic",
+            fl!("empty-scope"),
+            String::new(),
+            None,
+        ),
         ListView::NoMatches => match st.scope_name() {
             Some(scope) => placeholder(
                 "system-search-symbolic",
@@ -269,14 +309,23 @@ fn list_pane(app: &App, width: Length) -> Element<'_, Message> {
                 String::new(),
                 Some((fl!("search-all"), Message::SearchEverywhere)),
             ),
-            None => placeholder("system-search-symbolic", fl!("no-matches"), String::new(), None),
+            None => placeholder(
+                "system-search-symbolic",
+                fl!("no-matches"),
+                String::new(),
+                None,
+            ),
         },
     };
     col.push(body).into()
 }
 
 fn account_name(b: &eds::Book) -> String {
-    if b.account.is_empty() { b.name.clone() } else { b.account.clone() }
+    if b.account.is_empty() {
+        b.name.clone()
+    } else {
+        b.account.clone()
+    }
 }
 
 fn unavailable_text(u: Unavailable) -> String {
@@ -367,9 +416,17 @@ fn rows(app: &App) -> Element<'_, Message> {
         .on_scroll(Message::Scrolled)
         .width(Length::Fill)
         .height(Length::Fill);
-    let strip = if st.query.trim().is_empty() { letter_strip(app) } else { None };
+    let strip = if st.query.trim().is_empty() {
+        letter_strip(app)
+    } else {
+        None
+    };
     match strip {
-        Some(s) => row::with_capacity(2).push(list).push(s).height(Length::Fill).into(),
+        Some(s) => row::with_capacity(2)
+            .push(list)
+            .push(s)
+            .height(Length::Fill)
+            .into(),
         None => list.into(),
     }
 }
@@ -392,23 +449,45 @@ fn letter_strip(app: &App) -> Option<Element<'_, Message>> {
     // About 16 px a letter; thin the strip evenly when they do not all fit.
     let room = ((app.state.view_h / 16.0) as usize).max(4);
     let step = heads.len().div_ceil(room).max(1);
-    let mut col = column::with_capacity(room).align_x(Alignment::Center).width(Length::Fixed(18.0));
+    let mut col = column::with_capacity(room)
+        .align_x(Alignment::Center)
+        .width(Length::Fixed(18.0));
     for h in heads.into_iter().step_by(step) {
         col = col.push(
-            mouse_area(container(text::caption(h.0.to_string())).height(Length::Fixed(16.0)).center_x(18))
-                .on_press(Message::Letter(h)),
+            mouse_area(
+                container(text::caption(h.0.to_string()))
+                    .height(Length::Fixed(16.0))
+                    .center_x(18),
+            )
+            .on_press(Message::Letter(h)),
         );
     }
     Some(container(col).center_y(Length::Fill).into())
 }
 
-fn avatar<'a>(app: &App, id: &ContactId, name: &str, kind: Kind, size: f32, big: bool) -> Element<'a, Message> {
-    let handle = if big { app.big_photo(id) } else { app.photo(id) };
+fn avatar<'a>(
+    app: &App,
+    id: &ContactId,
+    name: &str,
+    kind: Kind,
+    size: f32,
+    big: bool,
+) -> Element<'a, Message> {
+    let handle = if big {
+        app.big_photo(id)
+    } else {
+        app.photo(id)
+    };
     if let Some(h) = handle {
-        return widget::image(h.clone()).width(Length::Fixed(size)).height(Length::Fixed(size)).into();
+        return widget::image(h.clone())
+            .width(Length::Fixed(size))
+            .height(Length::Fixed(size))
+            .into();
     }
     let inner: Element<'a, Message> = match kind {
-        Kind::MailingList | Kind::AppleGroup => icon::from_name("system-users-symbolic").size((size * 0.5) as u16).into(),
+        Kind::MailingList | Kind::AppleGroup => icon::from_name("system-users-symbolic")
+            .size((size * 0.5) as u16)
+            .into(),
         _ => text(names::initials(name)).size(size * 0.36).into(),
     };
     container(inner)
@@ -445,7 +524,9 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
     };
     let weak = matches!(
         c.name_source,
-        contacts_core::NameSource::Unnamed | contacts_core::NameSource::Phone | contacts_core::NameSource::Email
+        contacts_core::NameSource::Unnamed
+            | contacts_core::NameSource::Phone
+            | contacts_core::NameSource::Email
     );
     let title = text::body(name.clone()).wrapping(Wrapping::None);
     let title: Element<'_, Message> = if weak {
@@ -479,16 +560,26 @@ fn card_pane(app: &App) -> Element<'_, Message> {
     let st = &app.state;
     let sp = theme::spacing();
     let Some(view) = app.card() else {
-        let msg = if st.card_gone { fl!("card-gone") } else { fl!("card-none") };
-        return container(text::body(msg))
-            .center(Length::Fill)
-            .into();
+        if !matches!(st.list_view(), ListView::Rows) {
+            return widget::space::horizontal().width(Length::Fill).into();
+        }
+        let msg = if st.card_gone {
+            fl!("card-gone")
+        } else {
+            fl!("card-none")
+        };
+        return container(text::body(msg)).center(Length::Fill).into();
     };
     let id = st.selected().cloned().expect("a card has a selection");
-    let mut col = column::with_capacity(12).spacing(sp.space_m).width(Length::Fill).max_width(620);
+    let mut col = column::with_capacity(12)
+        .spacing(sp.space_m)
+        .width(Length::Fill)
+        .max_width(620);
 
     let name_size = text::title3(view.name.clone());
-    let mut head = column::with_capacity(3).spacing(sp.space_xxxs).push(name_size);
+    let mut head = column::with_capacity(3)
+        .spacing(sp.space_xxxs)
+        .push(name_size);
     if !view.nickname.is_empty() {
         head = head.push(text::body(format!("\u{201c}{}\u{201d}", view.nickname)));
     }
@@ -500,13 +591,23 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         Kind::AppleGroup => head = head.push(text::caption(fl!("subtitle-group"))),
         _ => {}
     }
-    col = col.push(
+    let photo = avatar(app, &id, &view.name, view.kind, CARD_PHOTO, true);
+    col = col.push(if st.layout == Layout::Narrow {
+        // Beside the photo a long name has too little width left.
+        Element::from(
+            column::with_capacity(2)
+                .spacing(sp.space_s)
+                .push(photo)
+                .push(head),
+        )
+    } else {
         row::with_capacity(2)
             .spacing(sp.space_s)
             .align_y(Alignment::Center)
-            .push(avatar(app, &id, &view.name, view.kind, CARD_PHOTO, true))
-            .push(head),
-    );
+            .push(photo)
+            .push(head)
+            .into()
+    });
 
     if !view.actions.is_empty() {
         let mut buttons: Vec<Element<'_, Message>> = Vec::new();
@@ -538,12 +639,19 @@ fn card_pane(app: &App) -> Element<'_, Message> {
     if !view.members.is_empty() {
         let mut list = widget::list_column();
         for m in &view.members {
-            let label = if m.name.is_empty() { m.email.clone() } else { m.name.clone() };
-            let r = column::with_capacity(2)
-                .push(text::body(label))
-                .push_maybe((!m.name.is_empty() && !m.email.is_empty()).then(|| text::caption(m.email.clone())));
+            let label = if m.name.is_empty() {
+                m.email.clone()
+            } else {
+                m.name.clone()
+            };
+            let r = column::with_capacity(2).push(text::body(label)).push_maybe(
+                (!m.name.is_empty() && !m.email.is_empty()).then(|| text::caption(m.email.clone())),
+            );
             let b: Element<'_, Message> = match &m.open {
-                Some(id) => button::custom(r).class(theme::Button::Text).on_press(Message::Show(id.clone())).into(),
+                Some(id) => button::custom(r)
+                    .class(theme::Button::Text)
+                    .on_press(Message::Show(id.clone()))
+                    .into(),
                 None => r.into(),
             };
             list = list.add(b);
@@ -551,7 +659,10 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         col = col.push(section(fl!("section-members"), list.into()));
     }
     if !view.groups.is_empty() {
-        col = col.push(section(fl!("section-groups"), text::body(view.groups.join(", ")).into()));
+        col = col.push(section(
+            fl!("section-groups"),
+            text::body(view.groups.join(", ")).into(),
+        ));
     }
     if !view.notes.is_empty() {
         col = col.push(section(
@@ -560,17 +671,21 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         ));
     }
     if let Some(book) = &view.book_name {
-        let mut r = row::with_capacity(2).spacing(sp.space_xxs).align_y(Alignment::Center);
+        let mut r = row::with_capacity(2)
+            .spacing(sp.space_xxs)
+            .align_y(Alignment::Center);
         if view.read_only {
             r = r.push(icon::from_name("changes-prevent-symbolic").size(14));
         }
         r = r.push(text::caption(fl!("saved-in", book = book.clone())));
         col = col.push(r);
     }
-    container(widget::scrollable(container(col).padding([sp.space_s, sp.space_m, sp.space_m, sp.space_m])))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    container(widget::scrollable(
+        container(col).padding([sp.space_s, sp.space_m, sp.space_m, sp.space_m]),
+    ))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
 }
 
 fn section<'a>(title: String, body: Element<'a, Message>) -> Element<'a, Message> {
@@ -597,10 +712,18 @@ fn default_label(kind: FieldKind) -> String {
 
 fn field_row<'a>(app: &App, i: usize, f: &Field) -> Element<'a, Message> {
     let sp = theme::spacing();
-    let label = if f.label.is_empty() { default_label(f.kind) } else { f.label.clone() };
-    let value = column::with_capacity(2).spacing(sp.space_xxxs).push(text::caption(label)).push(
-        match &f.click {
-            Some(l) if !matches!(l, crate::actions::Launch::Copy(_)) || f.kind != FieldKind::Date => {
+    let label = if f.label.is_empty() {
+        default_label(f.kind)
+    } else {
+        f.label.clone()
+    };
+    let value = column::with_capacity(2)
+        .spacing(sp.space_xxxs)
+        .push(text::caption(label))
+        .push(match &f.click {
+            Some(l)
+                if !matches!(l, crate::actions::Launch::Copy(_)) || f.kind != FieldKind::Date =>
+            {
                 let b = button::custom(text::body(f.text.clone()).wrapping(Wrapping::WordOrGlyph))
                     .padding(0)
                     .class(theme::Button::Link)
@@ -608,8 +731,7 @@ fn field_row<'a>(app: &App, i: usize, f: &Field) -> Element<'a, Message> {
                 Element::from(b)
             }
             _ => text::body(f.text.clone()).into(),
-        },
-    );
+        });
     let shown = app.hovered() == Some(i);
     let copy = button::icon(icon::from_name("edit-copy-symbolic").size(16))
         .tooltip(fl!("copy"))

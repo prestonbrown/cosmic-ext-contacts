@@ -1,7 +1,9 @@
 //! What the card pane shows for a contact: which fields, in which order, and what a click on each one opens.
 //! Pure data; `app.rs` turns it into widgets.
 
-use contacts_core::{Contact, ContactId, Directory, Entry, Kind, NameSource, PartialDate, Related, Scope, fold};
+use contacts_core::{
+    Contact, ContactId, Directory, Entry, Kind, NameSource, PartialDate, Related, Scope, fold,
+};
 
 use crate::actions::{self, Handlers, Launch, MapChoice};
 use crate::fl;
@@ -148,7 +150,12 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
         ));
     }
     for e in &c.emails {
-        fields.push(field(FieldKind::Email, &e.label.name, &e.value, actions::mail(&e.value)));
+        fields.push(field(
+            FieldKind::Email,
+            &e.label.name,
+            &e.value,
+            actions::mail(&e.value),
+        ));
     }
     for a in &c.addresses {
         let text = a.value.one_line();
@@ -163,17 +170,32 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
         ));
     }
     for u in &c.urls {
-        fields.push(field(FieldKind::Url, &u.label.name, &u.value, actions::web(&u.value)));
+        fields.push(field(
+            FieldKind::Url,
+            &u.label.name,
+            &u.value,
+            actions::web(&u.value),
+        ));
     }
     for m in &c.messaging {
-        fields.push(field(FieldKind::Messaging, &m.value.service, &m.value.address, None));
+        fields.push(field(
+            FieldKind::Messaging,
+            &m.value.service,
+            &m.value.address,
+            None,
+        ));
     }
     for s in &c.social {
         let text = if s.user.is_empty() { &s.url } else { &s.user };
         if text.is_empty() {
             continue;
         }
-        fields.push(field(FieldKind::Social, &s.service, text, actions::web(&s.url)));
+        fields.push(field(
+            FieldKind::Social,
+            &s.service,
+            text,
+            actions::web(&s.url),
+        ));
     }
     if let Some(b) = c.birthday {
         fields.push(Field {
@@ -228,7 +250,9 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
             buttons.push((ActionKind::Message, l));
         }
     }
-    if let Some(l) = Contact::primary(&c.addresses).and_then(|a| actions::map(&a.value, ctx.map, ctx.handlers)) {
+    if let Some(l) =
+        Contact::primary(&c.addresses).and_then(|a| actions::map(&a.value, ctx.map, ctx.handlers))
+    {
         buttons.push((ActionKind::Map, l));
     }
     if let Some(l) = Contact::primary(&c.urls).and_then(|u| actions::web(&u.value)) {
@@ -236,33 +260,55 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
     }
 
     let mut sub: Vec<&str> = Vec::new();
-    let job = if !c.title.is_empty() { &c.title } else { &c.role };
+    let job = if !c.title.is_empty() {
+        &c.title
+    } else {
+        &c.role
+    };
     if !job.is_empty() {
         sub.push(job);
     }
-    if !c.organization.name.is_empty() && !(c.name_source == NameSource::Company && c.organization.name == c.display_name)
-    {
+    let is_the_name = c.name_source == NameSource::Company && c.organization.name == c.display_name;
+    if !c.organization.name.is_empty() && !is_the_name {
         sub.push(&c.organization.name);
     }
 
+    // A member the card names only by UID (an Apple group) is shown with the name and address of that contact.
     let members = c
         .members
         .iter()
-        .map(|m| Member {
-            name: m.name.clone(),
-            email: m.email.clone(),
-            open: m
-                .uid
-                .as_ref()
-                .map(|u| ContactId::new(book, u))
-                .filter(|id| ctx.dir.get(id).is_some()),
+        .map(|m| {
+            let id = m.uid.as_ref().map(|u| ContactId::new(book, u));
+            let known = id.as_ref().and_then(|id| ctx.dir.get(id));
+            let (name, email) = match known {
+                Some(k) if m.name.is_empty() && m.email.is_empty() => {
+                    let k = k.contact();
+                    (
+                        names::display_name(k, ctx.name_order),
+                        Contact::primary(&k.emails)
+                            .map(|e| e.value.clone())
+                            .unwrap_or_default(),
+                    )
+                }
+                _ => (m.name.clone(), m.email.clone()),
+            };
+            Member {
+                name,
+                email,
+                open: id.filter(|_| known.is_some()),
+            }
         })
+        // A member that names nobody known has nothing to show.
+        .filter(|m| !(m.name.is_empty() && m.email.is_empty()))
         .collect();
 
     CardView {
         name: names::display_name(c, ctx.name_order),
         kind: c.kind,
-        name_is_weak: matches!(c.name_source, NameSource::Unnamed | NameSource::Phone | NameSource::Email),
+        name_is_weak: matches!(
+            c.name_source,
+            NameSource::Unnamed | NameSource::Phone | NameSource::Email
+        ),
         nickname: c.nicknames.first().cloned().unwrap_or_default(),
         subtitle: sub.join(" \u{b7} "),
         actions: buttons,
@@ -328,7 +374,11 @@ mod tests {
     fn fields_come_in_a_fixed_order_with_their_labels() {
         let d = dir(&[("p", "a", ANN)]);
         let v = view(&d, "p", "a", ALL);
-        let got: Vec<(FieldKind, &str, &str)> = v.fields.iter().map(|f| (f.kind, f.label.as_str(), f.text.as_str())).collect();
+        let got: Vec<(FieldKind, &str, &str)> = v
+            .fields
+            .iter()
+            .map(|f| (f.kind, f.label.as_str(), f.text.as_str()))
+            .collect();
         assert_eq!(
             got,
             [
@@ -351,10 +401,15 @@ mod tests {
         let v = view(&d, "p", "a", ALL);
         let click = |i: usize| v.fields[i].click.clone();
         assert_eq!(click(0), Some(Launch::Open("tel:+15550100".into())));
-        assert_eq!(click(2), Some(Launch::Open("mailto:ann@example.test".into())));
+        assert_eq!(
+            click(2),
+            Some(Launch::Open("mailto:ann@example.test".into()))
+        );
         assert_eq!(
             click(3),
-            Some(Launch::Open("geo:0,0?q=1%20Main%20St%2C%20Sampletown%2C%2012345".into()))
+            Some(Launch::Open(
+                "geo:0,0?q=1%20Main%20St%2C%20Sampletown%2C%2012345".into()
+            ))
         );
         assert_eq!(click(4), Some(Launch::Open("https://example.test".into())));
     }
@@ -369,13 +424,28 @@ mod tests {
     #[test]
     fn the_buttons_appear_only_for_what_an_installed_app_handles() {
         let d = dir(&[("p", "a", ANN)]);
-        let kinds = |h| view(&d, "p", "a", h).actions.iter().map(|a| a.0).collect::<Vec<_>>();
+        let kinds = |h| {
+            view(&d, "p", "a", h)
+                .actions
+                .iter()
+                .map(|a| a.0)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
             kinds(ALL),
-            [ActionKind::Mail, ActionKind::Call, ActionKind::Message, ActionKind::Map, ActionKind::Web]
+            [
+                ActionKind::Mail,
+                ActionKind::Call,
+                ActionKind::Message,
+                ActionKind::Map,
+                ActionKind::Web
+            ]
         );
         // No tel: or sms: handler: mail, the map (OpenStreetMap in the browser) and the link remain.
-        assert_eq!(kinds(Handlers::default()), [ActionKind::Mail, ActionKind::Map, ActionKind::Web]);
+        assert_eq!(
+            kinds(Handlers::default()),
+            [ActionKind::Mail, ActionKind::Map, ActionKind::Web]
+        );
     }
 
     #[test]
@@ -386,7 +456,13 @@ mod tests {
             "FN:Ann\r\nEMAIL:first@example.test\r\nEMAIL;TYPE=PREF:best@example.test\r\n",
         )]);
         let v = view(&d, "p", "a", ALL);
-        assert_eq!(v.actions, [(ActionKind::Mail, Launch::Open("mailto:best@example.test".into()))]);
+        assert_eq!(
+            v.actions,
+            [(
+                ActionKind::Mail,
+                Launch::Open("mailto:best@example.test".into())
+            )]
+        );
     }
 
     #[test]
@@ -411,18 +487,29 @@ mod tests {
     #[test]
     fn a_related_name_opens_its_card_when_exactly_one_matches() {
         let d = dir(&[
-            ("p", "a", "FN:Ann Placeholder\r\nRELATED;TYPE=spouse:Bea Example\r\n"),
+            (
+                "p",
+                "a",
+                "FN:Ann Placeholder\r\nRELATED;TYPE=spouse:Bea Example\r\n",
+            ),
             ("p", "b", "FN:Bea Example\r\n"),
         ]);
         let v = view(&d, "p", "a", ALL);
         assert_eq!(v.fields[0].label, "spouse");
-        assert_eq!(v.fields[0].click, Some(Launch::Show(ContactId::new("p", "b"))));
+        assert_eq!(
+            v.fields[0].click,
+            Some(Launch::Show(ContactId::new("p", "b")))
+        );
     }
 
     #[test]
     fn a_related_name_with_two_matches_or_none_opens_nothing() {
         let d = dir(&[
-            ("p", "a", "FN:Ann Placeholder\r\nRELATED;TYPE=spouse:Bea Example\r\nRELATED;TYPE=friend:Zed Nobody\r\n"),
+            (
+                "p",
+                "a",
+                "FN:Ann Placeholder\r\nRELATED;TYPE=spouse:Bea Example\r\nRELATED;TYPE=friend:Zed Nobody\r\n",
+            ),
             ("p", "b", "FN:Bea Example\r\n"),
             ("w", "c", "FN:Bea Example\r\n"),
         ]);
@@ -438,7 +525,10 @@ mod tests {
             ("p", "b", "FN:Bea\r\n"),
         ]);
         let v = view(&d, "p", "a", ALL);
-        assert_eq!(v.fields[0].click, Some(Launch::Show(ContactId::new("p", "b"))));
+        assert_eq!(
+            v.fields[0].click,
+            Some(Launch::Show(ContactId::new("p", "b")))
+        );
     }
 
     #[test]
@@ -455,6 +545,26 @@ mod tests {
         assert_eq!(v.kind, Kind::MailingList);
         let emails: Vec<&str> = v.members.iter().map(|m| m.email.as_str()).collect();
         assert_eq!(emails, ["bea@example.test", "out@example.test"]);
+    }
+
+    #[test]
+    fn an_apple_group_lists_its_members_by_name_and_opens_them() {
+        let d = dir(&[
+            (
+                "p",
+                "g",
+                "FN:Chess night\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:b\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:gone\r\n",
+            ),
+            ("p", "b", "FN:Bea Example\r\nEMAIL:bea@example.test\r\n"),
+        ]);
+        let v = view(&d, "p", "g", ALL);
+        assert_eq!(v.kind, Kind::AppleGroup);
+        assert_eq!(v.members.len(), 1);
+        assert_eq!(
+            (v.members[0].name.as_str(), v.members[0].email.as_str()),
+            ("Bea Example", "bea@example.test")
+        );
+        assert_eq!(v.members[0].open, Some(ContactId::new("p", "b")));
     }
 
     #[test]
@@ -488,7 +598,10 @@ mod tests {
     fn a_web_link_to_another_scheme_is_copied_not_opened() {
         let d = dir(&[("p", "a", "FN:Ann\r\nURL:javascript:alert(1)\r\n")]);
         let v = view(&d, "p", "a", ALL);
-        assert_eq!(v.fields[0].click, Some(Launch::Copy("javascript:alert(1)".into())));
+        assert_eq!(
+            v.fields[0].click,
+            Some(Launch::Copy("javascript:alert(1)".into()))
+        );
         assert!(v.actions.is_empty());
     }
 }

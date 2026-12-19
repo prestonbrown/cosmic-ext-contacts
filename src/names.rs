@@ -29,16 +29,25 @@ pub fn initials(name: &str) -> String {
         return String::new();
     };
     let mut out: String = first.to_uppercase().collect();
-    if let Some(last) = words.next_back() {
+    // Arabic letters join into one shape when written side by side, so a second initial would merge with the first.
+    if let (false, Some(last)) = (joins(first), words.next_back()) {
         out.extend(last.to_uppercase());
     }
     out
 }
 
+fn joins(c: char) -> bool {
+    matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF)
+}
+
 /// What the type-to-jump matches against, in the order the list is sorted.
 pub fn jump_key(c: &Contact, sort: SortOrder) -> String {
     match sort {
-        SortOrder::Last if c.kind == Kind::Person && c.name_source == NameSource::Name && !c.name.family.is_empty() => {
+        SortOrder::Last
+            if c.kind == Kind::Person
+                && c.name_source == NameSource::Name
+                && !c.name.family.is_empty() =>
+        {
             fold(&format!("{} {}", c.name.family, c.name.given))
         }
         _ => fold(&c.display_name),
@@ -75,9 +84,11 @@ mod tests {
     use contacts_core::Card;
 
     fn contact(vcard: &str) -> Contact {
-        Card::parse(&format!("BEGIN:VCARD\r\nVERSION:3.0\r\n{vcard}END:VCARD\r\n"))
-            .contact()
-            .clone()
+        Card::parse(&format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\n{vcard}END:VCARD\r\n"
+        ))
+        .contact()
+        .clone()
     }
 
     #[test]
@@ -92,7 +103,10 @@ mod tests {
         let one = contact("UID:1\r\nFN:Madonna\r\nN:;Madonna;;;\r\n");
         assert_eq!(display_name(&one, NameOrder::LastFirst), "Madonna");
         let company = contact("UID:2\r\nFN:Example Co\r\nORG:Example Co\r\nX-ABShowAs:COMPANY\r\n");
-        assert_eq!(display_name(&company, NameOrder::LastFirst), company.display_name);
+        assert_eq!(
+            display_name(&company, NameOrder::LastFirst),
+            company.display_name
+        );
     }
 
     #[test]
@@ -102,7 +116,9 @@ mod tests {
         assert_eq!(initials("Anna Maria von Beispiel"), "AB");
         assert_eq!(initials("Иван Петров"), "ИП");
         assert_eq!(initials("王小明"), "王");
-        assert_eq!(initials("محمد علي"), "مع");
+        assert_eq!(initials("محمد علي"), "م");
+        assert_eq!(initials("ليلى الحسن"), "ل");
+        assert_eq!(initials("Ann ليلى"), "Aل");
         assert_eq!(initials("Placeholder, Ann"), "PA");
         assert_eq!(initials("  "), "");
         assert_eq!(initials("(555) 0100"), "50");
@@ -121,7 +137,8 @@ mod tests {
         assert_eq!(subtitle(&list), Subtitle::MailingList);
         let group = contact("UID:2\r\nFN:Chess\r\nX-ADDRESSBOOKSERVER-KIND:group\r\n");
         assert_eq!(subtitle(&group), Subtitle::Group);
-        let p = contact("UID:3\r\nFN:Ann Placeholder\r\nN:Placeholder;Ann;;;\r\nORG:Example Co\r\n");
+        let p =
+            contact("UID:3\r\nFN:Ann Placeholder\r\nN:Placeholder;Ann;;;\r\nORG:Example Co\r\n");
         assert_eq!(subtitle(&p), Subtitle::Company("Example Co".into()));
         let none = contact("UID:4\r\nFN:Ann Placeholder\r\nN:Placeholder;Ann;;;\r\n");
         assert_eq!(subtitle(&none), Subtitle::None);

@@ -73,7 +73,11 @@ impl<H: Clone> Cache<H> {
 
     /// From the contacts in view that have a photo: marks the cached ones as in use and returns what is missing.
     /// A cached picture of another size counts as missing; one that failed to load does not.
-    pub fn plan<'a>(&mut self, visible: impl IntoIterator<Item = &'a ContactId>, px: u32) -> Vec<Want> {
+    pub fn plan<'a>(
+        &mut self,
+        visible: impl IntoIterator<Item = &'a ContactId>,
+        px: u32,
+    ) -> Vec<Want> {
         self.clock += 1;
         let mut wants = Vec::new();
         for id in visible {
@@ -167,7 +171,9 @@ impl Source {
 
 /// Decodes image bytes to a `px` by `px` RGBA circle: the centered square of the picture, scaled down.
 pub fn render(bytes: &[u8], px: u32) -> Option<Vec<u8>> {
-    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
@@ -179,7 +185,9 @@ pub fn render(bytes: &[u8], px: u32) -> Option<Vec<u8>> {
         return None;
     }
     let side = w.min(h);
-    let square = img.crop_imm((w - side) / 2, (h - side) / 2, side, side).to_rgba8();
+    let square = img
+        .crop_imm((w - side) / 2, (h - side) / 2, side, side)
+        .to_rgba8();
     let small = imageops::thumbnail(&square, px, px);
     Some(circle(small, px))
 }
@@ -248,14 +256,14 @@ impl Loader {
                                 g = q.1.wait(g).expect("queue wait");
                             }
                         };
-                        let picture = job
-                            .source
-                            .bytes()
-                            .and_then(|b| render(&b, job.px))
-                            .map(|rgba| {
-                                let n = rgba.len();
-                                (Handle::from_rgba(job.px, job.px, rgba), n)
-                            });
+                        let picture =
+                            job.source
+                                .bytes()
+                                .and_then(|b| render(&b, job.px))
+                                .map(|rgba| {
+                                    let n = rgba.len();
+                                    (Handle::from_rgba(job.px, job.px, rgba), n)
+                                });
                         let (handle, bytes) = match picture {
                             Some((h, n)) => (Some(h), n),
                             None => (None, 0),
@@ -301,7 +309,11 @@ impl Loader {
 
 pub fn results() -> Subscription<Vec<Done>> {
     Subscription::run_with(1u8, |_| {
-        let rx = RESULTS.lock().expect("results lock").take().expect("the loader started");
+        let rx = RESULTS
+            .lock()
+            .expect("results lock")
+            .take()
+            .expect("the loader started");
         rx.map(|v| v)
     })
 }
@@ -326,7 +338,10 @@ mod tests {
         assert_eq!(w.iter().map(|w| w.id.clone()).collect::<Vec<_>>(), v);
         c.store(id(0), 72, Some((1, 100)));
         let w = c.plan(&v, 72);
-        assert_eq!(w.iter().map(|w| w.id.clone()).collect::<Vec<_>>(), ids(1..3));
+        assert_eq!(
+            w.iter().map(|w| w.id.clone()).collect::<Vec<_>>(),
+            ids(1..3)
+        );
         assert_eq!(c.get(&id(0)), Some(&1));
         assert_eq!(c.get(&id(1)), None);
     }
@@ -400,7 +415,8 @@ mod tests {
     fn png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
         let img = image::RgbImage::from_pixel(w, h, image::Rgb(rgb));
         let mut out = Vec::new();
-        img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+        img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
         out
     }
 
