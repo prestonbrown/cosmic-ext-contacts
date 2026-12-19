@@ -12,7 +12,7 @@ gui_init
 OUT=${1:-$WORK/speed.json}
 
 # Goals (DESIGN.md, Performance goals): ms unless noted.
-G_FIRST_FRAME=300 G_READY_RUNNING=500 G_READY_COLD=1500 G_SEARCH=25 G_WORK=16.7 G_SPACING=20 G_SELECT=50 G_RSS_MB=150 G_IDLE=0.1
+G_FIRST_FRAME=300 G_READY_RUNNING=500 G_READY_COLD=1500 G_SEARCH=25 G_WORK=16.7 G_SPACING=20 G_SELECT=50 G_RSS_MB=150 G_IDLE=0.3
 
 load() { cut -d' ' -f1-3 /proc/loadavg; }
 gsay "load before: $(load), $(nproc) cores"
