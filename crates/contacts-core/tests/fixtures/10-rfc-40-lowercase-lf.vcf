@@ -1,0 +1,15 @@
+begin:vcard
+version:4.0
+uid:rfc-10
+fn;altid=1;language=en:Ming Example
+fn;altid=1;language=zh:明
+n;sort-as="Example,Ming":Example;Ming;;;
+note;x-caret="a^nb^'c^'":Caret params stay
+email;type="home,x-Custom;Label":ming@example.com
+tel;value=uri;type=cell:tel:+1-555-0180;ext=12
+org;sort-as="Example":Example\; Sons\, Ltd.;R&D\, East
+x-folded-with-tab:one
+	two
+x-empty:
+key:data:application/pgp-keys;base64,AAECAwQFBgc=
+end:vcard

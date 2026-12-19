@@ -1,0 +1,16 @@
+BEGIN:VCARD
+VERSION:3.0
+PRODID:-//Apple Inc.//iOS 27.0//EN
+UID:company-13
+N:;;;;
+FN:Placeholder Plumbing
+ORG:Placeholder Plumbing;
+X-ABShowAs:COMPANY
+TEL;type=WORK;type=VOICE;type=pref:555-0195
+item1.URL;type=pref:https://plumbing.example.com
+item1.X-ABLabel:_$!<HomePage>!$_
+item1.X-CUSTOM-EXTRA:a third line in the group
+item2.ADR;type=WORK:;;8 Canal St\nUnit 4;Sampleton;ST;00000;USA
+item2.X-ABADR:us
+NOTE:Emergency line is answered after 6 pm\nAsk for "Pat"
+END:VCARD

@@ -1,0 +1,25 @@
+BEGIN:VCARD
+VERSION:4.0
+PRODID:-//Nextcloud Contacts v7
+UID:urn:uuid:0f6b2a9c-0000-4000-8000-000000000005
+KIND:individual
+FN;PREF=1:Sam Fixture
+FN;LANGUAGE=de:Sam Vorlage
+N:Fixture;Sam;A.,B.;;
+GENDER:X;prefers not to say
+BDAY;VALUE=DATE-AND-OR-TIME:--0402
+ANNIVERSARY:20150607
+TEL;VALUE=uri;PREF=1;TYPE="voice,cell":tel:+1-555-0140
+TEL;TYPE=work:555 0141
+EMAIL;TYPE=work;PID=1.1:sam@example.com
+ADR;TYPE=home;LABEL="5 Pine St\nTownsville: north; rear":;;5 Pine St;Townsville;ST;00000;USA
+LANG;PREF=1:en
+IMPP;TYPE=home:xmpp:sam@chat.example.com
+RELATED;TYPE=friend;VALUE=uri:urn:uuid:0f6b2a9c-0000-4000-8000-000000000004
+CLIENTPIDMAP:1;urn:uuid:53e374d9-337e-4727-8803-a1e9c14e0556
+CATEGORIES:Family,Band
+PHOTO:data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAf
+ FcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
+X-NC-SCOPE;X-NC-SCOPE=v2-local:yes
+REV:20261201T101112Z
+END:VCARD

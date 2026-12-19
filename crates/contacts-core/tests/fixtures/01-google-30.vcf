@@ -1,0 +1,27 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:Dr. Jamie Q. Sample Jr.
+N:Sample;Jamie;Q.;Dr.;Jr.
+X-PHONETIC-FIRST-NAME:JAY-mee
+NICKNAME:Jay
+EMAIL;TYPE=INTERNET;TYPE=HOME:jamie@example.com
+EMAIL;TYPE=INTERNET;TYPE=WORK:jamie.sample@work.example.com
+item1.EMAIL;TYPE=INTERNET:boat@example.com
+item1.X-ABLabel:Boat club
+TEL;TYPE=CELL:+1 555-0100
+item2.TEL:+1 555-0101
+item2.X-ABLabel:Cabin
+ADR;TYPE=HOME:;;1 Main St\nApt 2;Sampleton;ST;00000;USA
+ORG:Example Co;Research
+TITLE:Engineer
+BDAY:19800402
+item3.URL:https\://example.com/jamie
+item3.X-ABLabel:PROFILE
+item4.X-ABDATE:2015-06-07
+item4.X-ABLabel:_$!<Anniversary>!$_
+item5.X-ABRELATEDNAMES:Robin Sample
+item5.X-ABLabel:_$!<Spouse>!$_
+NOTE:Met at the fair\, 2019\nLikes tea\; not coffee
+PHOTO:https://photos.example.com/contacts/jamie123
+CATEGORIES:myContacts,starred,Book club
+END:VCARD

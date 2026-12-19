@@ -1,0 +1,16 @@
+BEGIN:VCARD
+VERSION:3.0
+UID:messy-12
+FN:Alex  Example 
+N:Example;Alex;;;
+EMAIL:alex@example.com
+EMAIL:alex@example.com
+TEL;TYPE=CELL;TYPE=CELL:555 0190
+
+X-LIT:back\\slash \, \; \n \N \x end\\
+X-LIT:back\\slash \, \; \n \N \x end\\
+A.B-2.URL;TYPE=WORK:https://example.com/a;b,c?d=e:f
+NOTE:
+X-NO-COLON-LINE
+NOTE;X-Q="colon: inside; here":Quoted
+END:VCARD
