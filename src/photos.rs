@@ -10,7 +10,8 @@ use cosmic::iced::Subscription;
 use cosmic::widget::image::Handle;
 use futures::StreamExt;
 use futures::channel::mpsc;
-use image::{GenericImageView, ImageReader, Limits, imageops};
+use image::metadata::Orientation;
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageReader, Limits, imageops};
 
 /// The largest photo file read.
 pub const MAX_FILE: usize = 16 * 1024 * 1024;
@@ -201,8 +202,15 @@ pub fn render(bytes: &[u8], px: u32) -> Option<Vec<u8>> {
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(MAX_ALLOC);
-    reader.limits(limits);
-    let img = reader.decode().ok()?;
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+    // The decoded buffer counts against the memory limit before it is allocated.
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
+    // Phone pictures are stored as the sensor saw them with the way to turn them in the EXIF block.
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(orientation);
     let (w, h) = img.dimensions();
     let side = w.min(h);
     // The conversion to RGBA happens on the scaled picture, never on the full-size one.
@@ -640,5 +648,69 @@ mod tests {
         let _ = std::panic::take_hook();
         assert!(r.is_none());
         assert_eq!(guarded(|| Some(3)), Some(3));
+    }
+
+    /// A 60 x 20 picture, left half red and right half blue, with the EXIF orientation `orientation`.
+    fn jpeg_with_orientation(orientation: u8) -> Vec<u8> {
+        use image::ImageEncoder;
+        let img = image::RgbImage::from_fn(60, 20, |x, _| {
+            if x < 30 {
+                image::Rgb([255, 0, 0])
+            } else {
+                image::Rgb([0, 0, 255])
+            }
+        });
+        // A TIFF block with one entry: tag 0x0112 (orientation), type short, count 1.
+        let exif = vec![
+            b'I',
+            b'I',
+            42,
+            0,
+            8,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0x12,
+            0x01,
+            3,
+            0,
+            1,
+            0,
+            0,
+            0,
+            orientation,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let mut out = Vec::new();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95);
+        enc.set_exif_metadata(exif).unwrap();
+        enc.write_image(img.as_raw(), 60, 20, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_picture_is_turned_by_its_exif_orientation() {
+        let px = 40;
+        let at = |out: &[u8], x: usize, y: usize| {
+            let i = (y * px + x) * 4;
+            [out[i], out[i + 1], out[i + 2]]
+        };
+        let upright = render(&jpeg_with_orientation(1), px as u32).unwrap();
+        // Left red, right blue: the middle column is one color from top to bottom.
+        assert_eq!(at(&upright, 20, 10)[0] > 200, at(&upright, 20, 30)[0] > 200);
+        // Rotated a quarter turn clockwise, the red half is on top.
+        let turned = render(&jpeg_with_orientation(6), px as u32).unwrap();
+        let (top, bottom) = (at(&turned, 20, 10), at(&turned, 20, 30));
+        assert!(top[0] > 200 && top[2] < 60, "{top:?}");
+        assert!(bottom[2] > 200 && bottom[0] < 60, "{bottom:?}");
     }
 }
