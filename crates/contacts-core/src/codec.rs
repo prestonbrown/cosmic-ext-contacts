@@ -47,16 +47,17 @@ fn single_byte(v: &[u8]) -> String {
         .collect()
 }
 
-/// Bytes to text. Valid UTF-8 is taken as UTF-8 whatever the label says, because exports mislabel it. Anything
-/// else is read in the character set the label names, or as Windows-1252 when there is no usable label.
+/// Bytes to text. Valid UTF-8 is taken as UTF-8 whatever the label says, because exports mislabel it. Anything else
+/// is read in the character set the label names, and when the label is missing, unknown or does not fit the bytes, as
+/// Windows-1252, which maps every byte to a character so that none is lost.
 pub fn decode_bytes(v: &[u8], charset: Option<&[u8]>) -> String {
-    match std::str::from_utf8(v) {
-        Ok(s) => s.to_string(),
-        Err(_) => match charset.and_then(encoding_rs::Encoding::for_label) {
-            Some(enc) => enc.decode_without_bom_handling(v).0.into_owned(),
-            None => single_byte(v),
-        },
+    if let Ok(s) = std::str::from_utf8(v) {
+        return s.to_string();
     }
+    charset
+        .and_then(encoding_rs::Encoding::for_label)
+        .and_then(|e| e.decode_without_bom_handling_and_without_replacement(v))
+        .map_or_else(|| single_byte(v), |s| s.into_owned())
 }
 
 pub fn decode_text(v: &[u8], qp: bool, charset: Option<&[u8]>) -> String {
