@@ -1,0 +1,33 @@
+BEGIN:VCARD
+VERSION:3.0
+PRODID:-//Apple Inc.//macOS 27.0//EN
+N:Placeholder;Ann;;;
+FN:Ann Placeholder
+ORG:Example Co;
+EMAIL;type=INTERNET;type=HOME;type=pref:ann@example.com
+item1.EMAIL;type=INTERNET:ann.club@example.com
+item1.X-ABLabel:Chess, Fridays
+TEL;type=CELL;type=VOICE;type=pref:555-0110
+TEL;type=HOME;type=FAX:555-0111
+item2.ADR;type=HOME;type=pref:;;2 Oak Ave;Sampleton;ST;00000;USA
+item2.X-ABADR:us
+item3.X-ABDATE;type=pref:2015-06-07
+item3.X-ABLabel:_$!<Anniversary>!$_
+item4.X-ABRELATEDNAMES;type=pref:Pat Placeholder
+item4.X-ABLabel:_$!<Mother>!$_
+X-SOCIALPROFILE;type=mastodon;x-user=ann:https://social.example.com/@ann
+IMPP;X-SERVICE-TYPE=Jabber;type=HOME;type=pref:xmpp:ann@chat.example.com
+BDAY;X-APPLE-OMIT-YEAR=1604:1604-04-02
+NOTE:Prefers mornings
+PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgAAJUpvlLneAyhNcpe84QYrUHWav+QJLlN4
+ ncLnDDFWe6DF6g80WX6jyO0SN1yBpsvwFTpfhKnO8xg9Yoes0fYbQGWKr9T5HkNojbLX/CFGa5
+ C12v8kSW6TuN0CJ0xxlrvgBSpPdJm+4wgtUnecweYLMFV6n8TpDjNYfaLH7BE2W4Clyu8UOV6D
+ qM3yFzxhhqvQ9Ro/ZImu0/gdQmeMsdb7IEVqj7TZ/iNIbZK33AEmS3CVut8EKU5zmL3iByxRdp
+ vA5QovVHmew+gNMld8ocbrEDVaf6TJ7hM4XYKnzPEWO2CFqs/0GT5jiK3S9xxBZouw1fofRGmO
+ s9j9IkdskbbbACVKb5S53gMoTXKXvOEGK1B1mr/kCS5TeJ3C5wwxVnugxeoPNFl+o8jtEjf/2Q
+ ==
+X-IMAGETYPE:PHOTO
+X-ABUID:11111111-2222-3333-4444-555555555555:ABPerson
+REV:2026-12-01T10:00:00Z
+UID:ann-apple-2
+END:VCARD

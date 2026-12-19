@@ -1,1 +1,53 @@
 //! The vCard document, the contact model read from it, search and sorting. No UI and no D-Bus.
+
+mod codec;
+mod collate;
+mod directory;
+mod document;
+mod model;
+mod search;
+
+pub use collate::{Heading, fold};
+pub use directory::{
+    Applied, Batch, ContactId, Directory, Entry, Hit, MatchField, Row, Scope, SortOrder,
+};
+pub use document::{Document, Param, Prop};
+pub use model::*;
+
+/// One vCard: the document with every line kept, and the contact read from it.
+#[derive(Clone, Debug)]
+pub struct Card {
+    doc: Document,
+    contact: Contact,
+}
+
+impl Card {
+    /// Reads one card. Never fails: a line that does not read stays in the document and is left out of the contact.
+    pub fn parse(text: &str) -> Card {
+        Card::from_bytes(text.as_bytes())
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Card {
+        let doc = Document::parse(bytes);
+        let contact = model::read(&doc);
+        Card { doc, contact }
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.doc
+    }
+
+    pub fn contact(&self) -> &Contact {
+        &self.contact
+    }
+
+    /// The exact bytes that were read.
+    pub fn bytes(&self) -> &[u8] {
+        self.doc.bytes()
+    }
+
+    /// The decoded image of an embedded photo; nothing is kept in memory between calls.
+    pub fn photo_bytes(&self) -> Option<Vec<u8>> {
+        model::photo_bytes(&self.doc, self.contact.photo.as_ref()?)
+    }
+}

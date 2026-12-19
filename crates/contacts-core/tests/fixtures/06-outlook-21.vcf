@@ -1,0 +1,29 @@
+BEGIN:VCARD
+VERSION:2.1
+N;LANGUAGE=en-us:Mockup;Dana
+FN:Dana Mockup
+ORG:Example Co;Sales
+TITLE:Account Manager
+NOTE;ENCODING=QUOTED-PRINTABLE:First line=0D=0A=
+Second line, with = sign: 1=3D1=0D=0A
+TEL;WORK;VOICE:(555) 555-0150
+TEL;CELL;VOICE:(555) 555-0151
+ADR;WORK;PREF:;;6 Market Sq;Sampleton;ST;00000;United States of America
+LABEL;WORK;PREF;ENCODING=QUOTED-PRINTABLE:6 Market Sq=0D=0A=
+Sampleton, ST  00000=0D=0A=
+United States of America
+X-MS-OL-DEFAULT-POSTAL-ADDRESS:2
+URL;WORK:http://www.example.com
+EMAIL;PREF;INTERNET:dana@example.com
+X-MS-IMADDRESS:dana@chat.example.com
+PHOTO;TYPE=JPEG;ENCODING=BASE64:
+ /9j/4AAQSkZJRgAAJUpvlLneAyhNcpe84QYrUHWav+QJLlN4ncLnDDFWe6DF6g80WX6jyO0SN
+ 1yBpsvwFTpfhKnO8xg9Yoes0fYbQGWKr9T5HkNojbLX/CFGa5C12v8kSW6TuN0CJ0xxlrvgB
+ SpPdJm+4wgtUnecweYLMFV6n8TpDjNYfaLH7BE2W4Clyu8UOV6DqM3yFzxhhqvQ9Ro/ZImu0
+ /gdQmeMsdb7IEVqj7TZ/iNIbZK33AEmS3CVut8EKU5zmL3iByxRdpvA5QovVHmew+gNMld8o
+ cbrEDVaf6TJ7hM4XYKnzPEWO2CFqs/0GT5jiK3S9xxBZouw1fofRGmOs9j9IkdskbbbACVKb
+ 5S53gMoTXKXvOEGK1B1mr/kCS5TeJ3C5wwxVnugxeoPNFl+o8jtEjf/2Q==
+
+X-MS-OL-DESIGN;CHARSET=utf-8:<card xmlns="http://schemas.example.com/outlook/12/electronicbusinesscards" ver="1.0" layout="left" bgcolor="ffffff"></card>
+REV:20261201T101112Z
+END:VCARD

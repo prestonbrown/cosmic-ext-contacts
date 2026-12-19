@@ -1,0 +1,24 @@
+BEGIN:VCARD
+VERSION:3.0
+UID:pas-id-0000000000000008
+X-EVOLUTION-FILE-AS:Demo\, Kim
+FN:Kim Demo
+N:Demo;Kim;;;
+X-EVOLUTION-SPOUSE:Lee Demo
+X-EVOLUTION-MANAGER:Pat Placeholder
+X-EVOLUTION-ANNIVERSARY:2015-06-07
+X-EVOLUTION-BLOG-URL:https://blog.example.com
+X-EVOLUTION-VIDEO-URL:
+X-MOZILLA-HTML:TRUE
+EMAIL;X-EVOLUTION-UI-SLOT=2;TYPE=WORK:kim@work.example.com
+EMAIL;X-EVOLUTION-UI-SLOT=1;TYPE=HOME:kim@example.com
+TEL;X-EVOLUTION-UI-SLOT=1;TYPE="WORK,VOICE":555 0170
+X-JABBER;X-EVOLUTION-UI-SLOT=1;TYPE=HOME:kim@chat.example.com
+ADR;TYPE=WORK:;;7 Birch Ln;Sampleton;ST;00000;USA
+LABEL;TYPE=WORK:7 Birch Ln\nSampleton\, ST 00000
+CATEGORIES:Business,Birthday
+BDAY:1980-04-02
+NOTE:This is a long note that Evolution folds at seventy-five characters\,
+  with the space of the sentence kept at the start of the next line.
+REV:2026-12-01T10:11:12Z(3)
+END:VCARD

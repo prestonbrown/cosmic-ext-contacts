@@ -1,0 +1,373 @@
+//! All the cards of all books, kept sorted and searchable. Plain data, no threads.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use crate::Card;
+use crate::collate::{Heading, NameClass, collation, fold};
+use crate::model::{Contact, Kind, NameSource};
+pub use crate::search::MatchField;
+use crate::search::{Index, Query};
+
+/// A contact is named by its address book and its UID there. A UID alone can repeat across books.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ContactId {
+    pub book: String,
+    pub uid: String,
+}
+
+impl ContactId {
+    pub fn new(book: &str, uid: &str) -> ContactId {
+        ContactId {
+            book: book.to_string(),
+            uid: uid.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SortOrder {
+    /// Given name first.
+    #[default]
+    First,
+    /// Family name first.
+    Last,
+}
+
+impl SortOrder {
+    fn slot(self) -> usize {
+        match self {
+            SortOrder::First => 0,
+            SortOrder::Last => 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope<'a> {
+    All,
+    Book(&'a str),
+    /// A category name, compared without case or accents.
+    Group(&'a str),
+}
+
+/// Added, changed and removed cards from one book, as the vCard text EDS sends.
+#[derive(Clone, Debug, Default)]
+pub struct Batch {
+    pub put: Vec<(ContactId, String)>,
+    pub remove: Vec<ContactId>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    pub added: usize,
+    pub changed: usize,
+    pub removed: usize,
+}
+
+pub struct Entry {
+    id: ContactId,
+    card: Card,
+    keys: [Box<str>; 2],
+    headings: [Heading; 2],
+    index: Index,
+}
+
+impl Entry {
+    pub fn id(&self) -> &ContactId {
+        &self.id
+    }
+    pub fn card(&self) -> &Card {
+        &self.card
+    }
+    pub fn contact(&self) -> &Contact {
+        self.card.contact()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Row<'a> {
+    Heading(Heading),
+    Contact(&'a Entry),
+}
+
+pub struct Hit<'a> {
+    pub entry: &'a Entry,
+    pub score: u32,
+    pub field: MatchField,
+}
+
+#[derive(Default)]
+pub struct Directory {
+    slots: Vec<Option<Entry>>,
+    free: Vec<usize>,
+    by_id: HashMap<ContactId, usize>,
+    order: [BTreeMap<Box<str>, usize>; 2],
+    sort: SortOrder,
+}
+
+/// The texts a card sorts by: first-name order and last-name order, each as primary and secondary text.
+struct SortTexts {
+    first: (String, String),
+    last: (String, String),
+    class: NameClass,
+}
+
+fn split_display(text: &str) -> (String, String) {
+    if let Some((family, given)) = text.split_once(',') {
+        return (given.trim().to_string(), family.trim().to_string());
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    match words.len() {
+        0 => (String::new(), String::new()),
+        1 => (words[0].to_string(), String::new()),
+        n => (words[..n - 1].join(" "), words[n - 1].to_string()),
+    }
+}
+
+fn sort_texts(c: &Contact) -> SortTexts {
+    let (mut given, mut family) = (
+        [&c.name.given, &c.name.additional]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        c.name.family.clone(),
+    );
+    let mut class = NameClass::Real;
+    if c.kind == Kind::Company {
+        given = c.display_name.clone();
+        family.clear();
+    } else if given.is_empty() && family.is_empty() {
+        match c.name_source {
+            NameSource::Name => (given, family) = split_display(&c.display_name),
+            NameSource::Company => given = c.display_name.clone(),
+            NameSource::Nickname => given = c.display_name.clone(),
+            NameSource::Unnamed => {
+                given = c.display_name.clone();
+                class = NameClass::Empty;
+            }
+            _ => {
+                given = c.display_name.clone();
+                class = NameClass::Stand;
+            }
+        }
+    }
+    let first = if given.is_empty() {
+        (family.clone(), String::new())
+    } else {
+        (given.clone(), family.clone())
+    };
+    let last = if family.is_empty() {
+        (given, String::new())
+    } else {
+        (family, given)
+    };
+    SortTexts { first, last, class }
+}
+
+fn sort_key(texts: &(String, String), class: NameClass, id: &ContactId) -> (Box<str>, Heading) {
+    let (primary, heading) = collation(&texts.0, class);
+    let (secondary, _) = collation(&texts.1, NameClass::Real);
+    let mut key = primary;
+    key.push('\u{1f}');
+    key.push_str(secondary.get(1..).unwrap_or(""));
+    key.push('\u{0}');
+    key.push_str(&id.uid);
+    key.push('\u{0}');
+    key.push_str(&id.book);
+    (key.into_boxed_str(), heading)
+}
+
+impl Directory {
+    pub fn new() -> Directory {
+        Directory::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_id.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
+    }
+
+    pub fn sort_order(&self) -> SortOrder {
+        self.sort
+    }
+
+    /// Both orders are kept up to date, so switching costs nothing.
+    pub fn set_sort_order(&mut self, order: SortOrder) {
+        self.sort = order;
+    }
+
+    pub fn get(&self, id: &ContactId) -> Option<&Entry> {
+        self.by_id.get(id).and_then(|&s| self.slots[s].as_ref())
+    }
+
+    /// Adds or replaces one card. Only this card's place in the order changes.
+    pub fn put(&mut self, id: ContactId, card: Card) -> bool {
+        let texts = sort_texts(card.contact());
+        let (k0, h0) = sort_key(&texts.first, texts.class, &id);
+        let (k1, h1) = sort_key(&texts.last, texts.class, &id);
+        let entry = Entry {
+            index: Index::build(card.contact()),
+            card,
+            keys: [k0.clone(), k1.clone()],
+            headings: [h0, h1],
+            id: id.clone(),
+        };
+        match self.by_id.get(&id).copied() {
+            Some(slot) => {
+                if let Some(old) = self.slots[slot].take() {
+                    for o in 0..2 {
+                        self.order[o].remove(&old.keys[o]);
+                    }
+                }
+                self.order[0].insert(k0, slot);
+                self.order[1].insert(k1, slot);
+                self.slots[slot] = Some(entry);
+                false
+            }
+            None => {
+                let slot = match self.free.pop() {
+                    Some(s) => s,
+                    None => {
+                        self.slots.push(None);
+                        self.slots.len() - 1
+                    }
+                };
+                self.order[0].insert(k0, slot);
+                self.order[1].insert(k1, slot);
+                self.slots[slot] = Some(entry);
+                self.by_id.insert(id, slot);
+                true
+            }
+        }
+    }
+
+    pub fn remove(&mut self, id: &ContactId) -> bool {
+        let Some(slot) = self.by_id.remove(id) else {
+            return false;
+        };
+        if let Some(old) = self.slots[slot].take() {
+            for o in 0..2 {
+                self.order[o].remove(&old.keys[o]);
+            }
+        }
+        self.free.push(slot);
+        true
+    }
+
+    /// Drops every card of a book.
+    pub fn remove_book(&mut self, book: &str) -> usize {
+        let ids: Vec<ContactId> = self
+            .by_id
+            .keys()
+            .filter(|i| i.book == book)
+            .cloned()
+            .collect();
+        for id in &ids {
+            self.remove(id);
+        }
+        ids.len()
+    }
+
+    pub fn apply(&mut self, batch: Batch) -> Applied {
+        let mut done = Applied::default();
+        for (id, text) in batch.put {
+            if self.put(id, Card::parse(&text)) {
+                done.added += 1;
+            } else {
+                done.changed += 1;
+            }
+        }
+        for id in batch.remove {
+            if self.remove(&id) {
+                done.removed += 1;
+            }
+        }
+        done
+    }
+
+    fn in_scope(entry: &Entry, scope: Scope<'_>, group: Option<&str>) -> bool {
+        match scope {
+            Scope::All => true,
+            Scope::Book(b) => entry.id.book == b,
+            Scope::Group(_) => {
+                group.is_some_and(|g| entry.contact().categories.iter().any(|c| fold(c) == g))
+            }
+        }
+    }
+
+    /// The sorted rows of a scope with a heading before each new letter.
+    pub fn rows(&self, scope: Scope<'_>) -> Vec<Row<'_>> {
+        let o = self.sort.slot();
+        let group = match scope {
+            Scope::Group(g) => Some(fold(g)),
+            _ => None,
+        };
+        let mut rows = Vec::with_capacity(self.len() + 32);
+        let mut last: Option<Heading> = None;
+        for &slot in self.order[o].values() {
+            let Some(e) = self.slots[slot].as_ref() else {
+                continue;
+            };
+            if !Self::in_scope(e, scope, group.as_deref()) {
+                continue;
+            }
+            if last != Some(e.headings[o]) {
+                last = Some(e.headings[o]);
+                rows.push(Row::Heading(e.headings[o]));
+            }
+            rows.push(Row::Contact(e));
+        }
+        rows
+    }
+
+    /// Ranked hits for a query, best first; equal scores keep the list order. Empty for a blank query.
+    pub fn search(&self, query: &str, scope: Scope<'_>) -> Vec<Hit<'_>> {
+        let Some(q) = Query::new(query) else {
+            return Vec::new();
+        };
+        let group = match scope {
+            Scope::Group(g) => Some(fold(g)),
+            _ => None,
+        };
+        let o = self.sort.slot();
+        let mut hits = Vec::new();
+        for e in self.slots.iter().flatten() {
+            if !Self::in_scope(e, scope, group.as_deref()) {
+                continue;
+            }
+            if let Some((score, field)) = q.score(&e.index) {
+                hits.push(Hit {
+                    entry: e,
+                    score,
+                    field,
+                });
+            }
+        }
+        hits.sort_by(|a, b| {
+            b.score
+                .cmp(&a.score)
+                .then_with(|| a.entry.keys[o].cmp(&b.entry.keys[o]))
+        });
+        hits
+    }
+
+    /// Category names with their card counts, sorted by name; one spelling per folded name.
+    pub fn groups(&self) -> Vec<(String, usize)> {
+        let mut map: BTreeMap<String, (String, usize)> = BTreeMap::new();
+        for e in self.slots.iter().flatten() {
+            let mut seen = BTreeSet::new();
+            for c in &e.contact().categories {
+                let key = fold(c);
+                if seen.insert(key.clone()) {
+                    map.entry(key).or_insert_with(|| (c.clone(), 0)).1 += 1;
+                }
+            }
+        }
+        map.into_values().collect()
+    }
+}

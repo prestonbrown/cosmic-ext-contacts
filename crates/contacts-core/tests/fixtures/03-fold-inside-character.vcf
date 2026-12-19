@@ -1,0 +1,12 @@
+BEGIN:VCARD
+VERSION:3.0
+PRODID:-//Example Phone//EN
+UID:fold-3
+N:Êùé;Li;;;
+FN:Li Li Li Li Li Li Li Li Li Li Li Li Li Li Li Li Li Li Li Li Li Li Li Li Êù
+ éÂ∞è
+NOTE:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx√
+ © and more text
+TEL;TYPE=CELL:555 0120
+X-CUSTOM-THING;X-A=1;X-B="two;three":keep ‚òï this
+END:VCARD
