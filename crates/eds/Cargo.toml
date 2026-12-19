@@ -4,3 +4,19 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
+
+[features]
+# The tests that need the private EDS from tools/test-eds.sh. Run them with `tools/test-eds.sh test`.
+rig = []
+
+[dependencies]
+zbus = "5"
+serde = "1"
+async-io = "2"
+async-channel = "2"
+async-executor = "1"
+futures-lite = "2"
+
+[[test]]
+name = "rig"
+required-features = ["rig"]
