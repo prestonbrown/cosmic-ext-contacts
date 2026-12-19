@@ -13,8 +13,11 @@ A contacts app for the COSMIC desktop, in Rust with libcosmic, over Evolution Da
 cargo build --release
 cargo test --workspace
 cargo fmt --check
-cargo clippy --workspace --all-targets   # no new warnings
+cargo clippy --workspace --all-targets --all-features   # no new warnings
+tools/test-eds.sh test   # the EDS tests, about 80 s; `cargo test` does not run them
 ```
+
+`tools/test-eds.sh run -- PROGRAM` runs a program against a private EDS with made-up contacts.
 
 ## Rules
 
