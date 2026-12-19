@@ -86,22 +86,20 @@ pub fn unescape(s: &str) -> String {
 }
 
 /// Splits at `sep` where a backslash does not precede it. The parts keep their escapes.
-pub fn split_unescaped(s: &str, sep: char) -> Vec<String> {
-    let mut out = vec![String::new()];
-    let mut escaped = false;
-    for c in s.chars() {
+pub fn split_unescaped_bytes(v: &[u8], sep: u8) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let (mut start, mut escaped) = (0, false);
+    for (i, &b) in v.iter().enumerate() {
         if escaped {
             escaped = false;
-            out.last_mut().unwrap().push(c);
-        } else if c == '\\' {
+        } else if b == b'\\' {
             escaped = true;
-            out.last_mut().unwrap().push(c);
-        } else if c == sep {
-            out.push(String::new());
-        } else {
-            out.last_mut().unwrap().push(c);
+        } else if b == sep {
+            out.push(&v[start..i]);
+            start = i + 1;
         }
     }
+    out.push(&v[start..]);
     out
 }
 

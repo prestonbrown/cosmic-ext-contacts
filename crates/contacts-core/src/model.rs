@@ -4,6 +4,7 @@
 use std::fmt;
 
 use crate::codec;
+use crate::collate::fold;
 use crate::document::{Document, Prop, android_custom_label};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -146,17 +147,29 @@ impl PartialDate {
             let y = digits(&compact[..4])?;
             (Some(y), digits(&compact[4..6])?, digits(&compact[6..])?)
         };
-        if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-            return None;
-        }
         let year = year
             .filter(|&y| y != 0 && y != u32::from(APPLE_NO_YEAR) && !omit_year)
             .map(|y| y as u16);
+        if !(1..=12).contains(&month) || day < 1 || day > days_in_month(month, year) {
+            return None;
+        }
         Some(PartialDate {
             year,
             month: month as u8,
             day: day as u8,
         })
+    }
+}
+
+/// The days in a month; February has 29 when the year is unknown or a leap year.
+fn days_in_month(month: u32, year: Option<u16>) -> u32 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 => match year {
+            Some(y) if !(y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) => 28,
+            _ => 29,
+        },
+        _ => 31,
     }
 }
 
@@ -698,7 +711,7 @@ pub fn read(doc: &Document) -> Contact {
             }
             "CATEGORIES" => {
                 for cat in p.list() {
-                    if !c.categories.iter().any(|x| x.eq_ignore_ascii_case(&cat)) {
+                    if !c.categories.iter().any(|x| fold(x) == fold(&cat)) {
                         c.categories.push(cat);
                     }
                 }

@@ -16,7 +16,7 @@ impl Rng {
     }
 }
 
-const SNIPPETS: [&[u8]; 14] = [
+const SNIPPETS: [&[u8]; 18] = [
     b"\r\n",
     b"\n",
     b"\r",
@@ -31,6 +31,10 @@ const SNIPPETS: [&[u8]; 14] = [
     b"\xff",
     b".",
     b"=\r\n",
+    "\u{20ac}".as_bytes(),
+    "BDAY:--a\u{20ac}\r\n".as_bytes(),
+    "X-ABDATE:--\u{e9}\u{e9}\r\n".as_bytes(),
+    "ANNIVERSARY:1990\u{20ac}0402\r\n".as_bytes(),
 ];
 
 fn mangle(rng: &mut Rng, src: &[u8]) -> Vec<u8> {
