@@ -15,7 +15,7 @@ impl Log {
 }
 
 /// UTC time of day with milliseconds.
-pub(crate) fn clock() -> String {
+pub fn clock() -> String {
     let d = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();

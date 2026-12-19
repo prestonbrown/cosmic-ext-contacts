@@ -27,7 +27,7 @@ use std::time::Duration;
 
 pub use accounts::{online_accounts_installed, open_online_accounts};
 pub use event::{Book, CardBatch, Event, Status, Unavailable};
-pub use log::{LogSink, discard};
+pub use log::{LogSink, clock, discard};
 pub use photo::{PhotoError, PhotoRoots, read_photo, read_photo_in};
 pub use vcard::card_uid;
 

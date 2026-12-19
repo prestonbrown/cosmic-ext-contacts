@@ -22,20 +22,7 @@ pub mod view;
 pub const APP_ID: &str = "io.github.prestonbrown.cosmic_ext_contacts";
 
 /// UTC time of day with milliseconds, for log lines.
-pub fn clock() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let d = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let s = d.as_secs() % 86_400;
-    format!(
-        "{:02}:{:02}:{:02}.{:03}",
-        s / 3600,
-        s / 60 % 60,
-        s % 60,
-        d.subsec_millis()
-    )
-}
+pub use eds::clock;
 
 /// The log line for a panic: time, file and line. The message is left out because it can quote contact text.
 pub fn panic_line(location: Option<(&str, u32)>) -> String {
