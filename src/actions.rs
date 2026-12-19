@@ -94,8 +94,9 @@ pub fn web(url: &str) -> Option<Launch> {
         let scheme = &u[..colon];
         if !scheme.is_empty() && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b)) {
             let rest = &u[colon + 1..];
-            // `host:8080` is a port, not a scheme.
-            if !(rest.bytes().next().is_some_and(|b| b.is_ascii_digit())) {
+            // `example.test:8080` is a host and port, not a scheme.
+            let port = scheme.contains('.') && rest.bytes().next().is_some_and(|b| b.is_ascii_digit());
+            if !port {
                 return None;
             }
         }

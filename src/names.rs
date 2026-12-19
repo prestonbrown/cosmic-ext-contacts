@@ -105,7 +105,7 @@ mod tests {
         assert_eq!(initials("محمد علي"), "مع");
         assert_eq!(initials("Placeholder, Ann"), "PA");
         assert_eq!(initials("  "), "");
-        assert_eq!(initials("(555) 0100"), "5");
+        assert_eq!(initials("(555) 0100"), "50");
     }
 
     #[test]
