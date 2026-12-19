@@ -28,3 +28,7 @@ tempfile = "3"
 
 [profile.release]
 debug = 1
+
+# The software renderer's damage grouping, see vendor/iced_graphics/PATCH.md.
+[patch."https://github.com/pop-os/libcosmic.git"]
+iced_graphics = { path = "vendor/iced_graphics" }

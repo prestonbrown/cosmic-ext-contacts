@@ -71,9 +71,12 @@ rig_stop() {
     RIG=""
 }
 
-vd_start() { # WxH
+vd_start() { # WxH [SCALE]: WxH is in device pixels
     vdesk start "$1" > /dev/null 2>&1 || gdie "vdesk did not start"
     VD_UP=1
+    if [ -n "${2:-}" ] && [ "$2" != 1 ]; then
+        vdesk sh swaymsg output HEADLESS-1 scale "$2" > /dev/null || gdie "could not set the scale"
+    fi
     local env=$XDG_RUNTIME_DIR/vdesk-$VDESK_NAME/env
     SOCK=$XDG_RUNTIME_DIR/$(sed -n 's/^WAYLAND_DISPLAY=//p' "$env")
     [ -S "$SOCK" ] || gdie "no Wayland socket at $SOCK"

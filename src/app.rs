@@ -17,7 +17,6 @@ use cosmic::widget::toaster::{Toast, ToastId, Toasts};
 use cosmic::widget;
 use cosmic::{Application, Element};
 use eds::Event;
-use futures::StreamExt;
 
 use crate::actions::{Handlers, Launch};
 use crate::card::{self, CardView};
@@ -36,6 +35,9 @@ const HEADER_H: f32 = 48.0;
 /// Row photo side in logical pixels, and the card photo's.
 pub const ROW_PHOTO: f32 = 36.0;
 pub const CARD_PHOTO: f32 = 96.0;
+/// Events from EDS are held until this long passes with none, or `EVENT_WINDOW_MAX` since the first.
+const EVENT_QUIET: Duration = Duration::from_millis(20);
+const EVENT_WINDOW_MAX: Duration = Duration::from_millis(100);
 /// A pause before "Loading contacts…" appears.
 const LOADING_LABEL_AFTER: Duration = Duration::from_millis(300);
 
@@ -208,6 +210,7 @@ pub struct App {
     choices: Choices,
     started: Instant,
     ready_logged: bool,
+    full_logged: bool,
     search_seq: u64,
     select_seq: u64,
     perf: Option<crate::perf::Script>,
@@ -369,6 +372,16 @@ impl App {
         }
         self.want_big();
         self.want_photos();
+        if probe::enabled()
+            && !self.full_logged
+            && std::env::var("CONTACTS_PROBE_EXPECT")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .is_some_and(|n| self.state.all_count() >= n)
+        {
+            self.full_logged = true;
+            probe::mark("list-full", &self.state.all_count().to_string());
+        }
         if !self.ready_logged && !self.state.loading() && self.state.all_count() > 0 {
             self.ready_logged = true;
             log(&format!(
@@ -511,6 +524,7 @@ impl Application for App {
             },
             started: Instant::now(),
             ready_logged: false,
+            full_logged: false,
             search_seq: 0,
             select_seq: 0,
             perf: crate::perf::Script::from_env(),
@@ -614,7 +628,19 @@ impl Application for App {
                     .expect("events lock")
                     .take()
                     .expect("the EDS receiver is set before the first subscription");
-                rx.ready_chunks(64).map(Message::Eds)
+                // Events that arrive close together are applied together: the list is rebuilt once for the lot.
+                futures::stream::unfold(rx, |rx| async move {
+                    let first = rx.recv().await.ok()?;
+                    let mut batch = vec![first];
+                    let end = Instant::now() + EVENT_WINDOW_MAX;
+                    while let Some(left) = end.checked_duration_since(Instant::now()) {
+                        match tokio::time::timeout(left.min(EVENT_QUIET), rx.recv()).await {
+                            Ok(Ok(ev)) => batch.push(ev),
+                            _ => break,
+                        }
+                    }
+                    Some((Message::Eds(batch), rx))
+                })
             }),
             photos::results().map(Message::Photos),
             self.core.watch_config::<Config>(crate::APP_ID).map(|u| Message::ConfigChanged(u.config)),

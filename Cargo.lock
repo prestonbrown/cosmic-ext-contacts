@@ -2381,7 +2381,6 @@ dependencies = [
 [[package]]
 name = "iced_graphics"
 version = "0.14.0"
-source = "git+https://github.com/pop-os/libcosmic.git?rev=1f8d8786940cc6db59d412153c5a03f69a20375c#1f8d8786940cc6db59d412153c5a03f69a20375c"
 dependencies = [
  "bitflags 2.13.1",
  "bytemuck",
