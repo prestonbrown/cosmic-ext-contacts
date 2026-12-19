@@ -1,6 +1,7 @@
 //! The little this crate needs to know about vCard text: a card's UID.
 
-/// The value of the card's `UID` line, with folded continuation lines joined.
+/// The value of the card's `UID` line, with folded continuation lines joined, text escapes undone and the ends
+/// trimmed: the UID EDS reports for the card. The contact model reads it by the same rule (`tests/uid_rule.rs`).
 pub fn card_uid(card: &str) -> Option<String> {
     let mut lines = card.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
     while let Some(line) = lines.next() {
@@ -19,9 +20,29 @@ pub fn card_uid(card: &str) -> Option<String> {
                 None => break,
             }
         }
-        return (!value.is_empty()).then_some(value);
+        let value = unescape(&value);
+        let value = value.trim();
+        return (!value.is_empty()).then(|| value.to_string());
     }
     None
+}
+
+/// Undoes `\n`, `\N` and `\x` for any other `x`; a trailing backslash stays.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n' | 'N') => out.push('\n'),
+            Some(o) => out.push(o),
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -56,6 +77,16 @@ mod tests {
             card_uid("BEGIN:VCARD\nUID;VALUE=text:p-2\nEND:VCARD").as_deref(),
             Some("p-2")
         );
+    }
+
+    #[test]
+    fn escaped_characters_and_edges_are_undone() {
+        let c = |u: &str| card_uid(&format!("BEGIN:VCARD\r\nUID:{u}\r\nEND:VCARD\r\n"));
+        assert_eq!(c("h\\,comma").as_deref(), Some("h,comma"));
+        assert_eq!(c("h\\;semi").as_deref(), Some("h;semi"));
+        assert_eq!(c("a\\\\b").as_deref(), Some("a\\b"));
+        assert_eq!(c("  padded \t").as_deref(), Some("padded"));
+        assert_eq!(c("   "), None);
     }
 
     #[test]

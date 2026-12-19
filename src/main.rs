@@ -5,24 +5,34 @@ use cosmic_ext_contacts::guard;
 const USAGE: &str = "usage: cosmic-ext-contacts [show BOOK-UID CONTACT-UID]\n       cosmic-ext-contacts --version | --help";
 
 fn main() {
-    if let Some(flag) = std::env::args().nth(1) {
-        match flag.as_str() {
-            "--version" | "-V" => {
-                println!("cosmic-ext-contacts {}", env!("CARGO_PKG_VERSION"));
-                return;
-            }
-            "--help" | "-h" => {
-                println!("{USAGE}");
-                return;
-            }
-            _ => {}
+    cosmic_ext_contacts::install_panic_hook();
+    // `args()` panics on text that is not UTF-8, and would print it.
+    let args: Vec<String> = match std::env::args_os()
+        .skip(1)
+        .map(|a| a.into_string())
+        .collect()
+    {
+        Ok(a) => a,
+        Err(_) => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
         }
+    };
+    match args.first().map(String::as_str) {
+        Some("--version" | "-V") => {
+            println!("cosmic-ext-contacts {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        Some("--help" | "-h") => {
+            println!("{USAGE}");
+            return;
+        }
+        _ => {}
     }
     if let Err(e) = guard::check_process_env() {
         eprintln!("{} refusing to start: {e}", cosmic_ext_contacts::clock());
         std::process::exit(2);
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let cli = match args
         .iter()
         .map(String::as_str)

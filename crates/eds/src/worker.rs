@@ -28,7 +28,7 @@ const BOOK_IFACE: &str = "org.gnome.evolution.dataserver.AddressBook";
 const VIEW_IFACE: &str = "org.gnome.evolution.dataserver.AddressBookView";
 const SOURCE_IFACE: &str = "org.gnome.evolution.dataserver.Source";
 const MATCH_ALL: &str = "(contains \"x-evolution-any-field\" \"\")";
-/// Source changes are applied this long after the last one, so a burst becomes one listing.
+/// Source changes are applied this long after the first of a burst, so the burst becomes one listing.
 const SETTLE: Duration = Duration::from_millis(150);
 /// A book that stayed open this long starts its retry delay over.
 const STABLE: Duration = Duration::from_secs(10);

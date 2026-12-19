@@ -1,9 +1,7 @@
 //! What the card pane shows for a contact: which fields, in which order, and what a click on each one opens.
 //! Pure data; `app.rs` turns it into widgets.
 
-use contacts_core::{
-    Contact, ContactId, Directory, Entry, Kind, NameSource, PartialDate, Related, Scope, fold,
-};
+use contacts_core::{Contact, ContactId, Directory, Entry, Kind, NameSource, PartialDate, Related};
 
 use crate::actions::{self, Handlers, Launch, MapChoice};
 use crate::fl;
@@ -117,16 +115,7 @@ pub fn resolve_related(dir: &Directory, book: &str, r: &Related) -> Option<Conta
             return Some(same);
         }
     }
-    let wanted = fold(r.name.trim());
-    if wanted.is_empty() {
-        return None;
-    }
-    let mut found = dir
-        .search(&r.name, Scope::All)
-        .into_iter()
-        .filter(|h| fold(&h.entry.contact().display_name) == wanted);
-    let first = found.next()?;
-    found.next().is_none().then(|| first.entry.id().clone())
+    dir.only_named(&r.name).map(|e| e.id().clone())
 }
 
 fn field(kind: FieldKind, label: &str, text: &str, click: Option<Launch>) -> Field {
@@ -137,6 +126,19 @@ fn field(kind: FieldKind, label: &str, text: &str, click: Option<Launch>) -> Fie
         raw: text.to_string(),
         click: click.or_else(|| Some(actions::copy(text))),
         copyable: true,
+    }
+}
+
+/// The most characters of a name the card shows; the model keeps all of it.
+pub const NAME_LIMIT: usize = 200;
+/// The most characters of the notes the card shows.
+pub const NOTES_LIMIT: usize = 20_000;
+
+/// `text` cut to `limit` characters with an ellipsis at the end when it was longer.
+fn cap(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => format!("{}\u{2026}", &text[..end]),
+        None => text.to_string(),
     }
 }
 
@@ -311,7 +313,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
         .collect();
 
     CardView {
-        name: names::display_name(c, ctx.name_order),
+        name: cap(&names::display_name(c, ctx.name_order), NAME_LIMIT),
         initials: names::contact_initials(c),
         kind: c.kind,
         name_is_weak: matches!(
@@ -323,7 +325,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
         actions: buttons,
         fields,
         groups: c.categories.clone(),
-        notes: c.notes.clone(),
+        notes: cap(&c.notes, NOTES_LIMIT),
         members,
         book_name: ctx.book_name.clone(),
         read_only: ctx.read_only,
@@ -553,6 +555,61 @@ mod tests {
         let d = dir(&[
             ("p", "a", "FN:Ann\r\nRELATED;TYPE=friend:urn:uuid:b\r\n"),
             ("p", "b", "FN:Bea\r\n"),
+        ]);
+        let v = view(&d, "p", "a", ALL);
+        assert_eq!(
+            v.fields[0].click,
+            Some(Launch::Show(ContactId::new("p", "b")))
+        );
+    }
+
+    #[test]
+    fn a_very_long_name_and_note_are_cut_for_display_only() {
+        let name = "\u{e9}".repeat(NAME_LIMIT + 50);
+        let note = "n".repeat(NOTES_LIMIT + 5);
+        let d = dir(&[("p", "a", &format!("FN:{name}\r\nNOTE:{note}\r\n"))]);
+        let v = view(&d, "p", "a", ALL);
+        assert_eq!(v.name, format!("{}\u{2026}", "\u{e9}".repeat(NAME_LIMIT)));
+        assert_eq!(v.notes, format!("{}\u{2026}", "n".repeat(NOTES_LIMIT)));
+        let full = d.get(&ContactId::new("p", "a")).unwrap().contact();
+        assert_eq!(full.display_name.chars().count(), NAME_LIMIT + 50);
+        assert_eq!(full.notes.chars().count(), NOTES_LIMIT + 5);
+    }
+
+    #[test]
+    fn a_name_and_note_at_the_limit_are_shown_whole() {
+        let name = "a".repeat(NAME_LIMIT);
+        let note = "n".repeat(NOTES_LIMIT);
+        let d = dir(&[("p", "a", &format!("FN:{name}\r\nNOTE:{note}\r\n"))]);
+        let v = view(&d, "p", "a", ALL);
+        assert_eq!((v.name, v.notes), (name, note));
+    }
+
+    #[test]
+    fn a_related_reference_is_looked_up_in_the_cards_own_book() {
+        let d = dir(&[
+            ("q", "a", "FN:Ann\r\nRELATED;TYPE=friend:urn:uuid:b\r\n"),
+            ("q", "b", "FN:Bea\r\n"),
+            ("p", "b", "FN:Other Bea\r\n"),
+        ]);
+        let v = view(&d, "q", "a", ALL);
+        assert_eq!(
+            v.fields[0].click,
+            Some(Launch::Show(ContactId::new("q", "b")))
+        );
+    }
+
+    #[test]
+    fn a_related_name_matches_without_case_or_accents() {
+        let d = dir(&[
+            ("p", "a", "FN:Ann\r\nRELATED;TYPE=friend: jose  TEST\r\n"),
+            ("p", "b", "FN:Jos\u{e9} Test\r\n"),
+        ]);
+        let v = view(&d, "p", "a", ALL);
+        assert_eq!(v.fields[0].click, None, "inner spaces are not folded");
+        let d = dir(&[
+            ("p", "a", "FN:Ann\r\nRELATED;TYPE=friend: JOSE test \r\n"),
+            ("p", "b", "FN:Jos\u{e9} Test\r\n"),
         ]);
         let v = view(&d, "p", "a", ALL);
         assert_eq!(

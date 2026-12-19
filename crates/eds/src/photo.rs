@@ -316,10 +316,16 @@ mod tests {
             .status()
             .unwrap();
         assert!(made.success());
-        assert_eq!(
-            read_photo_in(&s.roots(), p.to_str().unwrap(), 100),
-            Err(PhotoError::NotRegular)
-        );
+        // A read that blocks on the pipe must fail the test, not hang it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (roots, path) = (s.roots(), p.to_str().unwrap().to_string());
+        std::thread::spawn(move || {
+            let _ = tx.send(read_photo_in(&roots, &path, 100));
+        });
+        let got = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the read returned within 5 s");
+        assert_eq!(got, Err(PhotoError::NotRegular));
     }
 
     #[test]

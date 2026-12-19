@@ -10,12 +10,20 @@ use cosmic::iced::Subscription;
 use cosmic::widget::image::Handle;
 use futures::StreamExt;
 use futures::channel::mpsc;
-use image::{GenericImageView, ImageReader, Limits, imageops};
+use image::metadata::Orientation;
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageReader, Limits, imageops};
 
 /// The largest photo file read.
 pub const MAX_FILE: usize = 16 * 1024 * 1024;
 /// The decoded size limit for one photo, in pixels on a side.
 const MAX_SIDE: u32 = 12_000;
+/// The decoded size limit for one photo, in pixels in all.
+const MAX_PIXELS: u64 = 50_000_000;
+/// Pictures with more pixels than this decode one at a time.
+const LARGE_PIXELS: u64 = 2_000_000;
+/// The decoder's memory limit for one picture, in bytes.
+const MAX_ALLOC: u64 = 256 * 1024 * 1024;
+static LARGE_DECODE: Mutex<()> = Mutex::new(());
 /// Bytes of decoded pictures kept for the rows.
 pub const CACHE_BUDGET: usize = 24 * 1024 * 1024;
 
@@ -170,24 +178,43 @@ impl Source {
 }
 
 /// Decodes image bytes to a `px` by `px` RGBA circle: the centered square of the picture, scaled down.
+///
+/// The size is read from the header first, so a picture over the pixel cap is never decoded. A large picture
+/// holds `LARGE_DECODE` while it decodes, so large pictures decode one at a time whatever the thread count.
 pub fn render(bytes: &[u8], px: u32) -> Option<Vec<u8>> {
+    if px == 0 {
+        return None;
+    }
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS
+    {
+        return None;
+    }
+    let _one_at_a_time = (u64::from(w) * u64::from(h) > LARGE_PIXELS)
+        .then(|| LARGE_DECODE.lock().unwrap_or_else(|e| e.into_inner()));
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(512 * 1024 * 1024);
-    reader.limits(limits);
-    let img = reader.decode().ok()?;
+    limits.max_alloc = Some(MAX_ALLOC);
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+    // The decoded buffer counts against the memory limit before it is allocated.
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
+    // Phone pictures are stored as the sensor saw them with the way to turn them in the EXIF block.
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(orientation);
     let (w, h) = img.dimensions();
-    if w == 0 || h == 0 || px == 0 {
-        return None;
-    }
     let side = w.min(h);
-    let square = img
-        .crop_imm((w - side) / 2, (h - side) / 2, side, side)
-        .to_rgba8();
+    // The conversion to RGBA happens on the scaled picture, never on the full-size one.
+    let square = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
     let small = imageops::thumbnail(&square, px, px);
     Some(circle(small, px))
 }
@@ -218,13 +245,103 @@ struct Job {
     id: ContactId,
     source: Source,
     px: u32,
+    /// Identifies the picture's source, so a changed card is told from a repeated request.
+    print: u64,
+    /// For the big photo: which request this is.
+    seq: u64,
+}
+
+impl Job {
+    fn new(id: ContactId, source: Source, px: u32) -> Job {
+        let print = source.print();
+        Job {
+            id,
+            source,
+            px,
+            print,
+            seq: 0,
+        }
+    }
 }
 
 #[derive(Default)]
 struct Queue {
     big: Option<Job>,
     small: Vec<Job>,
-    busy: HashSet<ContactId>,
+    /// Rows being decoded, with the print of the source they decode.
+    busy: HashMap<ContactId, u64>,
+    /// A row asked for again with another source while its old picture decodes.
+    again: HashMap<ContactId, Job>,
+    /// The number of the latest big request.
+    big_seq: u64,
+}
+
+impl Queue {
+    /// Replaces the waiting rows. A row that is decoding is not queued twice, unless its source has changed.
+    fn want(&mut self, jobs: Vec<(ContactId, Source, u32)>) {
+        self.small.clear();
+        for (id, source, px) in jobs.into_iter().rev() {
+            let job = Job::new(id, source, px);
+            match self.busy.get(&job.id) {
+                Some(&print) if print == job.print => {}
+                Some(_) => {
+                    self.again.insert(job.id.clone(), job);
+                }
+                None => self.small.push(job),
+            }
+        }
+    }
+
+    fn want_big(&mut self, id: ContactId, source: Source, px: u32) {
+        self.big_seq += 1;
+        let mut job = Job::new(id, source, px);
+        job.seq = self.big_seq;
+        self.big = Some(job);
+    }
+
+    fn take(&mut self) -> Option<(Job, bool)> {
+        if let Some(j) = self.big.take() {
+            return Some((j, true));
+        }
+        let j = self.small.pop()?;
+        self.busy.insert(j.id.clone(), j.print);
+        Some((j, false))
+    }
+
+    /// A job ended. Returns whether its picture is still wanted; a row whose source changed meanwhile is queued
+    /// again and its old picture dropped, and a big picture that a later request replaced is dropped.
+    fn finish(&mut self, job: &Job, big: bool) -> bool {
+        if big {
+            return job.seq == self.big_seq;
+        }
+        self.busy.remove(&job.id);
+        match self.again.remove(&job.id) {
+            Some(next) => {
+                self.small.push(next);
+                false
+            }
+            None => true,
+        }
+    }
+}
+
+impl Source {
+    fn print(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        match self {
+            Source::Location(l) => l.hash(&mut h),
+            Source::Embedded(card) => card.bytes().hash(&mut h),
+        }
+        h.finish()
+    }
+}
+
+/// Runs `f`; a panic inside it becomes `None`, so one bad picture does not end its thread.
+fn guarded<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .ok()
+        .flatten()
 }
 
 /// The decoding threads and their queue.
@@ -246,38 +363,38 @@ impl Loader {
                         let (job, big) = {
                             let mut g = q.0.lock().expect("queue lock");
                             loop {
-                                if let Some(j) = g.big.take() {
-                                    break (j, true);
-                                }
-                                if let Some(j) = g.small.pop() {
-                                    g.busy.insert(j.id.clone());
-                                    break (j, false);
+                                if let Some(taken) = g.take() {
+                                    break taken;
                                 }
                                 g = q.1.wait(g).expect("queue wait");
                             }
                         };
-                        let picture =
-                            job.source
-                                .bytes()
-                                .and_then(|b| render(&b, job.px))
-                                .map(|rgba| {
-                                    let n = rgba.len();
-                                    (Handle::from_rgba(job.px, job.px, rgba), n)
-                                });
+                        let picture = guarded(|| {
+                            let rgba = render(&job.source.bytes()?, job.px)?;
+                            let n = rgba.len();
+                            Some((Handle::from_rgba(job.px, job.px, rgba), n))
+                        });
                         let (handle, bytes) = match picture {
                             Some((h, n)) => (Some(h), n),
                             None => (None, 0),
                         };
-                        if !big {
-                            q.0.lock().expect("queue lock").busy.remove(&job.id);
+                        let wanted = {
+                            let mut g = q.0.lock().expect("queue lock");
+                            let wanted = g.finish(&job, big);
+                            if !g.small.is_empty() {
+                                q.1.notify_one();
+                            }
+                            wanted
+                        };
+                        if wanted {
+                            let _ = tx.unbounded_send(vec![Done {
+                                id: job.id,
+                                px: job.px,
+                                big,
+                                handle,
+                                bytes,
+                            }]);
                         }
-                        let _ = tx.unbounded_send(vec![Done {
-                            id: job.id,
-                            px: job.px,
-                            big,
-                            handle,
-                            bytes,
-                        }]);
                     }
                 })
                 .expect("a photo thread starts");
@@ -288,21 +405,19 @@ impl Loader {
     /// Replaces the waiting rows: rows that have scrolled away are not decoded.
     pub fn want(&self, jobs: Vec<(ContactId, Source, u32)>) {
         let mut g = self.0.0.lock().expect("queue lock");
-        let busy = g.busy.clone();
-        g.small = jobs
-            .into_iter()
-            .filter(|(id, _, _)| !busy.contains(id))
-            .rev()
-            .map(|(id, source, px)| Job { id, source, px })
-            .collect();
+        g.want(jobs);
         if !g.small.is_empty() {
             self.0.1.notify_all();
         }
     }
 
-    /// The photo for the card; it replaces any big photo still waiting.
+    /// The photo for the card; it replaces any big photo still waiting or decoding.
     pub fn want_big(&self, id: ContactId, source: Source, px: u32) {
-        self.0.0.lock().expect("queue lock").big = Some(Job { id, source, px });
+        self.0
+            .0
+            .lock()
+            .expect("queue lock")
+            .want_big(id, source, px);
         self.0.1.notify_one();
     }
 }
@@ -436,5 +551,166 @@ mod tests {
         assert!(render(b"not an image", 40).is_none());
         assert!(render(&[], 40).is_none());
         assert!(render(&png(8, 8, [1, 2, 3]), 0).is_none());
+    }
+
+    #[test]
+    fn the_side_limit_is_exact() {
+        let wide = |w| {
+            let img = image::GrayImage::new(w, 1);
+            let mut out = Vec::new();
+            img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+                .unwrap();
+            out
+        };
+        assert!(render(&wide(MAX_SIDE), 8).is_some());
+        assert!(render(&wide(MAX_SIDE + 1), 8).is_none());
+    }
+
+    #[test]
+    fn a_picture_whose_decoded_size_passes_the_memory_limit_is_refused() {
+        // 16 bits a channel, 4 channels: 8 bytes a pixel, 288 MB for 6000 x 6000, which is under the pixel cap.
+        let img = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::new(6000, 6000);
+        let mut out = Vec::new();
+        img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        assert!(out.len() < MAX_FILE);
+        assert!(render(&out, 8).is_none());
+    }
+
+    #[test]
+    fn an_embedded_picture_over_the_file_limit_is_not_read() {
+        let card = |n: usize| {
+            let data = "A".repeat(n / 3 * 4);
+            Card::parse(&format!(
+                "BEGIN:VCARD\r\nFN:Ann Test\r\nPHOTO;ENCODING=b;TYPE=PNG:{data}\r\nEND:VCARD\r\n"
+            ))
+        };
+        let small = Source::of(&card(MAX_FILE - 1)).unwrap().bytes();
+        assert_eq!(small.map(|b| b.len()), Some(MAX_FILE - 1));
+        let over = Source::of(&card(MAX_FILE + 2)).unwrap().bytes();
+        assert!(over.is_none());
+    }
+
+    fn loc(n: u32, what: &str) -> (ContactId, Source, u32) {
+        (id(n), Source::Location(what.into()), 72)
+    }
+
+    #[test]
+    fn a_repeated_request_for_a_decoding_row_is_not_queued_twice() {
+        let mut q = Queue::default();
+        q.want(vec![loc(1, "a")]);
+        let (job, big) = q.take().unwrap();
+        assert!(!big);
+        q.want(vec![loc(1, "a")]);
+        assert!(q.small.is_empty() && q.again.is_empty());
+        assert!(q.finish(&job, false));
+        assert!(q.small.is_empty());
+    }
+
+    #[test]
+    fn a_changed_source_is_decoded_again_and_the_old_picture_dropped() {
+        let mut q = Queue::default();
+        q.want(vec![loc(1, "old")]);
+        let (job, _) = q.take().unwrap();
+        q.want(vec![loc(1, "new")]);
+        assert!(q.small.is_empty());
+        assert!(!q.finish(&job, false));
+        let (next, _) = q.take().unwrap();
+        assert_eq!(next.print, Source::Location("new".into()).print());
+        assert!(q.finish(&next, false));
+    }
+
+    #[test]
+    fn rows_go_out_in_the_order_asked() {
+        let mut q = Queue::default();
+        q.want(vec![loc(1, "a"), loc(2, "b"), loc(3, "c")]);
+        let order: Vec<_> = std::iter::from_fn(|| q.take().map(|(j, _)| j.id)).collect();
+        assert_eq!(order, ids(1..4));
+    }
+
+    #[test]
+    fn a_big_picture_replaced_while_decoding_is_dropped() {
+        let mut q = Queue::default();
+        q.want_big(id(1), Source::Location("a".into()), 300);
+        let (first, big) = q.take().unwrap();
+        assert!(big);
+        q.want_big(id(2), Source::Location("b".into()), 300);
+        let (second, _) = q.take().unwrap();
+        // The second finishes first, then the first: only the second is kept.
+        assert!(q.finish(&second, true));
+        assert!(!q.finish(&first, true));
+    }
+
+    #[test]
+    fn a_panic_in_a_decoder_is_a_failed_picture() {
+        std::panic::set_hook(Box::new(|_| {}));
+        let r: Option<u8> = guarded(|| panic!("decoder"));
+        let _ = std::panic::take_hook();
+        assert!(r.is_none());
+        assert_eq!(guarded(|| Some(3)), Some(3));
+    }
+
+    /// A 60 x 20 picture, left half red and right half blue, with the EXIF orientation `orientation`.
+    fn jpeg_with_orientation(orientation: u8) -> Vec<u8> {
+        use image::ImageEncoder;
+        let img = image::RgbImage::from_fn(60, 20, |x, _| {
+            if x < 30 {
+                image::Rgb([255, 0, 0])
+            } else {
+                image::Rgb([0, 0, 255])
+            }
+        });
+        // A TIFF block with one entry: tag 0x0112 (orientation), type short, count 1.
+        let exif = vec![
+            b'I',
+            b'I',
+            42,
+            0,
+            8,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0x12,
+            0x01,
+            3,
+            0,
+            1,
+            0,
+            0,
+            0,
+            orientation,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let mut out = Vec::new();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95);
+        enc.set_exif_metadata(exif).unwrap();
+        enc.write_image(img.as_raw(), 60, 20, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_picture_is_turned_by_its_exif_orientation() {
+        let px = 40;
+        let at = |out: &[u8], x: usize, y: usize| {
+            let i = (y * px + x) * 4;
+            [out[i], out[i + 1], out[i + 2]]
+        };
+        let upright = render(&jpeg_with_orientation(1), px as u32).unwrap();
+        // Left red, right blue: the middle column is one color from top to bottom.
+        assert_eq!(at(&upright, 20, 10)[0] > 200, at(&upright, 20, 30)[0] > 200);
+        // Rotated a quarter turn clockwise, the red half is on top.
+        let turned = render(&jpeg_with_orientation(6), px as u32).unwrap();
+        let (top, bottom) = (at(&turned, 20, 10), at(&turned, 20, 30));
+        assert!(top[0] > 200 && top[2] < 60, "{top:?}");
+        assert!(bottom[2] > 200 && bottom[0] < 60, "{bottom:?}");
     }
 }

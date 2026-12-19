@@ -361,7 +361,8 @@ fn batches_add_change_and_remove() {
         Applied {
             added: 2,
             changed: 0,
-            removed: 0
+            removed: 0,
+            skipped: 0
         }
     );
     let r = d.apply(Batch {
@@ -376,7 +377,8 @@ fn batches_add_change_and_remove() {
         Applied {
             added: 1,
             changed: 1,
-            removed: 1
+            removed: 1,
+            skipped: 0
         }
     );
     assert_eq!(layout(&d, Scope::All), ["[C]", "Cy", "[Z]", "Zoe"]);

@@ -1,6 +1,7 @@
 //! All the cards of all books, kept sorted and searchable. Plain data, no threads.
 
 use std::collections::{BTreeMap, HashMap};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::Card;
 use crate::collate::{Heading, NameClass, collation, fold};
@@ -62,12 +63,16 @@ pub struct Applied {
     pub added: usize,
     pub changed: usize,
     pub removed: usize,
+    /// Cards whose reading panicked; they are left out and the old version, if any, stays.
+    pub skipped: usize,
 }
 
 pub struct Entry {
     id: ContactId,
     card: Card,
     keys: [Box<str>; 2],
+    /// The display name folded: what `Directory::only_named` looks up.
+    name_key: Box<str>,
     headings: [Heading; 2],
     index: Index,
 }
@@ -102,6 +107,8 @@ pub struct Directory {
     free: Vec<usize>,
     by_id: HashMap<ContactId, usize>,
     order: [BTreeMap<Box<str>, usize>; 2],
+    /// Slots by folded display name.
+    by_name: HashMap<Box<str>, Vec<usize>>,
     sort: SortOrder,
 }
 
@@ -211,6 +218,7 @@ impl Directory {
         let (k0, h0) = sort_key(&texts.first, texts.class, &id);
         let (k1, h1) = sort_key(&texts.last, texts.class, &id);
         let entry = Entry {
+            name_key: fold(&card.contact().display_name).into_boxed_str(),
             index: Index::build(card.contact()),
             card,
             keys: [k0.clone(), k1.clone()],
@@ -223,9 +231,14 @@ impl Directory {
                     for o in 0..2 {
                         self.order[o].remove(&old.keys[o]);
                     }
+                    self.unname(&old.name_key, slot);
                 }
                 self.order[0].insert(k0, slot);
                 self.order[1].insert(k1, slot);
+                self.by_name
+                    .entry(entry.name_key.clone())
+                    .or_default()
+                    .push(slot);
                 self.slots[slot] = Some(entry);
                 false
             }
@@ -239,6 +252,10 @@ impl Directory {
                 };
                 self.order[0].insert(k0, slot);
                 self.order[1].insert(k1, slot);
+                self.by_name
+                    .entry(entry.name_key.clone())
+                    .or_default()
+                    .push(slot);
                 self.slots[slot] = Some(entry);
                 self.by_id.insert(id, slot);
                 true
@@ -254,9 +271,28 @@ impl Directory {
             for o in 0..2 {
                 self.order[o].remove(&old.keys[o]);
             }
+            self.unname(&old.name_key, slot);
         }
         self.free.push(slot);
         true
+    }
+
+    fn unname(&mut self, key: &str, slot: usize) {
+        if let Some(slots) = self.by_name.get_mut(key) {
+            slots.retain(|&s| s != slot);
+            if slots.is_empty() {
+                self.by_name.remove(key);
+            }
+        }
+    }
+
+    /// The one contact whose display name is `name`, compared without case or accents; none when no contact or
+    /// several have it.
+    pub fn only_named(&self, name: &str) -> Option<&Entry> {
+        match self.by_name.get(fold(name.trim()).as_str())?.as_slice() {
+            [slot] => self.slots[*slot].as_ref(),
+            _ => None,
+        }
     }
 
     /// Drops every card of a book.
@@ -274,12 +310,19 @@ impl Directory {
     }
 
     pub fn apply(&mut self, batch: Batch) -> Applied {
+        self.apply_with(batch, Card::parse)
+    }
+
+    /// `apply` with the reader named. A card whose reading panics is counted in `skipped` and the batch goes on;
+    /// the panic happens before the directory changes, so it stays consistent.
+    fn apply_with(&mut self, batch: Batch, parse: impl Fn(&str) -> Card) -> Applied {
         let mut done = Applied::default();
         for (id, text) in batch.put {
-            if self.put(id, Card::parse(&text)) {
-                done.added += 1;
-            } else {
-                done.changed += 1;
+            let put = catch_unwind(AssertUnwindSafe(|| self.put(id, parse(&text))));
+            match put {
+                Ok(true) => done.added += 1,
+                Ok(false) => done.changed += 1,
+                Err(_) => done.skipped += 1,
             }
         }
         for id in batch.remove {
@@ -365,5 +408,82 @@ impl Directory {
             }
         }
         map.into_values().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(id: &str, text: &str) -> (ContactId, String) {
+        (
+            ContactId::new("b", id),
+            format!("BEGIN:VCARD\r\nFN:{text}\r\nEND:VCARD\r\n"),
+        )
+    }
+
+    #[test]
+    fn only_named_finds_a_unique_folded_display_name() {
+        let mut d = Directory::new();
+        d.apply(Batch {
+            put: vec![
+                put("a", "Jos\u{e9} Test"),
+                put("b", "Ann Test"),
+                put("c", "ann test"),
+                put("d", "Cy Test"),
+            ],
+            remove: vec![],
+        });
+        fn found(d: &Directory, n: &str) -> Option<String> {
+            d.only_named(n).map(|e| e.id().uid.clone())
+        }
+        assert_eq!(found(&d, "  JOSE test "), Some("a".into()));
+        assert_eq!(found(&d, "Ann Test"), None, "two contacts have it");
+        assert_eq!(found(&d, "Nobody"), None);
+        assert_eq!(found(&d, ""), None);
+        // Removing one of two makes the other unique; renaming and removing leave no stale names.
+        d.remove(&ContactId::new("b", "c"));
+        assert_eq!(found(&d, "Ann Test"), Some("b".into()));
+        d.apply(Batch {
+            put: vec![put("d", "Dee Test")],
+            remove: vec![ContactId::new("b", "a")],
+        });
+        assert_eq!(found(&d, "Cy Test"), None);
+        assert_eq!(found(&d, "Dee Test"), Some("d".into()));
+        assert_eq!(found(&d, "Jose Test"), None);
+    }
+
+    #[test]
+    fn a_card_whose_reading_panics_is_skipped_and_counted() {
+        let mut d = Directory::new();
+        d.apply(Batch {
+            put: vec![put("old", "Old Name")],
+            remove: vec![],
+        });
+        let done = d.apply_with(
+            Batch {
+                put: vec![
+                    put("a", "Ann Test"),
+                    put("old", "BOOM"),
+                    put("boom", "BOOM"),
+                    put("c", "Cy Test"),
+                ],
+                remove: vec![],
+            },
+            |text| {
+                assert!(!text.contains("BOOM"), "reader failed");
+                Card::parse(text)
+            },
+        );
+        assert_eq!((done.added, done.changed, done.skipped), (2, 0, 2));
+        assert_eq!(d.len(), 3);
+        assert!(d.get(&ContactId::new("b", "boom")).is_none());
+        assert_eq!(
+            d.get(&ContactId::new("b", "old"))
+                .unwrap()
+                .contact()
+                .display_name,
+            "Old Name"
+        );
     }
 }

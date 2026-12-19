@@ -98,3 +98,83 @@ fn merge_close(regions: &mut Vec<Rectangle>, threshold: f32) {
         break;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Rectangle {
+        Rectangle {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    const SCREEN: Rectangle = Rectangle {
+        x: 0.0,
+        y: 0.0,
+        width: 4000.0,
+        height: 4000.0,
+    };
+
+    /// The distance-order pass sees these as P, Q, R and leaves them apart, though P and R nearly touch.
+    #[test]
+    fn regions_that_nearly_touch_are_merged_even_when_another_sits_between_them_in_distance_order() {
+        let p = rect(0.0, 0.0, 400.0, 50.0);
+        let q = rect(0.0, 205.0, 10.0, 10.0);
+        let r = rect(0.0, 60.0, 400.0, 50.0);
+        let mut got = group(vec![p, q, r], SCREEN);
+        got.sort_by(|a, b| a.y.total_cmp(&b.y));
+        assert_eq!(got, vec![rect(0.0, 0.0, 400.0, 110.0), q]);
+    }
+
+    #[test]
+    fn far_apart_regions_stay_separate() {
+        let a = rect(0.0, 0.0, 100.0, 100.0);
+        let b = rect(3000.0, 3000.0, 100.0, 100.0);
+        assert_eq!(group(vec![a, b], SCREEN).len(), 2);
+    }
+
+    #[test]
+    fn regions_outside_the_bounds_or_empty_are_dropped() {
+        let inside = rect(10.0, 10.0, 20.0, 20.0);
+        let out = rect(5000.0, 5000.0, 20.0, 20.0);
+        let empty = rect(50.0, 50.0, 0.5, 30.0);
+        assert_eq!(group(vec![inside, out, empty], SCREEN), vec![inside]);
+    }
+
+    /// Whatever the merging does, no damaged point may be left uncovered.
+    #[test]
+    fn every_damaged_point_stays_covered() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |n: u32| {
+            seed ^= seed >> 12;
+            seed ^= seed << 25;
+            seed ^= seed >> 27;
+            (seed.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as u32 % n
+        };
+        for _ in 0..2000 {
+            let input: Vec<Rectangle> = (0..1 + next(12))
+                .map(|_| {
+                    rect(
+                        next(1000) as f32,
+                        next(1000) as f32,
+                        1.0 + next(300) as f32,
+                        1.0 + next(120) as f32,
+                    )
+                })
+                .collect();
+            let out = group(input.clone(), SCREEN);
+            for r in &input {
+                for (x, y) in [(r.x, r.y), (r.x + r.width - 0.5, r.y + r.height - 0.5)] {
+                    assert!(
+                        out.iter().any(|o| o.contains(Point::new(x, y))),
+                        "{input:?} -> {out:?}"
+                    );
+                }
+            }
+        }
+    }
+}

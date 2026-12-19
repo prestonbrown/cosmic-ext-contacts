@@ -307,9 +307,19 @@ impl<'a> Prop<'a> {
         codec::unescape(&self.decoded())
     }
 
+    /// The value cut at `sep` where no backslash precedes it, then each part decoded. Cutting comes first because
+    /// quoted-printable can encode the separator inside a part (`=3B`), which must not split it.
+    fn split(&self, sep: u8) -> Vec<String> {
+        let (qp, charset) = (self.is_quoted_printable(), self.param("CHARSET"));
+        codec::split_unescaped_bytes(self.value, sep)
+            .into_iter()
+            .map(|part| codec::decode_text(part, qp, charset))
+            .collect()
+    }
+
     /// A structured value (N, ADR, ORG): split at unescaped semicolons, each part unescaped.
     pub fn components(&self) -> Vec<String> {
-        codec::split_unescaped(&self.decoded(), ';')
+        self.split(b';')
             .iter()
             .map(|c| codec::unescape(c))
             .collect()
@@ -317,7 +327,7 @@ impl<'a> Prop<'a> {
 
     /// A list value (CATEGORIES, NICKNAME): split at unescaped commas.
     pub fn list(&self) -> Vec<String> {
-        codec::split_unescaped(&self.decoded(), ',')
+        self.split(b',')
             .iter()
             .map(|c| codec::unescape(c).trim().to_string())
             .filter(|c| !c.is_empty())

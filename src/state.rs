@@ -339,7 +339,10 @@ impl State {
                         touched.push(id.clone());
                         batch.remove.push(id);
                     }
-                    self.dir.apply(batch);
+                    let done = self.dir.apply(batch);
+                    if done.skipped > 0 {
+                        eprintln!("{} cards skipped: {}", crate::clock(), done.skipped);
+                    }
                 }
                 Event::FirstLoadFinished { book } => {
                     if let Some(i) = self.books.get_mut(&book) {
