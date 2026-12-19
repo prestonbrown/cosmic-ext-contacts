@@ -14,7 +14,7 @@ use eds::{Status, Unavailable};
 use crate::app::{App, CARD_PHOTO, LIST_W, MenuAction, Message, ROW_PHOTO, SIDEBAR_W};
 use crate::card::{ActionKind, Field, FieldKind};
 use crate::fl;
-use crate::layout::{Layout, Pane};
+use crate::layout::{Layout, Pane, Zone};
 use crate::list::{HEAD_H, Line, ROW_H};
 use crate::names::{self, Subtitle};
 use crate::settings::NameOrder;
@@ -108,12 +108,17 @@ pub fn content(app: &App) -> Element<'_, Message> {
                 .spacing(sp.space_xxs)
                 .height(Length::Fill);
             if st.sidebar_open {
-                r = r.push(sidebar(app));
+                r = r.push(framed(app, Zone::Sidebar, Length::Shrink, sidebar(app)));
             }
             if rows_shown {
-                r.push(list_pane(app, Length::Fixed(LIST_W)))
-                    .push(card_pane(app))
-                    .into()
+                r.push(framed(
+                    app,
+                    Zone::List,
+                    Length::Fixed(LIST_W),
+                    list_pane(app, Length::Fill),
+                ))
+                .push(framed(app, Zone::Card, Length::Fill, card_pane(app)))
+                .into()
             } else {
                 r.push(message_pane(app)).into()
             }
@@ -122,12 +127,17 @@ pub fn content(app: &App) -> Element<'_, Message> {
         Layout::Medium => row::with_capacity(2)
             .spacing(sp.space_xxs)
             .height(Length::Fill)
-            .push(list_pane(app, Length::Fixed(LIST_W)))
-            .push(card_pane(app))
+            .push(framed(
+                app,
+                Zone::List,
+                Length::Fixed(LIST_W),
+                list_pane(app, Length::Fill),
+            ))
+            .push(framed(app, Zone::Card, Length::Fill, card_pane(app)))
             .into(),
         Layout::Narrow => match st.pane {
-            Pane::List => list_pane(app, Length::Fill),
-            Pane::Card => card_pane(app),
+            Pane::List => framed(app, Zone::List, Length::Fill, list_pane(app, Length::Fill)),
+            Pane::Card => framed(app, Zone::Card, Length::Fill, card_pane(app)),
         },
     };
     if st.layout != Layout::Wide && st.sidebar_open {
@@ -143,8 +153,39 @@ pub fn content(app: &App) -> Element<'_, Message> {
     base
 }
 
+/// A pane with room for the focus mark: a ring in the accent color while the pane is the active one and the last
+/// input came from the keyboard. The room is kept when there is no ring, so nothing shifts.
+fn framed<'a>(
+    app: &App,
+    zone: Zone,
+    width: Length,
+    pane: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let marked = app.marked_zone() == Some(zone);
+    container(pane)
+        .padding(FOCUS_RING)
+        .width(width)
+        .height(Length::Fill)
+        .class(theme::Container::custom(move |t| {
+            let c = t.cosmic();
+            cosmic::iced::widget::container::Style {
+                border: cosmic::iced::Border {
+                    radius: c.corner_radii.radius_s.into(),
+                    // Nothing is drawn while the pane is not marked; only its room stays.
+                    width: if marked { FOCUS_RING } else { 0.0 },
+                    color: c.accent.base.into(),
+                },
+                ..Default::default()
+            }
+        }))
+        .into()
+}
+
+/// Width of the focus ring.
+const FOCUS_RING: f32 = 2.0;
+
 fn overlay_sidebar(app: &App) -> Element<'_, Message> {
-    container(sidebar(app))
+    container(framed(app, Zone::Sidebar, Length::Shrink, sidebar(app)))
         .class(theme::Container::Dialog(true))
         .height(Length::Fill)
         .into()
@@ -272,6 +313,12 @@ fn banners(app: &App) -> Vec<Element<'_, Message>> {
             Some((fl!("sign-in-open"), Message::OpenAccounts)),
         ));
     }
+    if !st.failed_books().is_empty() && st.list_view() != ListView::BookFailed {
+        out.push(banner(
+            fl!("book-failed", books = failed_names(st)),
+            Some((fl!("try-again"), Message::Retry)),
+        ));
+    }
     if let Some(u) = st.service_banner() {
         out.push(banner(
             unavailable_text(u),
@@ -319,6 +366,12 @@ fn message(app: &App) -> Option<Element<'static, Message>> {
             String::new(),
             None,
         ),
+        ListView::BookFailed => placeholder(
+            "dialog-error-symbolic",
+            fl!("book-failed", books = failed_names(st)),
+            fl!("book-failed-body"),
+            Some((fl!("try-again"), Message::Retry)),
+        ),
         ListView::NoMatches => match st.scope_name() {
             Some(scope) => placeholder(
                 "system-search-symbolic",
@@ -350,6 +403,14 @@ fn list_pane(app: &App, width: Length) -> Element<'_, Message> {
         col = col.push(b);
     }
     col.push(message(app).unwrap_or_else(|| rows(app))).into()
+}
+
+fn failed_names(st: &crate::state::State) -> String {
+    st.failed_books()
+        .iter()
+        .map(|b| b.book.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// With no rows to list, one message is centered over the list and card panes together.
@@ -798,7 +859,7 @@ fn field_row<'a>(app: &App, i: usize, f: &Field) -> Element<'a, Message> {
     let shown = app.hovered() == Some(i);
     let copy = button::icon(icon::from_name("edit-copy-symbolic").size(16))
         .tooltip(fl!("copy"))
-        .on_press(Message::Launch(crate::actions::copy(&f.text)))
+        .on_press(Message::Launch(crate::actions::copy(&f.raw)))
         .class(copy_class(shown));
     let r = row::with_capacity(2)
         .align_y(Alignment::Center)

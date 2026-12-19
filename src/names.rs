@@ -7,6 +7,10 @@ use crate::settings::NameOrder;
 /// The name to show. A person with both a given and a family name follows the name order; every other name is
 /// shown as the card gives it.
 pub fn display_name(c: &Contact, order: NameOrder) -> String {
+    crate::actions::strip_direction_overrides(&ordered_name(c, order))
+}
+
+fn ordered_name(c: &Contact, order: NameOrder) -> String {
     if order == NameOrder::LastFirst
         && c.kind == Kind::Person
         && c.name_source == NameSource::Name
@@ -189,6 +193,12 @@ mod tests {
         ))
         .contact()
         .clone()
+    }
+
+    #[test]
+    fn a_name_cannot_reorder_the_text_around_it() {
+        let c = contact("FN:Ann \u{202e}tset\u{202c}\r\nN:;Ann;;;\r\n");
+        assert_eq!(display_name(&c, NameOrder::FirstLast), "Ann tset");
     }
 
     #[test]

@@ -25,6 +25,13 @@ Clicking a value on a card opens it: an email address in your mail app, a phone 
 handles `tel:` or `sms:`, a website in your browser, an address on a map. A copy button on each field copies its value.
 The call and message buttons appear only when an app is set to handle those links.
 
+A phone number is dialed only when it reads as one number. An extension (`x12`, `ext. 12`, `;ext=12`, `#12`) is kept
+out of the dialed digits, and a number with an extension has no message button. Letters count only in a whole number
+such as `1-800-FLOWERS`. Anything else, like two numbers in one field, can be copied but not called.
+
+A web, email, phone or map value that holds hidden characters, such as ones that reverse the text, is shown with each
+one written out (`<U+202E>`) and is only copied, never opened.
+
 | Narrow window | Card |
 |---|---|
 | ![A narrow window](docs/images/narrow.png) | ![A contact card](docs/images/card.png) |
@@ -66,9 +73,10 @@ It depends on `evolution-data-server` and recommends `gnome-online-accounts-gtk`
 | Ctrl+F | Go to the search field |
 | Typing in the list | Jump to the name that starts with it |
 | Up, Down, Home, End | Move through the list |
+| Up, Down, Page Up, Page Down, Home, End | Scroll the card, while it is the active pane (F6) |
 | Escape | Clear the search, then go back from the card |
 | F9 | Show or hide the sidebar |
-| F6 | Move between the panes |
+| F6 | Move between the panes; the active one gets a colored outline when you use the keyboard |
 | Tab, Enter | Move to a card's buttons, and press one (the copy button of a field, for example) |
 | Ctrl+comma | Settings |
 | Ctrl+W, Ctrl+Q | Close the window, quit |

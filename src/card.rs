@@ -28,6 +28,8 @@ pub struct Field {
     /// The label the card gives it ("mobile", "home"); empty when it has none.
     pub label: String,
     pub text: String,
+    /// The value as stored, for the copy button; `text` writes invisible characters out.
+    pub raw: String,
     /// What a click on the value does.
     pub click: Option<Launch>,
     /// Whether the copy button is offered.
@@ -131,7 +133,8 @@ fn field(kind: FieldKind, label: &str, text: &str, click: Option<Launch>) -> Fie
     Field {
         kind,
         label: label.to_string(),
-        text: text.to_string(),
+        text: actions::escape_invisible(text),
+        raw: text.to_string(),
         click: click.or_else(|| Some(actions::copy(text))),
         copyable: true,
     }
@@ -204,6 +207,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
             kind: FieldKind::Date,
             label: fl!("label-birthday"),
             text: format_date(b),
+            raw: format_date(b),
             click: None,
             copyable: true,
         });
@@ -217,6 +221,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
                 d.label.name.clone()
             },
             text: format_date(d.value),
+            raw: format_date(d.value),
             click: None,
             copyable: true,
         });
@@ -234,6 +239,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
         fields.push(Field {
             kind: FieldKind::Related,
             label: r.label.name.clone(),
+            raw: text.clone(),
             text,
             click: open,
             copyable: true,
@@ -396,6 +402,27 @@ mod tests {
         assert_eq!(v.subtitle, "Engineer \u{b7} Example Co");
         assert_eq!(v.notes, "Likes tea.");
         assert_eq!(v.groups, ["Book club"]);
+    }
+
+    #[test]
+    fn a_value_with_a_direction_character_is_written_out_and_only_copies() {
+        let d = dir(&[(
+            "p",
+            "a",
+            "FN:Ann Placeholder\r\nEMAIL:ann@\u{202e}tset.elpmaxe\u{202c}.evil.test\r\n\
+             URL:https://evil.test/\u{202e}tset.knab\r\nTEL:555\u{200b}0100\r\n",
+        )]);
+        let v = view(&d, "p", "a", ALL);
+        assert!(v.actions.is_empty());
+        let by_kind = |k| v.fields.iter().find(|f| f.kind == k).unwrap();
+        let mail = by_kind(FieldKind::Email);
+        assert_eq!(mail.text, "ann@<U+202E>tset.elpmaxe<U+202C>.evil.test");
+        assert_eq!(mail.raw, "ann@\u{202e}tset.elpmaxe\u{202c}.evil.test");
+        assert_eq!(mail.click, Some(Launch::Copy(mail.raw.clone())));
+        let url = by_kind(FieldKind::Url);
+        assert_eq!(url.text, "https://evil.test/<U+202E>tset.knab");
+        assert_eq!(url.click, Some(Launch::Copy(url.raw.clone())));
+        assert_eq!(by_kind(FieldKind::Phone).text, "555<U+200B>0100");
     }
 
     #[test]

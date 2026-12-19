@@ -671,7 +671,6 @@ fn show_waits_for_the_contact_and_then_selects_it_in_all_contacts() {
         Event::BookFound(book("p", "Personal", true, Status::Loading)),
     ]);
     assert_eq!(s.selected(), None);
-    s.set_query("x");
     s.apply_events([cards(
         "p",
         vec![
@@ -690,9 +689,11 @@ fn show_for_a_contact_already_loaded_opens_its_card_on_a_narrow_window() {
     let mut s = loaded();
     s.resize(400.0);
     s.set_nav(Nav::Book("w".into()));
+    s.set_query("carl");
     s.show(id("p", "b"));
     assert_eq!(s.selected(), Some(&id("p", "b")));
     assert_eq!(s.nav, Nav::All);
+    assert_eq!(s.query, "");
     assert_eq!(s.pane, Pane::Card);
 }
 
@@ -740,4 +741,149 @@ fn mailing_lists_and_groups_stay_in_the_list_as_their_own_kind() {
     assert_eq!(k("l"), Kind::MailingList);
     assert_eq!(k("g"), Kind::AppleGroup);
     assert_eq!(k("a"), Kind::Person);
+}
+
+#[test]
+fn show_for_a_missing_contact_in_a_loaded_book_says_so_and_drops_the_request() {
+    let mut s = loaded();
+    s.select(id("p", "a"), true);
+    s.show(id("p", "nobody"));
+    assert_eq!(s.selected(), None);
+    assert!(s.card_gone);
+    // A card with that UID arriving later does not pull the window to it.
+    s.apply_events([cards("p", vec![card("nobody", "No", "Body", "")])]);
+    assert_eq!(s.selected(), None);
+}
+
+#[test]
+fn show_for_a_book_that_is_not_there_waits_and_gives_up_on_request() {
+    let mut s = loaded();
+    s.select(id("p", "a"), true);
+    s.show(id("zz", "x"));
+    assert_eq!(s.selected(), Some(&id("p", "a")));
+    assert!(!s.card_gone);
+    s.give_up_show();
+    assert_eq!(s.selected(), None);
+    assert!(s.card_gone);
+    s.apply_events([
+        Event::BookFound(book("zz", "Late", true, Status::Ready)),
+        cards("zz", vec![card("x", "Late", "Comer", "")]),
+    ]);
+    assert_eq!(s.selected(), None);
+}
+
+#[test]
+fn giving_up_does_nothing_when_the_contact_was_shown() {
+    let mut s = loaded();
+    s.show(id("p", "b"));
+    s.give_up_show();
+    assert_eq!(s.selected(), Some(&id("p", "b")));
+    assert!(!s.card_gone);
+}
+
+#[test]
+fn a_waiting_show_is_dropped_when_the_user_selects_searches_or_changes_scope() {
+    let pending = |act: &dyn Fn(&mut State)| {
+        let mut s = State::new(Config::default(), 1080.0);
+        s.show(id("p", "c"));
+        s.apply_events([
+            Event::Available,
+            Event::BookFound(book("p", "Personal", true, Status::Loading)),
+            cards("p", vec![card("a", "Ann", "Placeholder", "")]),
+        ]);
+        act(&mut s);
+        s.apply_events([cards("p", vec![card("c", "Boris", "Sample", "")])]);
+        s
+    };
+    let s = pending(&|s| {
+        s.select(id("p", "a"), false);
+    });
+    assert_eq!(s.selected(), Some(&id("p", "a")));
+    let s = pending(&|s| {
+        s.set_query("an");
+    });
+    assert_eq!(s.query, "an");
+    assert_eq!(s.selected(), Some(&id("p", "a")));
+    let s = pending(&|s| {
+        s.set_nav(Nav::Book("p".into()));
+    });
+    assert_eq!(s.nav, Nav::Book("p".into()));
+    assert_eq!(s.selected(), None);
+}
+
+#[test]
+fn a_book_that_cannot_open_is_not_loading_and_is_named() {
+    let mut s = State::new(Config::default(), 1080.0);
+    s.apply_events([
+        Event::Available,
+        Event::BookFound(book("e", "Empty", true, Status::Ready)),
+        Event::FirstLoadFinished { book: "e".into() },
+        Event::BookFound(book("x", "Broken", true, Status::Error)),
+    ]);
+    assert!(!s.loading());
+    assert_eq!(s.list_view(), ListView::BookFailed);
+    let failed: Vec<&str> = s
+        .failed_books()
+        .iter()
+        .map(|b| b.book.name.as_str())
+        .collect();
+    assert_eq!(failed, ["Broken"]);
+    // Another book still opening keeps the list on Loading.
+    s.apply_events([Event::BookFound(book("l", "Slow", true, Status::Loading))]);
+    assert_eq!(s.list_view(), ListView::Loading);
+}
+
+#[test]
+fn a_failed_book_is_named_only_where_its_scope_reaches() {
+    let mut s = loaded();
+    s.apply_events([
+        Event::BookFound(book("e", "Empty", true, Status::Ready)),
+        Event::FirstLoadFinished { book: "e".into() },
+        Event::BookFound(book("x", "Broken", true, Status::Error)),
+    ]);
+    assert_eq!(s.list_view(), ListView::Rows);
+    assert_eq!(s.failed_books().len(), 1);
+    s.set_nav(Nav::Book("p".into()));
+    assert!(s.failed_books().is_empty());
+    s.set_nav(Nav::Book("e".into()));
+    assert_eq!(s.list_view(), ListView::EmptyScope);
+    s.set_nav(Nav::Book("x".into()));
+    assert_eq!(s.list_view(), ListView::BookFailed);
+}
+
+#[test]
+fn a_book_that_has_not_finished_opening_is_loading_not_empty() {
+    let mut s = loaded();
+    s.apply_events([Event::BookFound(book("l", "Locked", true, Status::Loading))]);
+    s.set_nav(Nav::Book("l".into()));
+    assert_eq!(s.list_view(), ListView::Loading);
+    s.apply_events([Event::FirstLoadFinished { book: "l".into() }]);
+    assert_eq!(s.list_view(), ListView::EmptyScope);
+}
+
+#[test]
+fn a_narrow_window_acts_on_the_card_whenever_it_is_shown() {
+    let mut s = loaded();
+    s.resize(400.0);
+    assert_eq!(s.active_zone(), Zone::List);
+    s.select(id("p", "a"), true);
+    assert_eq!(s.pane, Pane::Card);
+    assert_eq!(s.zone, Zone::List);
+    assert_eq!(s.active_zone(), Zone::Card);
+    s.escape();
+    assert_eq!(s.active_zone(), Zone::List);
+    let mut w = loaded();
+    w.next_pane();
+    assert_eq!(w.active_zone(), Zone::Card);
+}
+
+#[test]
+fn a_removed_card_is_reported_as_touched_so_its_picture_is_dropped() {
+    let mut s = loaded();
+    let out = s.apply_events([Event::Cards(CardBatch {
+        book: "p".into(),
+        removed: vec!["a".into()],
+        ..CardBatch::default()
+    })]);
+    assert_eq!(out.touched, vec![id("p", "a")]);
 }

@@ -40,6 +40,9 @@ const EVENT_QUIET: Duration = Duration::from_millis(20);
 const EVENT_WINDOW_MAX: Duration = Duration::from_millis(100);
 /// A pause before "Loading contacts…" appears.
 const LOADING_LABEL_AFTER: Duration = Duration::from_millis(300);
+const RESCROLL_AFTER: Duration = Duration::from_millis(80);
+/// How long a `show` request waits for a book that has not appeared.
+const SHOW_WAIT: Duration = Duration::from_secs(8);
 
 static EVENTS: Mutex<Option<eds::Receiver<Event>>> = Mutex::new(None);
 
@@ -108,6 +111,8 @@ pub enum MenuAction {
     Next,
     First,
     Last,
+    PageUp,
+    PageDown,
     Settings,
     CloseWindow,
     Quit,
@@ -144,6 +149,8 @@ pub fn keybinds() -> HashMap<KeyBind, MenuAction> {
     bind(vec![], named(Named::ArrowDown), MenuAction::Next);
     bind(vec![], named(Named::Home), MenuAction::First);
     bind(vec![], named(Named::End), MenuAction::Last);
+    bind(vec![], named(Named::PageUp), MenuAction::PageUp);
+    bind(vec![], named(Named::PageDown), MenuAction::PageDown);
     bind(vec![Ctrl], ch(","), MenuAction::Settings);
     bind(vec![Ctrl], ch("w"), MenuAction::CloseWindow);
     bind(vec![Ctrl], ch("q"), MenuAction::Quit);
@@ -179,6 +186,14 @@ pub enum Message {
     Retry,
     Handlers(Handlers),
     LoadingLabel,
+    /// The pointer was used: the focus mark goes away.
+    PointerUsed,
+    /// No program could open a link.
+    OpenFailed,
+    /// Scrolls the list to where the state says it is.
+    Rescroll,
+    /// A `show` request waited long enough for its book.
+    ShowTimeout,
     CloseToast(ToastId),
     CloseSettings,
     SetSort(usize),
@@ -215,6 +230,8 @@ pub struct App {
     pub card_scroll_id: widget::Id,
     pub search_id: widget::Id,
     show_loading_label: bool,
+    /// The last input was a navigation key, so the active pane is marked.
+    keyboard_focus: bool,
     accounts_installed: bool,
     config_handle: Option<cosmic_config::Config>,
     choices: Choices,
@@ -225,6 +242,13 @@ pub struct App {
     select_seq: u64,
     perf: Option<crate::perf::Script>,
     last_summary: String,
+}
+
+fn show_timeout() -> Task<Message> {
+    cosmic::task::future(async {
+        tokio::time::sleep(SHOW_WAIT).await;
+        Message::ShowTimeout
+    })
 }
 
 fn log(msg: &str) {
@@ -313,10 +337,12 @@ impl App {
 
     fn launch(&mut self, l: Launch) -> Task<Message> {
         match l {
-            Launch::Open(uri) => {
-                spawn_open(&uri);
-                Task::none()
-            }
+            Launch::Open(uri) => cosmic::task::future(async move {
+                match tokio::task::spawn_blocking(move || run_open(&uri)).await {
+                    Ok(true) => Message::None,
+                    _ => Message::OpenFailed,
+                }
+            }),
             Launch::Copy(text) => {
                 let toast = self
                     .toasts
@@ -328,7 +354,7 @@ impl App {
                 let y = self.state.show(id);
                 self.want_big();
                 self.want_photos();
-                self.scroll_task(y)
+                Task::batch([self.scroll_task(y), show_timeout()])
             }
         }
     }
@@ -375,6 +401,7 @@ impl App {
 
     fn on_eds(&mut self, events: Vec<Event>) -> Task<Message> {
         let n = events.len();
+        let had_rows = self.state.list_view() == crate::state::ListView::Rows;
         let out = self.state.apply_events(events);
         if probe::enabled() {
             let sel = self
@@ -431,7 +458,15 @@ impl App {
             self.state.all_count(),
             self.state.lines().len()
         ));
-        self.scroll_task(out.scroll)
+        // The list widget does not exist until the first rows do, so a scroll asked for with them is repeated once
+        // they are laid out.
+        let rescroll = (out.scroll.is_some() && !had_rows).then(|| {
+            cosmic::task::future(async {
+                tokio::time::sleep(RESCROLL_AFTER).await;
+                Message::Rescroll
+            })
+        });
+        Task::batch([self.scroll_task(out.scroll)].into_iter().chain(rescroll))
     }
 
     fn perf_step(&mut self) -> Task<Message> {
@@ -465,21 +500,26 @@ impl App {
     }
 }
 
-/// Hands a link to the desktop. The program is `xdg-open`, found on the PATH.
-fn spawn_open(uri: &str) {
+/// Hands a link to the desktop and waits for `xdg-open`, found on the PATH, to finish. `false` when it could not
+/// start or reported a failure.
+fn run_open(uri: &str) -> bool {
     match std::process::Command::new("xdg-open")
         .arg(uri)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
+        .status()
     {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
+        Ok(status) => {
+            if !status.success() {
+                log(&format!("xdg-open failed: {status}"));
+            }
+            status.success()
         }
-        Err(e) => log(&format!("could not start xdg-open: {:?}", e.kind())),
+        Err(e) => {
+            log(&format!("could not start xdg-open: {:?}", e.kind()));
+            false
+        }
     }
 }
 
@@ -544,6 +584,7 @@ impl Application for App {
             card_scroll_id: widget::Id::new("contact-card"),
             search_id: widget::Id::new("contact-search"),
             show_loading_label: false,
+            keyboard_focus: false,
             accounts_installed: eds::online_accounts_installed(),
             config_handle: settings::handle(),
             choices: Choices {
@@ -560,6 +601,7 @@ impl Application for App {
             last_summary: String::new(),
         };
         app.core.set_keyboard_nav(true);
+        let show_requested = flags.flags.show.is_some();
         if let Some(id) = flags.flags.show {
             app.state.show(id);
         }
@@ -574,7 +616,12 @@ impl Application for App {
             Message::LoadingLabel
         });
         log("started");
-        (app, Task::batch([handlers, label]))
+        let wait = if show_requested {
+            show_timeout()
+        } else {
+            Task::none()
+        };
+        (app, Task::batch([handlers, label, wait]))
     }
 
     fn on_window_resize(&mut self, _id: cosmic::iced::window::Id, width: f32, height: f32) {
@@ -647,12 +694,18 @@ impl Application for App {
                     let typed_text = status == event::Status::Captured
                         && !modifiers.control()
                         && !matches!(key, Key::Named(_));
-                    (!typed_text).then(|| Message::Key {
+                    // Home and End a text field took moved its cursor and nothing else.
+                    let cursor_key = status == event::Status::Captured
+                        && matches!(key, Key::Named(Named::Home | Named::End));
+                    (!typed_text && !cursor_key).then(|| Message::Key {
                         key,
                         physical: physical_key,
                         modifiers,
                         text: text.map(|t| t.to_string()),
                     })
+                }
+                IcedEvent::Mouse(cosmic::iced::mouse::Event::ButtonPressed(_)) => {
+                    Some(Message::PointerUsed)
                 }
                 _ => None,
             }),
@@ -691,13 +744,7 @@ impl Application for App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.update_inner(message);
-        if probe::enabled() {
-            let summary = self.state.summary();
-            if summary != self.last_summary {
-                probe::mark("state", &summary);
-                self.last_summary = summary;
-            }
-        }
+        self.mark_state();
         task
     }
 
@@ -708,7 +755,9 @@ impl Application for App {
         {
             log("show request from a second start");
             probe::mark("show-request", "");
-            return self.launch(Launch::Show(ContactId::new(&args[0], &args[1])));
+            let task = self.launch(Launch::Show(ContactId::new(&args[0], &args[1])));
+            self.mark_state();
+            return task;
         }
         Task::none()
     }
@@ -790,6 +839,19 @@ impl App {
                 modifiers,
                 text,
             } => {
+                self.keyboard_focus |= matches!(
+                    key,
+                    Key::Named(
+                        Named::Tab
+                            | Named::F6
+                            | Named::ArrowUp
+                            | Named::ArrowDown
+                            | Named::PageUp
+                            | Named::PageDown
+                            | Named::Home
+                            | Named::End
+                    )
+                );
                 if matches!(key, Key::Named(Named::Tab)) {
                     // Focus moves after this event is handled; look where it went a moment later.
                     return Task::future(async {
@@ -850,6 +912,17 @@ impl App {
             Message::Retry => self.eds.retry(),
             Message::Handlers(h) => self.handlers = h,
             Message::LoadingLabel => self.show_loading_label = true,
+            Message::PointerUsed => self.keyboard_focus = false,
+            Message::OpenFailed => {
+                return self
+                    .toasts
+                    .push(Toast::new(fl!("open-failed")).duration(Duration::from_secs(4)))
+                    .map(cosmic::Action::App);
+            }
+            Message::Rescroll => return self.scroll_to(self.state.offset),
+            Message::ShowTimeout => {
+                self.state.give_up_show();
+            }
             Message::CloseToast(id) => self.toasts.remove(id),
             Message::CloseSettings => self.core.set_show_context(false),
             Message::SetSort(i) => {
@@ -917,6 +990,43 @@ impl App {
 }
 
 impl App {
+    /// Writes the state line when it changed; the end-to-end script reads it.
+    fn mark_state(&mut self) {
+        if probe::enabled() {
+            let summary = self.state.summary();
+            if summary != self.last_summary {
+                probe::mark("state", &summary);
+                self.last_summary = summary;
+            }
+        }
+    }
+
+    /// A key that scrolls the card while its pane is the active one.
+    fn move_card(&mut self, a: MenuAction) -> Task<Message> {
+        use crate::focus::{CardKey, CardMove, card_move};
+        let key = match a {
+            MenuAction::Previous => CardKey::Up,
+            MenuAction::Next => CardKey::Down,
+            MenuAction::PageUp => CardKey::PageUp,
+            MenuAction::PageDown => CardKey::PageDown,
+            MenuAction::First => CardKey::Home,
+            _ => CardKey::End,
+        };
+        let id = self.card_scroll_id.clone();
+        match card_move(key, self.state.view_h) {
+            CardMove::By(y) => {
+                cosmic::iced::widget::operation::scroll_by(id, AbsoluteOffset { x: 0.0, y })
+            }
+            CardMove::To(y) => cosmic::iced::widget::operation::scroll_to(
+                id,
+                AbsoluteOffset {
+                    x: None,
+                    y: Some(y),
+                },
+            ),
+        }
+    }
+
     fn on_menu(&mut self, a: MenuAction) -> Task<Message> {
         let move_list = |app: &mut App, f: &dyn Fn(&mut State) -> Option<f32>| {
             let y = f(&mut app.state);
@@ -945,7 +1055,18 @@ impl App {
                 self.state.next_pane();
                 Task::none()
             }
-            MenuAction::Previous | MenuAction::Next | MenuAction::First | MenuAction::Last => {
+            MenuAction::PageUp | MenuAction::PageDown if self.state.active_zone() != Zone::Card => {
+                Task::none()
+            }
+            MenuAction::Previous
+            | MenuAction::Next
+            | MenuAction::First
+            | MenuAction::Last
+            | MenuAction::PageUp
+            | MenuAction::PageDown => {
+                if self.state.active_zone() == Zone::Card {
+                    return self.move_card(a);
+                }
                 let dir = if matches!(a, MenuAction::Previous | MenuAction::First) {
                     -1
                 } else {
@@ -989,6 +1110,10 @@ impl App {
     }
     pub fn hovered(&self) -> Option<usize> {
         self.hover
+    }
+    /// The pane to mark as the active one; `None` when the last input was the pointer.
+    pub fn marked_zone(&self) -> Option<Zone> {
+        self.keyboard_focus.then(|| self.state.active_zone())
     }
     pub fn loading_label(&self) -> bool {
         self.show_loading_label && self.state.loading()
