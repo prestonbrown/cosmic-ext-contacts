@@ -126,6 +126,19 @@ fn field(kind: FieldKind, label: &str, text: &str, click: Option<Launch>) -> Fie
     }
 }
 
+/// The most characters of a name the card shows; the model keeps all of it.
+pub const NAME_LIMIT: usize = 200;
+/// The most characters of the notes the card shows.
+pub const NOTES_LIMIT: usize = 20_000;
+
+/// `text` cut to `limit` characters with an ellipsis at the end when it was longer.
+fn cap(text: &str, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => format!("{}\u{2026}", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
 pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
     let c: &Contact = entry.contact();
     let book = &entry.id().book;
@@ -294,7 +307,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
         .collect();
 
     CardView {
-        name: names::display_name(c, ctx.name_order),
+        name: cap(&names::display_name(c, ctx.name_order), NAME_LIMIT),
         initials: names::contact_initials(c),
         kind: c.kind,
         name_is_weak: matches!(
@@ -306,7 +319,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
         actions: buttons,
         fields,
         groups: c.categories.clone(),
-        notes: c.notes.clone(),
+        notes: cap(&c.notes, NOTES_LIMIT),
         members,
         book_name: ctx.book_name.clone(),
         read_only: ctx.read_only,
@@ -521,6 +534,28 @@ mod tests {
             v.fields[0].click,
             Some(Launch::Show(ContactId::new("p", "b")))
         );
+    }
+
+    #[test]
+    fn a_very_long_name_and_note_are_cut_for_display_only() {
+        let name = "\u{e9}".repeat(NAME_LIMIT + 50);
+        let note = "n".repeat(NOTES_LIMIT + 5);
+        let d = dir(&[("p", "a", &format!("FN:{name}\r\nNOTE:{note}\r\n"))]);
+        let v = view(&d, "p", "a", ALL);
+        assert_eq!(v.name, format!("{}\u{2026}", "\u{e9}".repeat(NAME_LIMIT)));
+        assert_eq!(v.notes, format!("{}\u{2026}", "n".repeat(NOTES_LIMIT)));
+        let full = d.get(&ContactId::new("p", "a")).unwrap().contact();
+        assert_eq!(full.display_name.chars().count(), NAME_LIMIT + 50);
+        assert_eq!(full.notes.chars().count(), NOTES_LIMIT + 5);
+    }
+
+    #[test]
+    fn a_name_and_note_at_the_limit_are_shown_whole() {
+        let name = "a".repeat(NAME_LIMIT);
+        let note = "n".repeat(NOTES_LIMIT);
+        let d = dir(&[("p", "a", &format!("FN:{name}\r\nNOTE:{note}\r\n"))]);
+        let v = view(&d, "p", "a", ALL);
+        assert_eq!((v.name, v.notes), (name, note));
     }
 
     #[test]
