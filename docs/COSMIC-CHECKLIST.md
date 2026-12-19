@@ -29,7 +29,7 @@ a real COSMIC session, with a real account where one is named. Each line gives t
 18. Shrink the window below 648 px: one pane at a time, with a Back button on the card.
 19. Start `cosmic-ext-contacts` a second time: the open window is raised, no second window appears.
 20. Change the sort order in Settings: the list reorders at once, and the choice survives a restart.
-21. With Contacts open, stop the user's `evolution-addressbook-factory` service (`pkill evolution-addre`): the list keeps
+21. With Contacts open, stop the `evolution-addressbook-factory` process (D-Bus starts it again on demand): the list keeps
     its contacts, and Contacts reconnects by itself.
 22. Run `cosmic-ext-contacts --version`: prints `cosmic-ext-contacts 0.1.0`.
 23. Open the idle window and watch `top` for a minute: CPU stays near zero.
