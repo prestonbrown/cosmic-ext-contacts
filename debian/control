@@ -1,0 +1,27 @@
+Source: cosmic-ext-contacts
+Section: utils
+Priority: optional
+Maintainer: Preston Brown <7024735+prestonbrown@users.noreply.github.com>
+Build-Depends:
+    debhelper-compat (=13),
+    just (>= 1.13),
+    libxkbcommon-dev,
+    pkg-config,
+    rust-all,
+Standards-Version: 4.6.2
+Homepage: https://github.com/prestonbrown/cosmic-ext-contacts
+Vcs-Browser: https://github.com/prestonbrown/cosmic-ext-contacts
+Vcs-Git: https://github.com/prestonbrown/cosmic-ext-contacts.git
+Rules-Requires-Root: no
+
+Package: cosmic-ext-contacts
+Architecture: amd64 arm64
+Depends: ${misc:Depends}, ${shlibs:Depends}, evolution-data-server, libxkbcommon0
+Recommends: gnome-online-accounts-gtk, xdg-utils
+Description: Contacts viewer for the COSMIC(TM) desktop
+ Contacts shows the contacts kept by Evolution Data Server: Google,
+ Nextcloud and other CardDAV accounts added in Online Accounts, and local
+ address books. It lists and searches them and opens a contact's email,
+ phone, address and web links.
+ .
+ This version only reads. It does not edit, add or delete contacts.
