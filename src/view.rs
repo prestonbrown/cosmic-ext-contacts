@@ -171,12 +171,9 @@ fn framed<'a>(
             cosmic::iced::widget::container::Style {
                 border: cosmic::iced::Border {
                     radius: c.corner_radii.radius_s.into(),
-                    width: FOCUS_RING,
-                    color: if marked {
-                        c.accent.base.into()
-                    } else {
-                        cosmic::iced::Color::TRANSPARENT
-                    },
+                    // Nothing is drawn while the pane is not marked; only its room stays.
+                    width: if marked { FOCUS_RING } else { 0.0 },
+                    color: c.accent.base.into(),
                 },
                 ..Default::default()
             }
