@@ -188,6 +188,8 @@ pub enum Message {
     LoadingLabel,
     /// The pointer was used: the focus mark goes away.
     PointerUsed,
+    /// No program could open a link.
+    OpenFailed,
     /// Scrolls the list to where the state says it is.
     Rescroll,
     /// A `show` request waited long enough for its book.
@@ -335,10 +337,12 @@ impl App {
 
     fn launch(&mut self, l: Launch) -> Task<Message> {
         match l {
-            Launch::Open(uri) => {
-                spawn_open(&uri);
-                Task::none()
-            }
+            Launch::Open(uri) => cosmic::task::future(async move {
+                match tokio::task::spawn_blocking(move || run_open(&uri)).await {
+                    Ok(true) => Message::None,
+                    _ => Message::OpenFailed,
+                }
+            }),
             Launch::Copy(text) => {
                 let toast = self
                     .toasts
@@ -496,21 +500,26 @@ impl App {
     }
 }
 
-/// Hands a link to the desktop. The program is `xdg-open`, found on the PATH.
-fn spawn_open(uri: &str) {
+/// Hands a link to the desktop and waits for `xdg-open`, found on the PATH, to finish. `false` when it could not
+/// start or reported a failure.
+fn run_open(uri: &str) -> bool {
     match std::process::Command::new("xdg-open")
         .arg(uri)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn()
+        .status()
     {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
+        Ok(status) => {
+            if !status.success() {
+                log(&format!("xdg-open failed: {status}"));
+            }
+            status.success()
         }
-        Err(e) => log(&format!("could not start xdg-open: {:?}", e.kind())),
+        Err(e) => {
+            log(&format!("could not start xdg-open: {:?}", e.kind()));
+            false
+        }
     }
 }
 
@@ -908,6 +917,12 @@ impl App {
             Message::Handlers(h) => self.handlers = h,
             Message::LoadingLabel => self.show_loading_label = true,
             Message::PointerUsed => self.keyboard_focus = false,
+            Message::OpenFailed => {
+                return self
+                    .toasts
+                    .push(Toast::new(fl!("open-failed")).duration(Duration::from_secs(4)))
+                    .map(cosmic::Action::App);
+            }
             Message::Rescroll => return self.scroll_to(self.state.offset),
             Message::ShowTimeout => {
                 self.state.give_up_show();

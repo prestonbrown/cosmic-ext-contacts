@@ -50,6 +50,7 @@ no-matches = No matches
 no-matches-in = No matches in { $scope }
 search-all = Search all contacts
 online-accounts = Online Accounts
+open-failed = Could not open that link.
 online-accounts-missing = Install gnome-online-accounts-gtk to add accounts.
 try-again = Try again
 book-failed = { $books } could not be opened.
