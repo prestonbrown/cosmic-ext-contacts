@@ -1,0 +1,631 @@
+//! Everything the window shows, as plain data: books, contacts, scope, search, selection, the list and its scroll
+//! position, and the layout. No widgets and no threads; `app.rs` draws it and feeds it events.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use contacts_core::{Batch, Card, ContactId, Directory, Entry, Heading, Row, Scope, SortOrder};
+use eds::{Book, Event, Status, Unavailable};
+
+use crate::layout::{Layout, Pane, Zone};
+use crate::list::{Line, Lines, TypeAhead};
+use crate::names;
+use crate::settings::Config;
+
+/// What the sidebar has selected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Nav {
+    All,
+    Book(String),
+    Group(String),
+}
+
+impl Nav {
+    fn scope(&self) -> Scope<'_> {
+        match self {
+            Nav::All => Scope::All,
+            Nav::Book(b) => Scope::Book(b),
+            Nav::Group(g) => Scope::Group(g),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Service {
+    Starting,
+    Available,
+    Unavailable(Unavailable),
+}
+
+#[derive(Clone, Debug)]
+pub struct BookInfo {
+    pub book: Book,
+    /// The book's first load has finished.
+    pub loaded: bool,
+}
+
+/// What the list pane shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ListView {
+    Rows,
+    /// Nothing yet, and the contacts are still arriving.
+    Loading,
+    /// EDS is not available and there is nothing cached.
+    Unavailable(Unavailable),
+    /// No contact anywhere.
+    NoContacts,
+    /// A book or group with no contact in it.
+    EmptyScope,
+    /// A search with no hit.
+    NoMatches,
+}
+
+/// What a change did, for the caller to carry out.
+#[derive(Debug, Default, PartialEq)]
+pub struct Outcome {
+    /// A new scroll offset for the list.
+    pub scroll: Option<f32>,
+    /// Cards that were added, changed or removed; their cached photos are stale.
+    pub touched: Vec<ContactId>,
+}
+
+pub struct State {
+    dir: Directory,
+    books: HashMap<String, BookInfo>,
+    pub service: Service,
+    pub nav: Nav,
+    pub query: String,
+    selected: Option<ContactId>,
+    /// The card that was shown has been removed.
+    pub card_gone: bool,
+    lines: Lines,
+    pub offset: f32,
+    pub view_h: f32,
+    pub width: f32,
+    pub layout: Layout,
+    pub pane: Pane,
+    pub zone: Zone,
+    /// The sidebar overlay (medium, narrow) or the sidebar itself (wide) is open.
+    pub sidebar_open: bool,
+    pub config: Config,
+    typed: TypeAhead,
+    pending_show: Option<ContactId>,
+    all_count: usize,
+    book_counts: HashMap<String, usize>,
+    groups: Vec<(String, usize)>,
+}
+
+impl State {
+    pub fn new(config: Config, width: f32) -> State {
+        let mut dir = Directory::new();
+        dir.set_sort_order(config.sort.into());
+        let layout = Layout::for_width(width);
+        State {
+            dir,
+            books: HashMap::new(),
+            service: Service::Starting,
+            nav: Nav::All,
+            query: String::new(),
+            selected: None,
+            card_gone: false,
+            lines: Lines::default(),
+            offset: 0.0,
+            view_h: 600.0,
+            width,
+            layout,
+            pane: Pane::List,
+            zone: Zone::List,
+            sidebar_open: layout == Layout::Wide,
+            config,
+            typed: TypeAhead::default(),
+            pending_show: None,
+            all_count: 0,
+            book_counts: HashMap::new(),
+            groups: Vec::new(),
+        }
+    }
+
+    // ---- reading
+
+    pub fn directory(&self) -> &Directory {
+        &self.dir
+    }
+
+    pub fn lines(&self) -> &Lines {
+        &self.lines
+    }
+
+    pub fn selected(&self) -> Option<&ContactId> {
+        self.selected.as_ref()
+    }
+
+    pub fn selected_entry(&self) -> Option<&Entry> {
+        self.dir.get(self.selected.as_ref()?)
+    }
+
+    pub fn book(&self, uid: &str) -> Option<&BookInfo> {
+        self.books.get(uid)
+    }
+
+    /// Books by name, then UID.
+    pub fn books(&self) -> Vec<&BookInfo> {
+        let mut v: Vec<&BookInfo> = self.books.values().collect();
+        v.sort_by(|a, b| {
+            contacts_core::fold(&a.book.name)
+                .cmp(&contacts_core::fold(&b.book.name))
+                .then_with(|| a.book.uid.cmp(&b.book.uid))
+        });
+        v
+    }
+
+    pub fn groups(&self) -> &[(String, usize)] {
+        &self.groups
+    }
+
+    pub fn all_count(&self) -> usize {
+        self.all_count
+    }
+
+    pub fn book_count(&self, uid: &str) -> usize {
+        self.book_counts.get(uid).copied().unwrap_or(0)
+    }
+
+    /// Every sidebar entry in the order it is drawn.
+    pub fn nav_items(&self) -> Vec<Nav> {
+        let mut v = vec![Nav::All];
+        v.extend(self.books().into_iter().map(|b| Nav::Book(b.book.uid.clone())));
+        v.extend(self.groups.iter().map(|(g, _)| Nav::Group(g.clone())));
+        v
+    }
+
+    /// The scope's name for messages: a book's name, a group's name, or `None` for everything.
+    pub fn scope_name(&self) -> Option<String> {
+        match &self.nav {
+            Nav::All => None,
+            Nav::Book(b) => self.books.get(b).map(|i| i.book.name.clone()),
+            Nav::Group(g) => Some(g.clone()),
+        }
+    }
+
+    pub fn loading(&self) -> bool {
+        match self.service {
+            Service::Starting => true,
+            Service::Unavailable(_) => false,
+            Service::Available => self.books.is_empty() || self.books.values().any(|b| !b.loaded),
+        }
+    }
+
+    pub fn list_view(&self) -> ListView {
+        if !self.lines.is_empty() {
+            return ListView::Rows;
+        }
+        if !self.query.trim().is_empty() && self.all_count > 0 {
+            return ListView::NoMatches;
+        }
+        if let Service::Unavailable(u) = self.service
+            && self.all_count == 0
+        {
+            return ListView::Unavailable(u);
+        }
+        if self.loading() {
+            return ListView::Loading;
+        }
+        if self.all_count == 0 {
+            ListView::NoContacts
+        } else {
+            ListView::EmptyScope
+        }
+    }
+
+    /// The reason the service is down while cards are still shown.
+    pub fn service_banner(&self) -> Option<Unavailable> {
+        match self.service {
+            Service::Unavailable(u) if self.all_count > 0 => Some(u),
+            _ => None,
+        }
+    }
+
+    /// Books that need a sign-in and fall in the current scope.
+    pub fn sign_in_books(&self) -> Vec<&BookInfo> {
+        self.books()
+            .into_iter()
+            .filter(|b| b.book.status == Status::NeedsSignIn)
+            .filter(|b| match &self.nav {
+                Nav::Book(uid) => *uid == b.book.uid,
+                _ => true,
+            })
+            .collect()
+    }
+
+    pub fn sort_order(&self) -> SortOrder {
+        self.dir.sort_order()
+    }
+
+    // ---- events from EDS
+
+    pub fn apply_events(&mut self, events: impl IntoIterator<Item = Event>) -> Outcome {
+        let mut touched = Vec::new();
+        let mut finished: Vec<String> = Vec::new();
+        for ev in events {
+            match ev {
+                Event::Available => self.service = Service::Available,
+                Event::Unavailable(u) => self.service = Service::Unavailable(u),
+                Event::BookFound(b) | Event::BookChanged(b) => {
+                    let loaded = self.books.get(&b.uid).is_some_and(|i| i.loaded);
+                    self.books.insert(b.uid.clone(), BookInfo { book: b, loaded });
+                }
+                Event::BookGone { uid } => {
+                    self.books.remove(&uid);
+                    for row in self.dir.rows(Scope::Book(&uid)) {
+                        if let Row::Contact(e) = row {
+                            touched.push(e.id().clone());
+                        }
+                    }
+                    self.dir.remove_book(&uid);
+                    if self.nav == Nav::Book(uid) {
+                        self.nav = Nav::All;
+                    }
+                }
+                Event::Cards(b) => {
+                    let mut batch = Batch::default();
+                    for text in b.added.into_iter().chain(b.changed) {
+                        let Some(uid) = eds::card_uid(&text) else {
+                            continue;
+                        };
+                        let id = ContactId::new(&b.book, &uid);
+                        touched.push(id.clone());
+                        batch.put.push((id, text));
+                    }
+                    for uid in b.removed {
+                        let id = ContactId::new(&b.book, &uid);
+                        touched.push(id.clone());
+                        batch.remove.push(id);
+                    }
+                    self.dir.apply(batch);
+                }
+                Event::FirstLoadFinished { book } => {
+                    if let Some(i) = self.books.get_mut(&book) {
+                        i.loaded = true;
+                    }
+                    finished.push(book);
+                }
+            }
+        }
+        self.recount();
+        if let Some(sel) = self.selected.clone()
+            && self.dir.get(&sel).is_none()
+        {
+            self.selected = None;
+            self.card_gone = true;
+            if self.layout == Layout::Narrow {
+                self.pane = Pane::List;
+            }
+        }
+        if let Nav::Group(g) = &self.nav
+            && !self.groups.iter().any(|(n, _)| contacts_core::fold(n) == contacts_core::fold(g))
+        {
+            self.nav = Nav::All;
+        }
+        let shown = self.try_show();
+        let scroll = if shown { self.rebuild_at_top_of_target() } else { self.rebuild() };
+        if let Some(p) = &self.pending_show
+            && finished.contains(&p.book)
+        {
+            self.pending_show = None;
+        }
+        Outcome { scroll, touched }
+    }
+
+    fn recount(&mut self) {
+        self.all_count = 0;
+        self.book_counts.clear();
+        for row in self.dir.rows(Scope::All) {
+            if let Row::Contact(e) = row {
+                self.all_count += 1;
+                *self.book_counts.entry(e.id().book.clone()).or_default() += 1;
+            }
+        }
+        self.groups = self.dir.groups();
+    }
+
+    /// Rebuilds the lines for the scope and query. Keeps the line at the top of the view where it is; at the very
+    /// top the view stays at the top. Returns a new scroll offset when the view must move.
+    pub fn rebuild(&mut self) -> Option<f32> {
+        let anchor = if self.offset > 0.0 {
+            self.lines.anchor(self.offset, self.view_h)
+        } else {
+            None
+        };
+        self.lines = self.build_lines();
+        let wanted = match anchor.and_then(|a| self.lines.restore(&a)) {
+            Some(y) => y,
+            None => self.offset,
+        };
+        let clamped = wanted.clamp(0.0, self.lines.max_offset(self.view_h));
+        if (clamped - self.offset).abs() > f32::EPSILON {
+            self.offset = clamped;
+            Some(clamped)
+        } else {
+            None
+        }
+    }
+
+    fn build_lines(&self) -> Lines {
+        let q = self.query.trim();
+        let items: Vec<Line> = if q.is_empty() {
+            self.dir
+                .rows(self.nav.scope())
+                .into_iter()
+                .map(|r| match r {
+                    Row::Heading(h) => Line::Heading(h),
+                    Row::Contact(e) => Line::Contact(e.id().clone()),
+                })
+                .collect()
+        } else {
+            self.dir
+                .search(q, self.nav.scope())
+                .into_iter()
+                .map(|h| Line::Contact(h.entry.id().clone()))
+                .collect()
+        };
+        Lines::new(items)
+    }
+
+    // ---- the user's moves
+
+    fn reset_view(&mut self) -> Option<f32> {
+        self.lines = self.build_lines();
+        let moved = self.offset != 0.0;
+        self.offset = 0.0;
+        moved.then_some(0.0)
+    }
+
+    /// Sets the search text. A new search starts at the top and selects its best hit unless the selected contact
+    /// is among the hits.
+    pub fn set_query(&mut self, q: &str) -> Outcome {
+        self.query = q.to_string();
+        self.typed.clear();
+        let mut scroll = self.reset_view();
+        if !self.query.trim().is_empty() {
+            let keep = self.selected.as_ref().is_some_and(|s| self.lines.contains(s));
+            if !keep {
+                self.selected = self
+                    .lines
+                    .first_contact()
+                    .and_then(|i| self.contact_at(i));
+                self.card_gone = false;
+            }
+            if let Some(s) = self.selected.clone()
+                && let Some(i) = self.lines.position(&s)
+            {
+                scroll = self.reveal(i).or(scroll);
+            }
+        }
+        Outcome {
+            scroll,
+            touched: Vec::new(),
+        }
+    }
+
+    /// Switches the sidebar entry. The search text stays and now covers the new scope.
+    pub fn set_nav(&mut self, nav: Nav) -> Option<f32> {
+        self.nav = nav;
+        self.typed.clear();
+        if self.layout != Layout::Wide {
+            self.sidebar_open = false;
+        }
+        self.pane = Pane::List;
+        let scroll = self.reset_view();
+        if self.selected.as_ref().is_some_and(|s| !self.lines.contains(s)) {
+            self.selected = None;
+            self.card_gone = false;
+        }
+        scroll
+    }
+
+    /// Searches everything: the button under "No matches in …".
+    pub fn search_everywhere(&mut self) -> Option<f32> {
+        self.set_nav(Nav::All)
+    }
+
+    fn contact_at(&self, line: usize) -> Option<ContactId> {
+        match self.lines.items().get(line)? {
+            Line::Contact(id) => Some(id.clone()),
+            Line::Heading(_) => None,
+        }
+    }
+
+    fn reveal(&mut self, line: usize) -> Option<f32> {
+        let y = self.lines.reveal(line, self.offset, self.view_h)?;
+        self.offset = y;
+        Some(y)
+    }
+
+    /// Selects a contact and brings its row into view. `open` shows the card on a narrow window.
+    pub fn select(&mut self, id: ContactId, open: bool) -> Option<f32> {
+        self.selected = Some(id.clone());
+        self.card_gone = false;
+        if open && self.layout == Layout::Narrow {
+            self.pane = Pane::Card;
+        }
+        self.lines.position(&id).and_then(|i| self.reveal(i))
+    }
+
+    /// Up or Down in the list: one contact further, or the first (Down) or last (Up) when none is selected.
+    pub fn step(&mut self, dir: i32) -> Option<f32> {
+        let from = self.selected.as_ref().and_then(|s| self.lines.position(s));
+        let to = self.lines.step_contact(from, dir)?;
+        let id = self.contact_at(to)?;
+        self.select(id, false)
+    }
+
+    pub fn select_edge(&mut self, last: bool) -> Option<f32> {
+        let to = if last {
+            self.lines.last_contact()
+        } else {
+            self.lines.first_contact()
+        }?;
+        let id = self.contact_at(to)?;
+        let scroll = self.select(id, false);
+        // Home and End also bring the very top and bottom of the list into view.
+        let y = if last { self.lines.max_offset(self.view_h) } else { 0.0 };
+        if scroll.is_some() || (self.offset - y).abs() > f32::EPSILON {
+            self.offset = y;
+            return Some(y);
+        }
+        scroll
+    }
+
+    /// A character typed with the list focused: selects the first contact whose name starts with what was typed.
+    pub fn type_char(&mut self, c: &str, now: Duration) -> Option<f32> {
+        let typed = contacts_core::fold(self.typed.push(c, now));
+        if typed.trim().is_empty() {
+            return None;
+        }
+        let sort = self.dir.sort_order();
+        let hit = self.lines.items().iter().find_map(|l| match l {
+            Line::Contact(id) => {
+                let e = self.dir.get(id)?;
+                names::jump_key(e.contact(), sort).starts_with(&typed).then(|| id.clone())
+            }
+            Line::Heading(_) => None,
+        })?;
+        self.select(hit, false)
+    }
+
+    /// A click on a letter of the strip: scrolls so the heading is at the top.
+    pub fn jump_to_heading(&mut self, h: Heading) -> Option<f32> {
+        let i = self.lines.heading_position(h)?;
+        let y = self.lines.top(i).min(self.lines.max_offset(self.view_h));
+        self.offset = y;
+        Some(y)
+    }
+
+    /// The list scrolled by the user.
+    pub fn scrolled(&mut self, offset: f32, view_h: f32) {
+        self.offset = offset;
+        self.view_h = view_h;
+    }
+
+    pub fn resize(&mut self, width: f32) {
+        let was = self.layout;
+        self.width = width;
+        self.layout = Layout::for_width(width);
+        if self.layout != was {
+            self.sidebar_open = self.layout == Layout::Wide;
+            if self.layout != Layout::Narrow {
+                self.pane = Pane::List;
+            }
+            if self.layout == Layout::Narrow && self.selected.is_none() {
+                self.pane = Pane::List;
+            }
+        }
+    }
+
+    pub fn toggle_sidebar(&mut self) {
+        self.sidebar_open = !self.sidebar_open;
+        if self.sidebar_open && self.layout != Layout::Wide {
+            self.zone = Zone::Sidebar;
+        }
+    }
+
+    /// F6: the next pane. A narrow window swaps list and card; wider ones move the arrow keys between the
+    /// sidebar, list and card.
+    pub fn next_pane(&mut self) {
+        if self.layout == Layout::Narrow {
+            self.pane = if self.pane == Pane::List && self.selected.is_some() {
+                Pane::Card
+            } else {
+                Pane::List
+            };
+            self.zone = if self.pane == Pane::Card { Zone::Card } else { Zone::List };
+            return;
+        }
+        let sidebar = self.layout == Layout::Wide || self.sidebar_open;
+        self.zone = match (self.zone, sidebar) {
+            (Zone::Sidebar, _) => Zone::List,
+            (Zone::List, _) => Zone::Card,
+            (Zone::Card, true) => Zone::Sidebar,
+            (Zone::Card, false) => Zone::List,
+        };
+    }
+
+    /// Escape: clears the search, else goes back from the card, else closes the sidebar overlay.
+    /// Returns whether it did anything.
+    pub fn escape(&mut self) -> Option<Outcome> {
+        if !self.query.is_empty() {
+            return Some(self.set_query(""));
+        }
+        if self.layout == Layout::Narrow && self.pane == Pane::Card {
+            self.pane = Pane::List;
+            self.zone = Zone::List;
+            return Some(Outcome::default());
+        }
+        if self.layout != Layout::Wide && self.sidebar_open {
+            self.sidebar_open = false;
+            return Some(Outcome::default());
+        }
+        None
+    }
+
+    /// Up or Down with the sidebar focused: the neighbor entry.
+    pub fn step_nav(&mut self, dir: i32) -> Option<f32> {
+        let items = self.nav_items();
+        let at = items.iter().position(|n| *n == self.nav).unwrap_or(0) as i32;
+        let to = (at + dir).clamp(0, items.len() as i32 - 1) as usize;
+        if to as i32 == at {
+            return None;
+        }
+        let keep_open = self.sidebar_open;
+        let s = self.set_nav(items[to].clone());
+        self.sidebar_open = keep_open;
+        s
+    }
+
+    /// Asks for a contact to be shown as soon as it is known (`show <book> <contact>` on the command line).
+    pub fn show(&mut self, id: ContactId) -> Option<f32> {
+        self.pending_show = Some(id);
+        if self.try_show() {
+            self.rebuild_at_top_of_target()
+        } else {
+            None
+        }
+    }
+
+    fn try_show(&mut self) -> bool {
+        let Some(id) = self.pending_show.clone() else {
+            return false;
+        };
+        if self.dir.get(&id).is_none() {
+            return false;
+        }
+        self.pending_show = None;
+        self.nav = Nav::All;
+        self.query.clear();
+        self.selected = Some(id);
+        self.card_gone = false;
+        if self.layout == Layout::Narrow {
+            self.pane = Pane::Card;
+        }
+        true
+    }
+
+    fn rebuild_at_top_of_target(&mut self) -> Option<f32> {
+        self.lines = self.build_lines();
+        let target = self.selected.clone()?;
+        let i = self.lines.position(&target)?;
+        // Put the row in the upper third of the view.
+        let y = (self.lines.top(i) - self.view_h / 3.0).clamp(0.0, self.lines.max_offset(self.view_h));
+        self.offset = y;
+        Some(y)
+    }
+
+    pub fn clear_selection_note(&mut self) {
+        self.card_gone = false;
+    }
+}
+
+/// The card of a contact, for code that holds an id.
+pub fn card_of<'a>(state: &'a State, id: &ContactId) -> Option<&'a Card> {
+    state.directory().get(id).map(|e| e.card())
+}
