@@ -876,3 +876,14 @@ fn a_narrow_window_acts_on_the_card_whenever_it_is_shown() {
     w.next_pane();
     assert_eq!(w.active_zone(), Zone::Card);
 }
+
+#[test]
+fn a_removed_card_is_reported_as_touched_so_its_picture_is_dropped() {
+    let mut s = loaded();
+    let out = s.apply_events([Event::Cards(CardBatch {
+        book: "p".into(),
+        removed: vec!["a".into()],
+        ..CardBatch::default()
+    })]);
+    assert_eq!(out.touched, vec![id("p", "a")]);
+}

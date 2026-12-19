@@ -18,7 +18,7 @@ if [ -z "${SHOT_CHILD:-}" ]; then
     pids=()
     for w in ${WIDTHS:-$ALL_WIDTHS}; do
         for t in ${THEMES:-$ALL_THEMES}; do
-            SHOT_CHILD=1 WIDTHS=$w THEMES=$t VDESK_NAME=contacts-${w%%x*}-$t "$0" "$OUT" "$@" &
+            SHOT_CHILD=1 WIDTHS=$w THEMES=$t VDESK_NAME=${VDESK_NAME:-contacts}-${w%%x*}-$t "$0" "$OUT" "$@" &
             pids+=($!)
         done
     done
@@ -76,6 +76,15 @@ key_copy_focus() { chord shift Tab; }
 key_focus_scroll() { chord shift Tab; sleep 0.5; }
 key_card_hover() { vdesk sh swaymsg seat seat0 cursor set "$HOVER_X" "$HOVER_Y" > /dev/null; sleep 0.3; vdesk sh swaymsg seat seat0 cursor set $((HOVER_X + 2)) "$HOVER_Y" > /dev/null; }
 
+# The card pane is the active one with the keyboard: a page down, then the End key.
+key_card_page() { [ "$W" = 400 ] || keys F6; keys Next; }
+key_card_end() { [ "$W" = 400 ] || keys F6; keys End; }
+# Arrow keys on the list mark the list; F6 twice on a wide window marks the sidebar.
+key_focus_list() { keys Down; }
+key_focus_sidebar() { if [ "$W" = 1080 ]; then keys F6; keys F6; else keys F9; fi; keys Down; }
+# The first book by name is the one that cannot open.
+key_book_failed() { if [ "$W" = 1080 ]; then keys F6; keys F6; else keys F9; fi; keys Down; }
+
 main_rig_scenes() {
     run_scene list 'selected=true' show $BOOK show-p00
     run_scene list_none 'view=rows rows=.* selected=false'
@@ -88,6 +97,11 @@ main_rig_scenes() {
     run_scene card_company 'selected=true' show $BOOK show-company
     run_scene card_nameless 'selected=true' show $BOOK show-nameless
     run_scene focus_scroll 'selected=true' show $BOOK show-full
+    run_scene card_page 'selected=true' show $BOOK show-full
+    run_scene card_end 'selected=true' show $BOOK show-full
+    run_scene show_missing 'selected=false gone=true' show $BOOK no-such-contact
+    run_scene focus_list 'view=rows rows=.* selected=false'
+    run_scene focus_sidebar 'view=rows rows=.* selected=false'
     run_scene copy_focus 'selected=true' show $BOOK show-ru
     case $W in 1080) HOVER_X=800 HOVER_Y=270 ;; 800) HOVER_X=600 HOVER_Y=200 ;; *) HOVER_X=200 HOVER_Y=420 ;; esac
     run_scene card_hover 'selected=true' show $BOOK show-ru
@@ -117,6 +131,19 @@ export RIG_VARIED=1
 rig_start --local 14 --dav 5 --ro 3
 "$GUI_REPO/tools/test-eds.sh" ctl "$RIG" exec python3 -I "$GUI_REPO/tools/rig-cards.py" showcase > /dev/null
 width_theme_loop main_rig_scenes
+
+if wanted_any book_failed book_failed_rows; then
+    # A book that cannot be opened, beside books that can.
+    rig_start --local 14 --dav 5 --ro 3
+    printf '[Data Source]\nDisplayName=Broken book\nEnabled=true\n\n[Address Book]\nBackendName=no-such-backend\n' \
+        > "$RIG/config/evolution/sources/rig-broken.source"
+    sleep 5
+    failed_scenes() {
+        run_scene book_failed_rows 'view=rows rows=.* selected=false'
+        run_scene book_failed 'view=rows rows=.* selected=false'
+    }
+    width_theme_loop failed_scenes
+fi
 
 if wanted_any empty; then
     # Nothing in any book and no account that needs a sign-in: the empty state.

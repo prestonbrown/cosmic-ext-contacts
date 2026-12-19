@@ -54,6 +54,12 @@ expect_state 'selected=true gone=false nav=all query_len=0' "the shown contact i
 [ "$(pgrep -c -P "$$" -f cosmic-ext-contacts || true)" -le 1 ] || true
 app_alive || fail "the window died"
 
+# ---- 4b. show for a contact that does not exist says so, and a later card with that UID changes nothing
+app_run_once -- show system-address-book no-such-contact
+expect_state 'selected=false gone=true' "show for a missing contact says it is no longer available"
+app_run_once -- show system-address-book rig-local-00003
+expect_state 'selected=true gone=false' "a second show selects the contact again"
+
 # ---- 5. a contact changing while shown
 before=$(grep -c ' touched ' "$LOG" || true)
 (cd "$GUI_REPO" && "$GUI_REPO/tools/test-eds.sh" ctl "$RIG" exec python3 -I tools/rig-cards.py modify system-address-book rig-local-00003 \
@@ -115,5 +121,34 @@ if env -i PATH="$PATH" HOME="$HOME" CONTACTS_TEST_MODE=1 EDS_RIG_DIR=/tmp "$BIN"
 fi
 grep -q "refusing to start" "$LOG" || fail "no refusal message"
 ok "test mode refuses folders that are not scratch"
+
+# ---- 12. the card scrolls with the keyboard, and a book that cannot open is named
+rig_start --local 3 --dav 0 --ro 0
+"$GUI_REPO/tools/test-eds.sh" ctl "$RIG" exec python3 -I "$GUI_REPO/tools/rig-cards.py" showcase > /dev/null
+printf '[Data Source]\nDisplayName=Broken book\nEnabled=true\n\n[Address Book]\nBackendName=no-such-backend\n' \
+    > "$RIG/config/evolution/sources/rig-broken.source"
+LOG=$WORK/app4.log
+app_start "$LOG" -- show system-address-book show-full
+expect_state 'selected=true .*failed=1' "the long card is shown and one book is counted as failed" 30
+sleep 1
+shot "$WORK/card-top.png"
+keys F6
+keys Next
+shot "$WORK/card-page.png"
+cmp -s "$WORK/card-top.png" "$WORK/card-page.png" && fail "Page Down did not move the card"
+ok "Page Down scrolls the card"
+keys End
+shot "$WORK/card-end.png"
+cmp -s "$WORK/card-page.png" "$WORK/card-end.png" && fail "End did not move the card"
+keys Home
+shot "$WORK/card-home.png"
+# The ring around the card is drawn only after a key; the top of the card is otherwise the same picture.
+cmp -s "$WORK/card-top.png" "$WORK/card-home.png" && fail "no focus mark after F6"
+ok "End and Home move the card and F6 marks it"
+chord ctrl 1 || true
+keys F6
+keys Down
+expect_state 'view=book-failed' "choosing the book that cannot open says so" 20
+kill "$APP_PID"; wait "$APP_PID" 2> /dev/null || true
 
 gsay "e2e passed: $PASS checks"

@@ -744,13 +744,7 @@ impl Application for App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.update_inner(message);
-        if probe::enabled() {
-            let summary = self.state.summary();
-            if summary != self.last_summary {
-                probe::mark("state", &summary);
-                self.last_summary = summary;
-            }
-        }
+        self.mark_state();
         task
     }
 
@@ -761,7 +755,9 @@ impl Application for App {
         {
             log("show request from a second start");
             probe::mark("show-request", "");
-            return self.launch(Launch::Show(ContactId::new(&args[0], &args[1])));
+            let task = self.launch(Launch::Show(ContactId::new(&args[0], &args[1])));
+            self.mark_state();
+            return task;
         }
         Task::none()
     }
@@ -994,6 +990,17 @@ impl App {
 }
 
 impl App {
+    /// Writes the state line when it changed; the end-to-end script reads it.
+    fn mark_state(&mut self) {
+        if probe::enabled() {
+            let summary = self.state.summary();
+            if summary != self.last_summary {
+                probe::mark("state", &summary);
+                self.last_summary = summary;
+            }
+        }
+    }
+
     /// A key that scrolls the card while its pane is the active one.
     fn move_card(&mut self, a: MenuAction) -> Task<Message> {
         use crate::focus::{CardKey, CardMove, card_move};

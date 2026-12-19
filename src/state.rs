@@ -284,7 +284,7 @@ impl State {
             Nav::Group(_) => "group",
         };
         format!(
-            "view={view} rows={} contacts={} books={} selected={} gone={} nav={nav} query_len={} layout={:?} pane={:?} sidebar={} sign_in={}",
+            "view={view} rows={} contacts={} books={} selected={} gone={} nav={nav} query_len={} layout={:?} pane={:?} sidebar={} sign_in={} failed={}",
             self.lines.contact_count(),
             self.all_count,
             self.books.len(),
@@ -295,6 +295,7 @@ impl State {
             self.pane,
             self.sidebar_open,
             self.sign_in_books().len(),
+            self.failed_books().len(),
         )
     }
 
