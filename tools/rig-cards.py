@@ -30,7 +30,13 @@ CATS = ("Book club", "Neighbors", "Chess", "Work")
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 
 
+# With RIG_VARIED set the other books draw their names from other places in the lists, so no two people share a name.
+SHIFT = {"rig-dav": 17, "rig-ro": 25, "rig-locked": 31}
+
+
 def card(prefix, i):
+    if os.environ.get("RIG_VARIED"):
+        i += SHIFT.get(prefix, 0)
     first = FIRST[i % len(FIRST)]
     last = LAST[(i // len(FIRST) + i * 7) % len(LAST)]
     uid = "%s-%05d" % (prefix, i)
@@ -71,6 +77,79 @@ def picture(i):
 
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, w, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(b"".join(rows), 6)) + chunk(b"IEND", b""))
+
+
+def portrait(k):
+    """A 160 px drawn portrait (head, hair, shoulders, maybe glasses): nobody real, made by this script."""
+    import struct
+    import zlib
+
+    w = 160
+    looks = [
+        # background, skin, hair, shirt, hair style, glasses
+        ((196, 214, 235), (236, 192, 160), (60, 40, 30), (70, 90, 140), "short", False),
+        ((240, 214, 190), (150, 100, 70), (25, 20, 20), (180, 70, 80), "long", False),
+        ((205, 230, 210), (245, 205, 175), (190, 140, 70), (60, 120, 90), "bun", True),
+        ((225, 205, 235), (110, 72, 50), (20, 18, 18), (230, 190, 70), "curly", False),
+        ((250, 232, 200), (230, 180, 140), (150, 150, 155), (100, 80, 130), "short", True),
+        ((200, 225, 230), (200, 150, 115), (40, 30, 25), (200, 110, 60), "bald", False),
+        ((235, 210, 210), (240, 200, 170), (160, 70, 40), (50, 60, 70), "long", True),
+        ((215, 220, 245), (175, 125, 90), (35, 25, 20), (120, 160, 120), "curly", True),
+    ]
+    bg, skin, hair, shirt, style, glasses = looks[k % len(looks)]
+
+    def inside_ellipse(x, y, cx, cy, rx, ry):
+        return ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1.0
+
+    def color_at(x, y):
+        c = bg
+        if style in ("long", "curly") and (inside_ellipse(x, y, 80, 70, 50, 56) and y < 130):
+            c = hair
+        if style == "bun" and inside_ellipse(x, y, 80, 22, 16, 14):
+            c = hair
+        if inside_ellipse(x, y, 80, 168, 72, 52):
+            c = shirt
+        if inside_ellipse(x, y, 80, 112, 13, 20):
+            c = skin
+        if inside_ellipse(x, y, 80, 74, 34, 42):
+            c = skin
+        if style != "bald" and inside_ellipse(x, y, 80, 58, 36, 30) and y < 60:
+            c = hair
+        if style == "curly" and (inside_ellipse(x, y, 52, 60, 14, 18) or inside_ellipse(x, y, 108, 60, 14, 18)):
+            c = hair
+        if inside_ellipse(x, y, 67, 76, 3.5, 4.5) or inside_ellipse(x, y, 93, 76, 3.5, 4.5):
+            c = (40, 35, 35)
+        if glasses and (abs(((x - 67) ** 2 + (y - 76) ** 2) ** 0.5 - 11) < 1.6 or abs(((x - 93) ** 2 + (y - 76) ** 2) ** 0.5 - 11) < 1.6
+                        or (72 < x < 88 and 74 < y < 76)):
+            c = (50, 50, 60)
+        if inside_ellipse(x, y, 80, 95, 10, 4) and y > 95:
+            c = (175, 90, 90)
+        return c
+
+    rows = []
+    for y in range(w):
+        row = bytearray([0])
+        for x in range(w):
+            acc = [0, 0, 0]
+            for dy in (0.25, 0.75):
+                for dx in (0.25, 0.75):
+                    cc = color_at(x + dx, y + dy)
+                    for n in range(3):
+                        acc[n] += cc[n]
+            row += bytes(v // 4 for v in acc)
+        rows.append(bytes(row))
+
+    def chunk(kind, data):
+        c = struct.pack(">I", len(data)) + kind + data
+        return c + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, w, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(rows), 6)) + chunk(b"IEND", b""))
+
+
+def with_portrait(text, k):
+    data = base64.b64encode(portrait(k)).decode()
+    return text.replace("END:VCARD", "PHOTO;ENCODING=b;TYPE=PNG:%s\r\nEND:VCARD" % data)
 
 
 def with_photo(text, i):
@@ -146,6 +225,52 @@ def vcard(*lines):
     return "\r\n".join(("BEGIN:VCARD", "VERSION:3.0") + lines + ("END:VCARD",)) + "\r\n"
 
 
+def more_people():
+    """Thirty people with different names, jobs and places; the first eight carry a drawn portrait."""
+    rows = [
+        ("Mirela", "Antonescu", "Hartwell Dental", "Dentist"),
+        ("Tobias", "Lindqvist", "Nordlys Bakery", "Head baker"),
+        ("Amara", "Okafor", "Riverside Library", "Librarian"),
+        ("Haruto", "Tanaka", "Tanaka Cycles", "Owner"),
+        ("Greta", "Vandenberg", "Vandenberg Orchards", "Grower"),
+        ("Mateo", "Salazar", "Salazar Woodworks", "Carpenter"),
+        ("Ingrid", "Halvorsen", "Fjord Physio", "Physiotherapist"),
+        ("Kofi", "Mensah", "Mensah & Daughters", "Accountant"),
+        ("Priya", "Raghunathan", "Lakeside Clinic", "Pediatrician"),
+        ("Lucian", "Moreau", "Moreau Printing", ""),
+        ("Zofia", "Kowalczyk", "Pine Street Cafe", "Barista"),
+        ("Declan", "Fitzgerald", "Fitzgerald Plumbing", "Plumber"),
+        ("Noor", "Al-Farsi", "Dunes Travel", "Agent"),
+        ("Bjorn", "Eriksen", "Eriksen Boatyard", "Boatwright"),
+        ("Chiara", "Benedetti", "Benedetti Pottery", "Potter"),
+        ("Oluwaseun", "Adeyemi", "Adeyemi Realty", "Broker"),
+        ("Sven", "Karlsson", "Karlsson Electric", "Electrician"),
+        ("Ximena", "Castillo", "Casa Castillo", "Chef"),
+        ("Dmitri", "Volkov", "Volkov Chess Club", "Coach"),
+        ("Aiko", "Nakamura", "Nakamura Tea House", "Owner"),
+        ("Fatima", "Zahra", "Zahra Tailoring", "Tailor"),
+        ("Henrik", "Johansson", "Harbor Hardware", "Manager"),
+        ("Lena", "Hoffmann", "Hoffmann Optics", "Optician"),
+        ("Tariq", "Hussain", "Hussain Pharmacy", "Pharmacist"),
+        ("Sofia", "Papadakis", "Papadakis Olive Oil", "Producer"),
+        ("Emeka", "Obi", "Obi Studio", "Photographer"),
+        ("Wanjiru", "Kamau", "Kamau Coffee", "Roaster"),
+        ("Rafael", "Montenegro", "Montenegro Guitars", "Luthier"),
+        ("Ingeborg", "Svensson", "Svensson Dairy", ""),
+        ("Yuki", "Hashimoto", "Hashimoto Ceramics", "Designer"),
+    ]
+    out = []
+    for n, (first, last, org, job) in enumerate(rows):
+        slug = "%s.%s" % (first.lower(), last.lower().replace(" ", "").replace("&", ""))
+        lines = ["UID:show-p%02d" % n, "FN:%s %s" % (first, last), "N:%s;%s;;;" % (last, first),
+                 "EMAIL;TYPE=HOME:%s@example.test" % slug, "TEL;TYPE=CELL:+1 555 02%02d" % n, "ORG:" + org]
+        if job:
+            lines.append("TITLE:" + job)
+        c = vcard(*lines)
+        out.append(with_portrait(c, n) if n < 8 else c)
+    return out
+
+
 def showcase_cards():
     """People in several alphabets, and the odd kinds of card: a long full card, a list, a group, a company."""
     people = [
@@ -164,6 +289,7 @@ def showcase_cards():
     for uid, fn, n, org in people:
         cards.append(vcard("UID:" + uid, "FN:" + fn, "N:" + n, "ORG:" + org, "EMAIL;TYPE=WORK:%s@example.test" % uid,
                            "TEL;TYPE=CELL:+1 555 01%02d" % len(cards)))
+    cards.extend(more_people())
     cards.append(vcard(
         "UID:show-full", "FN:Dr. Maximiliana Featherstonehaugh-Ravenscroft III", "N:Featherstonehaugh-Ravenscroft;Maximiliana;;Dr.;III",
         "NICKNAME:Max", "ORG:Ravenscroft Institute for Extremely Long Organization Names;Department of Made-Up Studies",

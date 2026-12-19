@@ -1,6 +1,6 @@
 //! How a contact is named in the list and on the card.
 
-use contacts_core::{Contact, Kind, NameSource, SortOrder, fold};
+use contacts_core::{Contact, Heading, Kind, NameSource, SortOrder, fold};
 
 use crate::settings::NameOrder;
 
@@ -21,9 +21,13 @@ pub fn display_name(c: &Contact, order: NameOrder) -> String {
 /// One or two letters for a picture-less avatar: the first letters of the first and last words, or the first
 /// letter of a single word.
 pub fn initials(name: &str) -> String {
-    let mut words = name
+    let only_titles = name
         .split(|c: char| c.is_whitespace() || c == ',')
         .filter(|w| !w.is_empty())
+        .all(is_title);
+    let mut words = name
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|w| !w.is_empty() && (!is_title(w) || only_titles))
         .filter_map(|w| w.chars().find(|c| c.is_alphanumeric()));
     let Some(first) = words.next() else {
         return String::new();
@@ -38,6 +42,102 @@ pub fn initials(name: &str) -> String {
 
 fn joins(c: char) -> bool {
     matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF)
+}
+
+const TITLES: &[&str] = &[
+    "dr", "prof", "mr", "mrs", "ms", "mx", "sir", "dame", "rev", "hon", "jr", "sr", "ii", "iii",
+    "iv", "md", "phd",
+];
+
+fn is_title(word: &str) -> bool {
+    TITLES.contains(&word.trim_matches('.').to_lowercase().as_str())
+}
+
+fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0x20000..=0x2FFFF)
+}
+
+fn first_letter(s: &str) -> Option<char> {
+    s.chars().find(|c| c.is_alphanumeric())
+}
+
+/// The letters in a picture-less avatar. A person with a structured name gets the first letters of the given and
+/// family names, so titles and suffixes never count; any other name uses the first and last words that are not
+/// titles.
+pub fn contact_initials(c: &Contact) -> String {
+    if c.kind == Kind::Person && c.name_source == NameSource::Name {
+        let given = first_letter(&c.name.given);
+        let family = first_letter(&c.name.family);
+        let letters: Option<(char, Option<char>)> = match (given, family) {
+            (Some(g), Some(f)) if is_han(g) || is_han(f) => {
+                Some((if is_han(f) { f } else { g }, None))
+            }
+            (Some(g), Some(_)) if joins(g) => Some((g, None)),
+            (Some(g), Some(f)) => Some((g, Some(f))),
+            (Some(l), None) | (None, Some(l)) => Some((l, None)),
+            (None, None) => None,
+        };
+        if let Some((a, b)) = letters {
+            let mut out: String = a.to_uppercase().collect();
+            if let Some(b) = b {
+                out.extend(b.to_uppercase());
+            }
+            return out;
+        }
+    }
+    initials(&c.display_name)
+}
+
+/// The entries of the letter strip, each the letter drawn and the heading a click goes to. Latin letters and the
+/// symbols heading stand for themselves; every other alphabet has one entry, drawn as a letter that cannot be taken
+/// for a Latin one and leading to its first heading in list order.
+pub fn strip_entries(headings: &[Heading]) -> Vec<(char, Heading)> {
+    let mut seen: Vec<&'static str> = Vec::new();
+    let mut out = Vec::new();
+    for h in headings {
+        let c = h.0;
+        if c.is_ascii() || *h == Heading::SYMBOLS {
+            out.push((c, *h));
+            continue;
+        }
+        let script = script_of(c);
+        if !seen.contains(&script) {
+            seen.push(script);
+            out.push((script_letter(script).unwrap_or(c), *h));
+        }
+    }
+    out
+}
+
+fn script_letter(script: &str) -> Option<char> {
+    Some(match script {
+        "greek" => '\u{3A9}',
+        "cyrillic" => '\u{42F}',
+        "hebrew" => '\u{5D0}',
+        "arabic" => '\u{639}',
+        "devanagari" => '\u{905}',
+        "thai" => '\u{E01}',
+        "hangul" => '\u{D55C}',
+        "cjk" => '\u{6587}',
+        _ => return None,
+    })
+}
+
+fn script_of(c: char) -> &'static str {
+    match c as u32 {
+        0x0370..=0x03FF | 0x1F00..=0x1FFF => "greek",
+        0x0400..=0x052F => "cyrillic",
+        0x0590..=0x05FF => "hebrew",
+        0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB50..=0xFDFF | 0xFE70..=0xFEFF => {
+            "arabic"
+        }
+        0x0900..=0x097F => "devanagari",
+        0x0E00..=0x0E7F => "thai",
+        0x1100..=0x11FF | 0xAC00..=0xD7AF => "hangul",
+        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF => "cjk",
+        0x00C0..=0x024F => "latin",
+        _ => "other",
+    }
 }
 
 /// What the type-to-jump matches against, in the order the list is sorted.
@@ -122,6 +222,64 @@ mod tests {
         assert_eq!(initials("Placeholder, Ann"), "PA");
         assert_eq!(initials("  "), "");
         assert_eq!(initials("(555) 0100"), "50");
+    }
+
+    #[test]
+    fn titles_and_suffixes_do_not_count_as_initials() {
+        assert_eq!(
+            initials("Dr. Maximiliana Featherstonehaugh-Ravenscroft III"),
+            "MF"
+        );
+        assert_eq!(initials("Prof. Ann Placeholder"), "AP");
+        assert_eq!(initials("Ann Placeholder Jr."), "AP");
+        assert_eq!(initials("Dr."), "D");
+        assert_eq!(initials("Dr. Prof."), "DP");
+    }
+
+    #[test]
+    fn a_structured_name_gives_the_initials() {
+        let c = contact("UID:1\r\nFN:Dr. Max Feather III\r\nN:Feather;Max;;Dr.;III\r\n");
+        assert_eq!(contact_initials(&c), "MF");
+        let only_title = contact("UID:2\r\nFN:Dr.\r\n");
+        assert_eq!(contact_initials(&only_title), "D");
+        let han = contact("UID:3\r\nFN:李小龙\r\nN:李;小龙;;;\r\n");
+        assert_eq!(contact_initials(&han), "李");
+        let arabic = contact("UID:4\r\nFN:ليلى الحسن\r\nN:الحسن;ليلى;;;\r\n");
+        assert_eq!(contact_initials(&arabic), "ل");
+        let given_only = contact("UID:5\r\nFN:Cher\r\nN:;Cher;;;\r\n");
+        assert_eq!(contact_initials(&given_only), "C");
+    }
+
+    #[test]
+    fn the_strip_keeps_latin_letters_and_gives_each_other_alphabet_one_entry() {
+        let h = |c: char| Heading(c);
+        let heads = [
+            h('A'),
+            h('B'),
+            h('Ä'),
+            h('Α'),
+            h('Б'),
+            h('В'),
+            h('ל'),
+            h('ก'),
+            h('ข'),
+            h('文'),
+            h('#'),
+        ];
+        assert_eq!(
+            strip_entries(&heads),
+            vec![
+                ('A', h('A')),
+                ('B', h('B')),
+                ('Ä', h('Ä')),
+                ('\u{3A9}', h('Α')),
+                ('\u{42F}', h('Б')),
+                ('\u{5D0}', h('ל')),
+                ('\u{E01}', h('ก')),
+                ('\u{6587}', h('文')),
+                ('#', h('#')),
+            ]
+        );
     }
 
     #[test]

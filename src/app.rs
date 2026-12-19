@@ -157,6 +157,8 @@ pub enum Message {
     Search(String),
     SearchClear,
     FocusSearch,
+    ScrollToFocus,
+    ScrollCard(f32),
     Nav(Nav),
     Select(ContactId),
     Scrolled(Viewport),
@@ -210,6 +212,7 @@ pub struct App {
     handlers: Handlers,
     hover: Option<usize>,
     pub scroll_id: widget::Id,
+    pub card_scroll_id: widget::Id,
     pub search_id: widget::Id,
     show_loading_label: bool,
     accounts_installed: bool,
@@ -417,7 +420,7 @@ impl App {
                 return Task::batch([
                     self.scroll_task(out.scroll),
                     cosmic::task::future(async {
-                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        tokio::time::sleep(Duration::from_secs(5)).await;
                         Message::PerfIdleStart
                     }),
                 ]);
@@ -538,6 +541,7 @@ impl Application for App {
             handlers: Handlers::default(),
             hover: None,
             scroll_id: widget::Id::new("contact-list"),
+            card_scroll_id: widget::Id::new("contact-card"),
             search_id: widget::Id::new("contact-search"),
             show_loading_label: false,
             accounts_installed: eds::online_accounts_installed(),
@@ -739,6 +743,19 @@ impl App {
                 self.want_photos();
                 return self.scroll_task(out.scroll);
             }
+            Message::ScrollToFocus => {
+                let op = crate::focus::FocusInView::new(self.card_scroll_id.clone());
+                return cosmic::iced::runtime::task::widget(op).map(|dy| match dy {
+                    Some(dy) => cosmic::Action::App(Message::ScrollCard(dy)),
+                    None => cosmic::Action::App(Message::None),
+                });
+            }
+            Message::ScrollCard(dy) => {
+                return cosmic::iced::widget::operation::scroll_by(
+                    self.card_scroll_id.clone(),
+                    AbsoluteOffset { x: 0.0, y: dy },
+                );
+            }
             Message::FocusSearch => return widget::text_input::focus(self.search_id.clone()),
             Message::SearchClear => {
                 let out = self.state.set_query("");
@@ -773,6 +790,13 @@ impl App {
                 modifiers,
                 text,
             } => {
+                if matches!(key, Key::Named(Named::Tab)) {
+                    // Focus moves after this event is handled; look where it went a moment later.
+                    return Task::future(async {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        cosmic::Action::App(Message::ScrollToFocus)
+                    });
+                }
                 if let Some(a) = self
                     .keybinds
                     .iter()
