@@ -1,0 +1,14 @@
+[package]
+name = "cosmic-ext-contacts"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Contacts app for the COSMIC desktop"
+repository = "https://github.com/prestonbrown/cosmic-ext-contacts"
+
+[workspace]
+members = [".", "crates/contacts-core", "crates/eds"]
+
+[dependencies]
+contacts-core = { path = "crates/contacts-core" }
+eds = { path = "crates/eds" }
