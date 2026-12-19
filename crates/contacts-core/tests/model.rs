@@ -569,7 +569,7 @@ fn dates_without_a_year() {
 fn apple_labels_and_the_group_that_holds_them() {
     let c = parse(
         "BEGIN:VCARD\r\nitem1.TEL:555 1\r\nitem1.X-ABLabel:_$!<WorkFAX>!$_\r\nITEM2.TEL:555 2\r\nitem2.X-ABLabel:Boat\r\n\
-         item3.TEL:555 3\r\nitem3.X-ABLabel:\r\nTEL;TYPE=HOME,FAX:555 4\r\nEND:VCARD\r\n",
+         item3.TEL:555 3\r\nitem3.X-ABLabel:\r\nTEL;TYPE=HOME,FAX:555 4\r\nitem4.TEL:555 5\r\nitem4.X-ABLabel:_$!<HomeFAX>!$_\r\nEND:VCARD\r\n",
     );
     assert_eq!(
         pairs(&c.phones),
@@ -578,6 +578,7 @@ fn apple_labels_and_the_group_that_holds_them() {
             (s("555 2"), custom("Boat"), false),
             (s("555 3"), lab(""), false),
             (s("555 4"), lab("home fax"), false),
+            (s("555 5"), lab("home fax"), false),
         ]
     );
 }
@@ -665,4 +666,18 @@ fn social_profile_without_a_user_and_vcard_4_social() {
     let c =
         parse("BEGIN:VCARD\r\nSOCIALPROFILE;SERVICE-TYPE=x:https://s.example/a\r\nEND:VCARD\r\n");
     assert_eq!(c.social.len(), 1);
+}
+
+#[test]
+fn photo_base64_reads_the_standard_and_the_url_safe_alphabet_and_ignores_padding_and_spaces() {
+    let bytes = |v: &str| {
+        Card::parse(&format!(
+            "BEGIN:VCARD\r\nPHOTO;ENCODING=b:{v}\r\nEND:VCARD\r\n"
+        ))
+        .photo_bytes()
+    };
+    assert_eq!(bytes("+/+/").unwrap(), [0xFB, 0xFF, 0xBF]);
+    assert_eq!(bytes("-_-_").unwrap(), [0xFB, 0xFF, 0xBF]);
+    assert_eq!(bytes("QUJD RA==").unwrap(), b"ABCD");
+    assert_eq!(bytes("QUJDRA").unwrap(), b"ABCD");
 }

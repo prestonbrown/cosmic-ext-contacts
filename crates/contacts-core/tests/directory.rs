@@ -138,6 +138,7 @@ fn digits_symbols_and_names_with_no_name_go_to_the_end_under_one_heading() {
         ("b", vcard("3", "EMAIL:amy@x.example\r\n")),
         ("b", vcard("4", "TEL:555 0100\r\n")),
         ("b", vcard("5", "")),
+        ("b", vcard("7", "EMAIL:zed@x.example\r\n")),
         (
             "b",
             vcard("6", "FN:\"Quoted\" Quinn\r\nN:Quinn;\"Quoted\";;;\r\n"),
@@ -154,6 +155,7 @@ fn digits_symbols_and_names_with_no_name_go_to_the_end_under_one_heading() {
             "3 Dogs Pizza",
             "555 0100",
             "amy@x.example",
+            "zed@x.example",
             "Unnamed"
         ]
     );
@@ -555,6 +557,7 @@ fn accents_and_case_are_ignored_in_the_query_and_in_the_data() {
     assert_eq!(found(&d, "M\u{dc}LLER"), ["Jos\u{e9} M\u{fc}ller"]);
     assert_eq!(found(&d, "smorrebrod"), ["Jens Sm\u{f8}rrebr\u{f8}d"]);
     assert_eq!(found(&d, "strasse"), ["Anna Stra\u{df}e"]);
+    assert_eq!(d.search("strasse", Scope::All)[0].score, 1000);
     assert_eq!(found(&d, "stra\u{df}e"), ["Anna Stra\u{df}e"]);
 }
 
@@ -603,6 +606,9 @@ fn a_local_number_finds_a_card_stored_with_a_country_code_and_the_reverse() {
     assert_eq!(found(&d, "7700 900123"), ["Uk Person"]);
     assert_eq!(found(&d, "+44 7700 900456"), ["Local"]);
     assert_eq!(found(&d, "+44 (0)7700 900456"), ["Local"]);
+    let d = dir_with(&[("b", vcard("1", "FN:Irish\r\nTEL:087 123 4567\r\n"))]);
+    assert_eq!(found(&d, "+353 87 123 4567"), ["Irish"]);
+    assert_eq!(found(&d, "00353 87 123 4567"), ["Irish"]);
 }
 
 #[test]
