@@ -15,6 +15,7 @@ Nextcloud account.
   counts. A lock marks a read-only book, and a warning marks one that cannot sync.
 - A card with the photo, name, company and every phone number, email address, postal address, website, date, related
   person and note. Fields a contact does not have are hidden. "Saved in" names the account the contact came from.
+- A letter strip beside the list jumps to a letter.
 - Search over names, nicknames, companies, addresses, phone numbers and notes. Phone numbers match by their digits,
   however they are written.
 - Changes made in other apps while it is open: new, changed and removed contacts appear without a restart.
@@ -97,7 +98,6 @@ Open them with Ctrl+comma. They are stored by cosmic-config in
 
 - It cannot edit, add, delete, import or export contacts, and it does not merge duplicates.
 - Groups are shown, not changed. There is no My Card.
-- Row text is cut off at the scrollbar without an ellipsis.
 - It was measured only with the software renderer: 5,000 contacts scroll and search within a frame in a virtual desktop
   on a fast PC. A slow machine or a real compositor may differ. `docs/COSMIC-CHECKLIST.md` lists what has to be
   checked in a real COSMIC session.
