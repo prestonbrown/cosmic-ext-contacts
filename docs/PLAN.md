@@ -11,7 +11,7 @@ save, no delete, no import. Version 0.1.0.
 | 1b EDS | `eds`: address books, live views, photos, account status, the private test EDS | – | done |
 | 1c App | Window, sidebar, list, card, search, field actions, window states, settings | 1a, 1b | done |
 | 1d Package | .deb, icon, desktop file, README (the speed gate is `tools/speed-gate.sh`; app id is `io.github.prestonbrown.cosmic_ext_contacts`), COSMIC checklist | 1c | done on `package`, not merged |
-| Review | One review of the whole milestone, then fixes | 1d | |
+| Review | One review of the whole milestone, then fixes | 1d | done |
 
 Left for later: everything under Editing, undo and failed saves; groups other than showing them; My Card; the applet.
 
