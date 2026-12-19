@@ -10,9 +10,9 @@ const MARGIN: f32 = 16.0;
 /// lies inside a view of `view_h` scrolled to `offset`. `None` when it is already inside.
 pub fn scroll_delta(top: f32, height: f32, offset: f32, view_h: f32) -> Option<f32> {
     if top < offset {
-        Some((top - MARGIN - offset).min(0.0))
+        Some(top - MARGIN - offset)
     } else if top + height > offset + view_h {
-        Some((top + height + MARGIN - offset - view_h).max(0.0))
+        Some(top + height + MARGIN - offset - view_h)
     } else {
         None
     }

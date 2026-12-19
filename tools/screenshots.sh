@@ -72,6 +72,8 @@ key_locked_book() { keys F6; keys F6; keys Down; }
 key_group() { keys F6; keys F6; for _ in 1 2 3 4 5 6; do keys Down; done; }
 key_copy_focus() { chord shift Tab; }
 # The pointer sits over the first field of the card; the copy button shows on hover.
+# Shift+Tab from the top of a long card lands on its last control, far below the first screen.
+key_focus_scroll() { chord shift Tab; sleep 0.5; }
 key_card_hover() { vdesk sh swaymsg seat seat0 cursor set "$HOVER_X" "$HOVER_Y" > /dev/null; sleep 0.3; vdesk sh swaymsg seat seat0 cursor set $((HOVER_X + 2)) "$HOVER_Y" > /dev/null; }
 
 main_rig_scenes() {
@@ -85,6 +87,7 @@ main_rig_scenes() {
     run_scene card_group 'selected=true' show $BOOK show-group
     run_scene card_company 'selected=true' show $BOOK show-company
     run_scene card_nameless 'selected=true' show $BOOK show-nameless
+    run_scene focus_scroll 'selected=true' show $BOOK show-full
     run_scene copy_focus 'selected=true' show $BOOK show-ru
     case $W in 1080) HOVER_X=800 HOVER_Y=270 ;; 800) HOVER_X=600 HOVER_Y=200 ;; *) HOVER_X=200 HOVER_Y=420 ;; esac
     run_scene card_hover 'selected=true' show $BOOK show-ru

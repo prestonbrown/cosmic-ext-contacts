@@ -88,24 +88,39 @@ pub fn contact_initials(c: &Contact) -> String {
     initials(&c.display_name)
 }
 
-/// The entries of the letter strip: every Latin letter and the symbols heading as they are, and one entry for each
-/// other alphabet, its first heading in list order.
-pub fn strip_entries(headings: &[Heading]) -> Vec<Heading> {
+/// The entries of the letter strip, each the letter drawn and the heading a click goes to. Latin letters and the
+/// symbols heading stand for themselves; every other alphabet has one entry, drawn as a letter that cannot be taken
+/// for a Latin one and leading to its first heading in list order.
+pub fn strip_entries(headings: &[Heading]) -> Vec<(char, Heading)> {
     let mut seen: Vec<&'static str> = Vec::new();
     let mut out = Vec::new();
     for h in headings {
         let c = h.0;
         if c.is_ascii() || *h == Heading::SYMBOLS {
-            out.push(*h);
+            out.push((c, *h));
             continue;
         }
         let script = script_of(c);
         if !seen.contains(&script) {
             seen.push(script);
-            out.push(*h);
+            out.push((script_letter(script).unwrap_or(c), *h));
         }
     }
     out
+}
+
+fn script_letter(script: &str) -> Option<char> {
+    Some(match script {
+        "greek" => '\u{3A9}',
+        "cyrillic" => '\u{42F}',
+        "hebrew" => '\u{5D0}',
+        "arabic" => '\u{639}',
+        "devanagari" => '\u{905}',
+        "thai" => '\u{E01}',
+        "hangul" => '\u{D55C}',
+        "cjk" => '\u{6587}',
+        _ => return None,
+    })
 }
 
 fn script_of(c: char) -> &'static str {
@@ -254,15 +269,15 @@ mod tests {
         assert_eq!(
             strip_entries(&heads),
             vec![
-                h('A'),
-                h('B'),
-                h('Ä'),
-                h('Α'),
-                h('Б'),
-                h('ל'),
-                h('ก'),
-                h('文'),
-                h('#')
+                ('A', h('A')),
+                ('B', h('B')),
+                ('Ä', h('Ä')),
+                ('\u{3A9}', h('Α')),
+                ('\u{42F}', h('Б')),
+                ('\u{5D0}', h('ל')),
+                ('\u{E01}', h('ก')),
+                ('\u{6587}', h('文')),
+                ('#', h('#')),
             ]
         );
     }

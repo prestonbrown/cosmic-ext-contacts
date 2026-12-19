@@ -503,10 +503,10 @@ fn letter_strip(app: &App) -> Option<Element<'_, Message>> {
     let mut col = column::with_capacity(room)
         .align_x(Alignment::Center)
         .width(Length::Fixed(18.0));
-    for h in heads.into_iter().step_by(step) {
+    for (letter, h) in heads.into_iter().step_by(step) {
         col = col.push(
             mouse_area(
-                container(text::caption(h.0.to_string()))
+                container(text::caption(letter.to_string()))
                     .height(Length::Fixed(16.0))
                     .center_x(18),
             )
