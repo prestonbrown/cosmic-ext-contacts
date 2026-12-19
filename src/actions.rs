@@ -24,6 +24,8 @@ pub struct Handlers {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Launch {
+    /// Show another contact's card.
+    Show(contacts_core::ContactId),
     /// Hand this URI to the desktop.
     Open(String),
     /// Put this text on the clipboard.

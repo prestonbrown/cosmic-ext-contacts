@@ -15,6 +15,8 @@ pub static LANGUAGE_LOADER: LazyLock<FluentLanguageLoader> = LazyLock::new(|| {
     loader
         .load_fallback_language(&Localizations)
         .expect("the fallback language loads");
+    // Without this, every argument is wrapped in invisible direction marks.
+    loader.set_use_isolating(false);
     loader
 });
 
@@ -34,4 +36,5 @@ pub fn init() {
     if let Err(e) = localizer.select(&requested) {
         eprintln!("{} i18n: could not select a language: {e}", crate::clock());
     }
+    LANGUAGE_LOADER.set_use_isolating(false);
 }
