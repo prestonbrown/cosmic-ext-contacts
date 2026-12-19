@@ -237,13 +237,103 @@ struct Job {
     id: ContactId,
     source: Source,
     px: u32,
+    /// Identifies the picture's source, so a changed card is told from a repeated request.
+    print: u64,
+    /// For the big photo: which request this is.
+    seq: u64,
+}
+
+impl Job {
+    fn new(id: ContactId, source: Source, px: u32) -> Job {
+        let print = source.print();
+        Job {
+            id,
+            source,
+            px,
+            print,
+            seq: 0,
+        }
+    }
 }
 
 #[derive(Default)]
 struct Queue {
     big: Option<Job>,
     small: Vec<Job>,
-    busy: HashSet<ContactId>,
+    /// Rows being decoded, with the print of the source they decode.
+    busy: HashMap<ContactId, u64>,
+    /// A row asked for again with another source while its old picture decodes.
+    again: HashMap<ContactId, Job>,
+    /// The number of the latest big request.
+    big_seq: u64,
+}
+
+impl Queue {
+    /// Replaces the waiting rows. A row that is decoding is not queued twice, unless its source has changed.
+    fn want(&mut self, jobs: Vec<(ContactId, Source, u32)>) {
+        self.small.clear();
+        for (id, source, px) in jobs.into_iter().rev() {
+            let job = Job::new(id, source, px);
+            match self.busy.get(&job.id) {
+                Some(&print) if print == job.print => {}
+                Some(_) => {
+                    self.again.insert(job.id.clone(), job);
+                }
+                None => self.small.push(job),
+            }
+        }
+    }
+
+    fn want_big(&mut self, id: ContactId, source: Source, px: u32) {
+        self.big_seq += 1;
+        let mut job = Job::new(id, source, px);
+        job.seq = self.big_seq;
+        self.big = Some(job);
+    }
+
+    fn take(&mut self) -> Option<(Job, bool)> {
+        if let Some(j) = self.big.take() {
+            return Some((j, true));
+        }
+        let j = self.small.pop()?;
+        self.busy.insert(j.id.clone(), j.print);
+        Some((j, false))
+    }
+
+    /// A job ended. Returns whether its picture is still wanted; a row whose source changed meanwhile is queued
+    /// again and its old picture dropped, and a big picture that a later request replaced is dropped.
+    fn finish(&mut self, job: &Job, big: bool) -> bool {
+        if big {
+            return job.seq == self.big_seq;
+        }
+        self.busy.remove(&job.id);
+        match self.again.remove(&job.id) {
+            Some(next) => {
+                self.small.push(next);
+                false
+            }
+            None => true,
+        }
+    }
+}
+
+impl Source {
+    fn print(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        match self {
+            Source::Location(l) => l.hash(&mut h),
+            Source::Embedded(card) => card.bytes().hash(&mut h),
+        }
+        h.finish()
+    }
+}
+
+/// Runs `f`; a panic inside it becomes `None`, so one bad picture does not end its thread.
+fn guarded<T>(f: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .ok()
+        .flatten()
 }
 
 /// The decoding threads and their queue.
@@ -265,38 +355,38 @@ impl Loader {
                         let (job, big) = {
                             let mut g = q.0.lock().expect("queue lock");
                             loop {
-                                if let Some(j) = g.big.take() {
-                                    break (j, true);
-                                }
-                                if let Some(j) = g.small.pop() {
-                                    g.busy.insert(j.id.clone());
-                                    break (j, false);
+                                if let Some(taken) = g.take() {
+                                    break taken;
                                 }
                                 g = q.1.wait(g).expect("queue wait");
                             }
                         };
-                        let picture =
-                            job.source
-                                .bytes()
-                                .and_then(|b| render(&b, job.px))
-                                .map(|rgba| {
-                                    let n = rgba.len();
-                                    (Handle::from_rgba(job.px, job.px, rgba), n)
-                                });
+                        let picture = guarded(|| {
+                            let rgba = render(&job.source.bytes()?, job.px)?;
+                            let n = rgba.len();
+                            Some((Handle::from_rgba(job.px, job.px, rgba), n))
+                        });
                         let (handle, bytes) = match picture {
                             Some((h, n)) => (Some(h), n),
                             None => (None, 0),
                         };
-                        if !big {
-                            q.0.lock().expect("queue lock").busy.remove(&job.id);
+                        let wanted = {
+                            let mut g = q.0.lock().expect("queue lock");
+                            let wanted = g.finish(&job, big);
+                            if !g.small.is_empty() {
+                                q.1.notify_one();
+                            }
+                            wanted
+                        };
+                        if wanted {
+                            let _ = tx.unbounded_send(vec![Done {
+                                id: job.id,
+                                px: job.px,
+                                big,
+                                handle,
+                                bytes,
+                            }]);
                         }
-                        let _ = tx.unbounded_send(vec![Done {
-                            id: job.id,
-                            px: job.px,
-                            big,
-                            handle,
-                            bytes,
-                        }]);
                     }
                 })
                 .expect("a photo thread starts");
@@ -307,21 +397,19 @@ impl Loader {
     /// Replaces the waiting rows: rows that have scrolled away are not decoded.
     pub fn want(&self, jobs: Vec<(ContactId, Source, u32)>) {
         let mut g = self.0.0.lock().expect("queue lock");
-        let busy = g.busy.clone();
-        g.small = jobs
-            .into_iter()
-            .filter(|(id, _, _)| !busy.contains(id))
-            .rev()
-            .map(|(id, source, px)| Job { id, source, px })
-            .collect();
+        g.want(jobs);
         if !g.small.is_empty() {
             self.0.1.notify_all();
         }
     }
 
-    /// The photo for the card; it replaces any big photo still waiting.
+    /// The photo for the card; it replaces any big photo still waiting or decoding.
     pub fn want_big(&self, id: ContactId, source: Source, px: u32) {
-        self.0.0.lock().expect("queue lock").big = Some(Job { id, source, px });
+        self.0
+            .0
+            .lock()
+            .expect("queue lock")
+            .want_big(id, source, px);
         self.0.1.notify_one();
     }
 }
@@ -493,5 +581,64 @@ mod tests {
         assert_eq!(small.map(|b| b.len()), Some(MAX_FILE - 1));
         let over = Source::of(&card(MAX_FILE + 2)).unwrap().bytes();
         assert!(over.is_none());
+    }
+
+    fn loc(n: u32, what: &str) -> (ContactId, Source, u32) {
+        (id(n), Source::Location(what.into()), 72)
+    }
+
+    #[test]
+    fn a_repeated_request_for_a_decoding_row_is_not_queued_twice() {
+        let mut q = Queue::default();
+        q.want(vec![loc(1, "a")]);
+        let (job, big) = q.take().unwrap();
+        assert!(!big);
+        q.want(vec![loc(1, "a")]);
+        assert!(q.small.is_empty() && q.again.is_empty());
+        assert!(q.finish(&job, false));
+        assert!(q.small.is_empty());
+    }
+
+    #[test]
+    fn a_changed_source_is_decoded_again_and_the_old_picture_dropped() {
+        let mut q = Queue::default();
+        q.want(vec![loc(1, "old")]);
+        let (job, _) = q.take().unwrap();
+        q.want(vec![loc(1, "new")]);
+        assert!(q.small.is_empty());
+        assert!(!q.finish(&job, false));
+        let (next, _) = q.take().unwrap();
+        assert_eq!(next.print, Source::Location("new".into()).print());
+        assert!(q.finish(&next, false));
+    }
+
+    #[test]
+    fn rows_go_out_in_the_order_asked() {
+        let mut q = Queue::default();
+        q.want(vec![loc(1, "a"), loc(2, "b"), loc(3, "c")]);
+        let order: Vec<_> = std::iter::from_fn(|| q.take().map(|(j, _)| j.id)).collect();
+        assert_eq!(order, ids(1..4));
+    }
+
+    #[test]
+    fn a_big_picture_replaced_while_decoding_is_dropped() {
+        let mut q = Queue::default();
+        q.want_big(id(1), Source::Location("a".into()), 300);
+        let (first, big) = q.take().unwrap();
+        assert!(big);
+        q.want_big(id(2), Source::Location("b".into()), 300);
+        let (second, _) = q.take().unwrap();
+        // The second finishes first, then the first: only the second is kept.
+        assert!(q.finish(&second, true));
+        assert!(!q.finish(&first, true));
+    }
+
+    #[test]
+    fn a_panic_in_a_decoder_is_a_failed_picture() {
+        std::panic::set_hook(Box::new(|_| {}));
+        let r: Option<u8> = guarded(|| panic!("decoder"));
+        let _ = std::panic::take_hook();
+        assert!(r.is_none());
+        assert_eq!(guarded(|| Some(3)), Some(3));
     }
 }
