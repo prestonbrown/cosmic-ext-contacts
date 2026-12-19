@@ -1,6 +1,6 @@
-# Constellation design
+# Contacts design
 
-Constellation (`cosmic-ext-constellation`, working name) is a contacts app for the COSMIC™ desktop, with the
+Contacts (`cosmic-ext-contacts`) is a contacts app for the COSMIC™ desktop, with the
 scope of macOS Contacts. A small panel applet for quick lookup comes with it.
 
 Status: draft for review, 2026-12-18. Nothing is built.
@@ -34,15 +34,13 @@ an app to open. Editing is the part that can lose data, so it is proven first.
 
 ## Name
 
-The other apps are Sextant, Faro, Astrograph, Meridian and Previewer. A quick search on 2026-12-18 (Flathub,
-crates.io, GitHub, Debian package names), not a trademark search:
+**Contacts**, package `cosmic-ext-contacts`. COSMIC has no contacts app, so the plain name is free
+there, and it says what the app does. Two things to know:
 
-| Name | Meaning | Clashes found |
-|---|---|---|
-| Constellation | A named group of stars | A Flathub app of the same name (data acquisition), the `constellation` crate, a Kubernetes distribution |
-| **Asterism** (suggested) | A small, familiar group of stars | Nothing on Flathub. Crate name taken; small GitHub projects |
-| Almagest | Ptolemy's star catalog | Nothing on Flathub. Crate name taken; small GitHub projects |
-| Planisphere | A dial that finds stars | Nothing on Flathub, crate name free. Several star-chart apps use it |
+- GNOME Contacts also shows as "Contacts". Someone with both installed sees two entries, told apart
+  by icon.
+- If System76 ships its own contacts app, this one may need a new name. The package name and app ID
+  don't clash with theirs.
 
 ## Features compared with macOS Contacts
 
@@ -130,7 +128,7 @@ field". Each repeated field has a label menu with a Custom entry. Done saves; Es
 if something changed. New cards go to the default account, with a menu to change it.
 
 **Draft first.** While a card is being edited, the draft is written to
-`$XDG_STATE_HOME/cosmic-ext-constellation/drafts/` (mode 0600) within a second of each change. It holds the
+`$XDG_STATE_HOME/cosmic-ext-contacts/drafts/` (mode 0600) within a second of each change. It holds the
 original card and the edited one. It is deleted only when the save is confirmed, so it survives a crash, a
 logout or a service restart.
 
@@ -323,7 +321,7 @@ Outside GNOME Shell nothing prompts when a sign-in expires. Sextant already dete
 
 ## Panel applet
 
-A second program in the same package, `cosmic-ext-constellation-applet`.
+A second program in the same package, `cosmic-ext-contacts-applet`.
 
 - An icon in the panel opens a popup, 360 px wide, with a focused search field.
 - Empty search: My Card, then contacts picked recently in the applet, then birthdays in the next 14 days
@@ -377,7 +375,7 @@ software renderer, as Sextant does, and measure before considering the GPU one.
 ## Packaging
 
 - **.deb first**, with the same `debian/` layout as Sextant: one package with the app, the applet, a
-  `text/vcard` file association and icons. App id `io.github.prestonbrown.cosmic-ext-constellation`.
+  `text/vcard` file association and icons. App id `io.github.prestonbrown.cosmic-ext-contacts`.
 - Depends on `evolution-data-server`. Recommends `gnome-online-accounts-gtk`.
 - License GPL-3.0-or-later, as Sextant.
 - **Flatpak, later.** EDS stays on the host, and the sandbox must be allowed to talk to it. GNOME Contacts'
@@ -432,16 +430,15 @@ In order. Each is a small throwaway test.
 
 ## Open questions
 
-1. **Which name?** Recommended: Asterism. Constellation is already an app on Flathub.
-2. **Are categories right for groups?** Recommended: yes, if risk 2 passes. Otherwise groups stay on this
+1. **Are categories right for groups?** Recommended: yes, if risk 2 passes. Otherwise groups stay on this
    computer for Google accounts, and the app says so.
-3. **Allow edits while offline?** Recommended: yes, with "Waiting to sync" and kept drafts, if risk 1
+2. **Allow edits while offline?** Recommended: yes, with "Waiting to sync" and kept drafts, if risk 1
    passes.
-4. **Should likely matches across accounts be linked automatically?** Recommended: no. Suggest them, and let
+3. **Should likely matches across accounts be linked automatically?** Recommended: no. Suggest them, and let
    the user confirm, because a wrong link sends a message to the wrong person.
-5. **What should Enter do in Sextant?** Recommended: keep it writing an email. Open card gets its own key.
-6. **Is Microsoft 365 needed in the first release?** Recommended: no. Say that it needs `evolution-ews`.
-7. **Is a Google test account available?** Recommended: make one for this. Tests should not touch personal
+4. **What should Enter do in Sextant?** Recommended: keep it writing an email. Open card gets its own key.
+5. **Is Microsoft 365 needed in the first release?** Recommended: no. Say that it needs `evolution-ews`.
+6. **Is a Google test account available?** Recommended: make one for this. Tests should not touch personal
    contacts.
 
 ## Not verified
