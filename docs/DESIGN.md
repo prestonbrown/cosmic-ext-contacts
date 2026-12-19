@@ -3,7 +3,8 @@
 Contacts (`cosmic-ext-contacts`) is a contacts app for the COSMIC™ desktop, with the
 scope of macOS Contacts. A small panel applet for quick lookup comes with it.
 
-Status: draft for review, 2026-12-18. Nothing is built.
+Status: draft for review, 2026-12-18. Nothing is built. Risks 1 and 4 have been tested; the results are folded in below.
+The test code and full tables are in the `contacts-spike-sync` folder, commit `0cc5810`, `REPORT.md`.
 
 ## Intent
 
@@ -134,12 +135,34 @@ logout or a service restart.
 
 **Saving.** The steps are the same for every book:
 
-1. Apply the edit to the full original vCard. Only changed lines differ.
-2. Read the card again. If it changed since editing began, go to the merge below. For a local book this is
+1. Read the card again. If it changed since editing began, go to the merge below. For a local book this is
    the only check, so a change in the instant before the save can still be overwritten.
-3. Call `ModifyContacts` with the *fail on conflict* flag. Never flag 0: that overwrites the server.
-4. Read the card back and check that the edit is in it. Delete the draft once the server has the change, or
-   at once for a local book.
+2. Apply the edit to the full original vCard. Only changed lines differ in our document. EDS still reorders
+   parameters and changes escaping on the way to the server.
+3. Repair what EDS would damage: remove `X-EVOLUTION-E164` from every phone, write `https\:` links as
+   `https:`, and write `data:` photos as `PHOTO;ENCODING=b;TYPE=…:`.
+4. Call `ModifyContacts` with the *fail on conflict* flag. Never flag 0: that overwrites the server.
+5. Read the card back and use the table below. The call's reply is not used: it can be an error when the
+   server has the edit. Fields are compared by meaning, not text. Delete the draft only on "Saved", or for a
+   local book once the edit is read back.
+
+| Read back | Means |
+|---|---|
+| ETag differs from the card that was sent, edit is there | Saved |
+| ETag is the same (new card: none), edit is there | Waiting to sync |
+| The same, but a clean refresh has finished since the save | Refused by the server; EDS shows only its own copy |
+| ETag differs, edit is not there | Replaced by a newer version |
+| Card is missing | Deleted elsewhere, or never created |
+| ETag is the same, edit is not there | Not saved |
+
+A **clean refresh** means all of these: `Refresh` returned, a view sent `Progress` with an empty message, the
+book sent no `Error` signal, `Online` is true, and the source's `ConnectionStatus` is `connected`.
+
+In 75 cases, three runs each, this rule was wrong in one situation: a server that alters the card it receives
+and still returns an ETag for it. The app then says "saved", and nothing in EDS shows otherwise. Each server
+we claim to support is checked for this once.
+
+Calls run off the UI thread with no short timeout. A save that got a 401 took 60 to 110 seconds to fail.
 
 **What the user sees when a save does not go through:**
 
@@ -151,7 +174,9 @@ logout or a service restart.
 | Server refused or unreachable | The form stays open with the reason and Try again. Closing it keeps the draft |
 | Permission denied | The same, plus "Copy to another account" |
 | Saved, not yet sent to the server | The card shows "Waiting to sync". The draft is kept until the server has it |
-| A queued edit lost to a newer server version | A banner: "Your change to Jamie Sample was replaced." Review opens the Mine and Theirs form |
+| The reply was lost | Read back first. Try again is offered only if the edit is not there |
+| The server keeps refusing a new card | The draft is kept and EDS's copy is removed, because one refused card stops the whole book from syncing. The app compares the server's card with the draft and creates it again under a new UID if they differ |
+| A queued edit lost to a newer server version | A banner: "Your change to Jamie Sample was replaced." Review opens the Mine and Theirs form. This happens even when the other side changed a different field; the app then redoes the merge from the draft |
 
 Cards with kept drafts carry a marker in the list, and the sidebar shows "Unsaved changes" while there are
 any.
@@ -163,7 +188,14 @@ session, 20 steps.
 
 **Delete** hides the card at once and shows a 10-second toast with Undo. The real delete is sent when the
 toast ends or the window closes. Recreating a deleted card could give it a new identity on the server, so
-undo avoids it. After a crash in that window the contact is still there. Deleting more than one card asks
+undo avoids it.
+
+Deletes are never queued: EDS sends a queued delete with no version check, and it destroyed a newer card in
+6 of 6 runs. When the toast ends, the app waits for a clean refresh, compares the ETag with the card the user
+saw, and deletes with flag 1. Offline, the card comes back with "Can't delete while offline". A gap of
+milliseconds between the check and the delete remains.
+
+After a crash in that window the contact is still there. Deleting more than one card asks
 first.
 
 ## Keyboard
@@ -254,9 +286,10 @@ unchanged. With the line missing, the save is refused. (Source, run)
   connected and the server fails, the save returns an error and nothing is stored. (Source, run)
 - Queued changes are sent later in *keep server* mode. If the server's card also changed, **the user's edit
   disappears with no message**. Queued edits without a conflict arrived. (Source, run)
-- `Online` is not a reliable sign: it stayed true while edits were being queued. A queued new card had no
-  ETag line. For edits, an unchanged ETag after a save should mean "queued". That is read from the source
-  and needs a test. (Run, in part)
+- No single signal shows whether an edit was sent: not `Online`, `ConnectionStatus`, `Revision` or the
+  call's reply. The table under Saving does. (Run)
+- The queue survives a restart of EDS. It was not sent within 20 seconds of the network returning, so the app
+  calls `Refresh` itself then and after a queued save. (Run)
 
 This is why drafts are kept until the server has the change.
 
@@ -393,7 +426,9 @@ software renderer, as Sextant does, and measure before considering the GPU one.
   EDS's back, stop the server, and make a book read-only. The trial for this document worked this way.
 - **Every row of the conflict and failed-save tables is a test.** Each ends by checking both the server's
   card and what the user would see.
-- **vCard**: fixtures in the shape of Google, Apple, Nextcloud and Outlook exports. Edit one field and
+- **vCard import** joins folded lines before sending a card to EDS, and converts the old Android
+  `TEL;X-Custom(…)` label, which EDS drops. Both are tested.
+- **vCard editing**: fixtures in the shape of Google, Apple, Nextcloud and Outlook exports. Edit one field and
   compare every other line with hand-written expected text.
 - **Merge, search, duplicates**: unit tests with hand-written cases, including names without a Latin
   alphabet, one-word names and cards with no name.
@@ -405,14 +440,15 @@ software renderer, as Sextant does, and measure before considering the GPU one.
 
 In order. Each is a small throwaway test.
 
-1. **Queued edits.** Can the app always tell "queued" from "sent", and notice a queued edit that lost? If
-   not, editing while offline is turned off.
+1. **Queued edits: done.** Yes for edits and new cards, with the one exception under Saving. No for deletes.
 2. **Google.** Does a real Google book keep categories, custom labels, photos and dates through a save? It
-   decides whether groups sync for Google users. Needs a test account.
+   decides whether groups sync for Google users. Also: does Google alter a card and still return an ETag?
+   Compare Google's own copy after a save. Needs a test account.
 3. **The list.** 5,000 rows scrolling within a frame. libcosmic's `table` widget shows no handling for
    drawing only visible rows. Its iced copy has a `List` widget that does, not tried here. The fallback is
    fixed-height rows built only for the visible range, as Sextant does.
-4. **Editing without loss.** Round-trip real-world shaped cards through our document and EDS.
+4. **Editing without loss: done.** 13 made-up cards came back byte for byte, and 28 edits changed only their
+   own lines. EDS does damage three things, repaired in step 3 of Saving.
 5. **The form.** Many text fields, label menus, focus order and Tab in libcosmic.
 6. **The applet popup** taking keyboard focus for its search field.
 
@@ -432,8 +468,8 @@ In order. Each is a small throwaway test.
 
 1. **Are categories right for groups?** Recommended: yes, if risk 2 passes. Otherwise groups stay on this
    computer for Google accounts, and the app says so.
-2. **Allow edits while offline?** Recommended: yes, with "Waiting to sync" and kept drafts, if risk 1
-   passes.
+2. **Allow edits while offline?** Recommended: yes for edits and new cards, with "Waiting to sync" and kept
+   drafts. No for deletes.
 3. **Should likely matches across accounts be linked automatically?** Recommended: no. Suggest them, and let
    the user confirm, because a wrong link sends a message to the wrong person.
 4. **What should Enter do in Sextant?** Recommended: keep it writing an email. Open card gets its own key.
@@ -445,7 +481,8 @@ In order. Each is a small throwaway test.
 
 - Any real account: Google, Nextcloud, iCloud, Fastmail or Microsoft. CardDAV results come from Radicale.
 - Whether Google keeps `CATEGORIES`, or maps its labels to them.
-- That an unchanged ETag marks a queued edit. Seen only for new cards, as a missing ETag.
+- The vCard tests with real exports. The cards were written from memory of each service's format.
+- Waking from sleep, metered networks and power saver mode.
 - The speed of reading cards with photos, and EDS start-up time.
 - `gnome-online-accounts-gtk` was not run. Its account types were read from the installed library.
 - EDS versions other than 3.56.2.
