@@ -16,6 +16,13 @@ use image::{GenericImageView, ImageReader, Limits, imageops};
 pub const MAX_FILE: usize = 16 * 1024 * 1024;
 /// The decoded size limit for one photo, in pixels on a side.
 const MAX_SIDE: u32 = 12_000;
+/// The decoded size limit for one photo, in pixels in all.
+const MAX_PIXELS: u64 = 50_000_000;
+/// Pictures with more pixels than this decode one at a time.
+const LARGE_PIXELS: u64 = 2_000_000;
+/// The decoder's memory limit for one picture, in bytes.
+const MAX_ALLOC: u64 = 256 * 1024 * 1024;
+static LARGE_DECODE: Mutex<()> = Mutex::new(());
 /// Bytes of decoded pictures kept for the rows.
 pub const CACHE_BUDGET: usize = 24 * 1024 * 1024;
 
@@ -170,24 +177,36 @@ impl Source {
 }
 
 /// Decodes image bytes to a `px` by `px` RGBA circle: the centered square of the picture, scaled down.
+///
+/// The size is read from the header first, so a picture over the pixel cap is never decoded. A large picture
+/// holds `LARGE_DECODE` while it decodes, so large pictures decode one at a time whatever the thread count.
 pub fn render(bytes: &[u8], px: u32) -> Option<Vec<u8>> {
+    if px == 0 {
+        return None;
+    }
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS
+    {
+        return None;
+    }
+    let _one_at_a_time = (u64::from(w) * u64::from(h) > LARGE_PIXELS)
+        .then(|| LARGE_DECODE.lock().unwrap_or_else(|e| e.into_inner()));
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(512 * 1024 * 1024);
+    limits.max_alloc = Some(MAX_ALLOC);
     reader.limits(limits);
     let img = reader.decode().ok()?;
     let (w, h) = img.dimensions();
-    if w == 0 || h == 0 || px == 0 {
-        return None;
-    }
     let side = w.min(h);
-    let square = img
-        .crop_imm((w - side) / 2, (h - side) / 2, side, side)
-        .to_rgba8();
+    // The conversion to RGBA happens on the scaled picture, never on the full-size one.
+    let square = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
     let small = imageops::thumbnail(&square, px, px);
     Some(circle(small, px))
 }
@@ -436,5 +455,43 @@ mod tests {
         assert!(render(b"not an image", 40).is_none());
         assert!(render(&[], 40).is_none());
         assert!(render(&png(8, 8, [1, 2, 3]), 0).is_none());
+    }
+
+    #[test]
+    fn the_side_limit_is_exact() {
+        let wide = |w| {
+            let img = image::GrayImage::new(w, 1);
+            let mut out = Vec::new();
+            img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+                .unwrap();
+            out
+        };
+        assert!(render(&wide(MAX_SIDE), 8).is_some());
+        assert!(render(&wide(MAX_SIDE + 1), 8).is_none());
+    }
+
+    #[test]
+    fn a_picture_whose_decoded_size_passes_the_memory_limit_is_refused() {
+        // 16 bits a channel, 4 channels: 8 bytes a pixel, 288 MB for 6000 x 6000, which is under the pixel cap.
+        let img = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::new(6000, 6000);
+        let mut out = Vec::new();
+        img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        assert!(out.len() < MAX_FILE);
+        assert!(render(&out, 8).is_none());
+    }
+
+    #[test]
+    fn an_embedded_picture_over_the_file_limit_is_not_read() {
+        let card = |n: usize| {
+            let data = "A".repeat(n / 3 * 4);
+            Card::parse(&format!(
+                "BEGIN:VCARD\r\nFN:Ann Test\r\nPHOTO;ENCODING=b;TYPE=PNG:{data}\r\nEND:VCARD\r\n"
+            ))
+        };
+        let small = Source::of(&card(MAX_FILE - 1)).unwrap().bytes();
+        assert_eq!(small.map(|b| b.len()), Some(MAX_FILE - 1));
+        let over = Source::of(&card(MAX_FILE + 2)).unwrap().bytes();
+        assert!(over.is_none());
     }
 }
