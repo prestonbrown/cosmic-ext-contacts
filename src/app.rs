@@ -1,0 +1,897 @@
+//! The window: header, sidebar, list, card, settings drawer, keys, and the link to EDS and the photo threads.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use contacts_core::{ContactId, Heading, Kind};
+use cosmic::app::{Core, Task};
+use cosmic::cosmic_config;
+use cosmic::iced::core::keyboard::{Key, Modifiers, key::Named};
+use cosmic::iced::event::{self, Event as IcedEvent};
+use cosmic::iced::keyboard;
+use cosmic::iced::widget::scrollable::{AbsoluteOffset, Viewport};
+use cosmic::iced::Subscription;
+use cosmic::widget::menu::{self, KeyBind};
+use cosmic::widget::toaster::{Toast, ToastId, Toasts};
+use cosmic::widget;
+use cosmic::{Application, Element};
+use eds::Event;
+use futures::StreamExt;
+
+use crate::actions::{Handlers, Launch};
+use crate::card::{self, CardView};
+use crate::fl;
+use crate::layout::{Pane, Zone};
+use crate::photos::{self, Cache, Loader, Source};
+use crate::probe;
+use crate::settings::{self, Config, NameOrder, SortBy};
+use crate::state::{Nav, State};
+use crate::view;
+
+/// The window's first width, before the compositor says otherwise.
+pub const DEFAULT_SIZE: (f32, f32) = (1080.0, 720.0);
+/// Height of the header bar, used until the list reports its own size.
+const HEADER_H: f32 = 48.0;
+/// Row photo side in logical pixels, and the card photo's.
+pub const ROW_PHOTO: f32 = 36.0;
+pub const CARD_PHOTO: f32 = 96.0;
+/// A pause before "Loading contacts…" appears.
+const LOADING_LABEL_AFTER: Duration = Duration::from_millis(300);
+
+static EVENTS: Mutex<Option<eds::Receiver<Event>>> = Mutex::new(None);
+
+/// What the command line asked for.
+#[derive(Clone, Debug, Default)]
+pub struct Flags {
+    pub show: Option<ContactId>,
+}
+
+/// The one command the window takes from a second start.
+#[derive(Clone, Debug)]
+pub struct ShowCommand;
+
+impl std::fmt::Display for ShowCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("show")
+    }
+}
+
+/// The flags in the form the single-instance hand-over wants.
+pub struct Cli {
+    pub flags: Flags,
+    command: Option<ShowCommand>,
+    args: Vec<String>,
+}
+
+impl Cli {
+    pub fn show(book: &str, uid: &str) -> Cli {
+        Cli {
+            flags: Flags {
+                show: Some(ContactId::new(book, uid)),
+            },
+            command: Some(ShowCommand),
+            args: vec![book.to_string(), uid.to_string()],
+        }
+    }
+
+    pub fn none() -> Cli {
+        Cli {
+            flags: Flags::default(),
+            command: None,
+            args: Vec::new(),
+        }
+    }
+}
+
+impl cosmic::app::CosmicFlags for Cli {
+    type SubCommand = ShowCommand;
+    type Args = Vec<String>;
+
+    fn action(&self) -> Option<&ShowCommand> {
+        self.command.as_ref()
+    }
+
+    fn args(&self) -> Vec<&str> {
+        self.args.iter().map(String::as_str).collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MenuAction {
+    Find,
+    ToggleSidebar,
+    NextPane,
+    Previous,
+    Next,
+    First,
+    Last,
+    Settings,
+    CloseWindow,
+    Quit,
+}
+
+impl menu::Action for MenuAction {
+    type Message = Message;
+
+    fn message(&self) -> Message {
+        Message::Menu(*self)
+    }
+}
+
+/// Every key the viewer answers, each also reachable from a menu.
+pub fn keybinds() -> HashMap<KeyBind, MenuAction> {
+    use menu::key_bind::Modifier::{Ctrl, Shift};
+    let _ = Shift;
+    let named = |n: Named| Key::Named(n);
+    let ch = |c: &str| Key::Character(c.into());
+    let mut m = HashMap::new();
+    let mut bind = |mods: Vec<menu::key_bind::Modifier>, key: Key, a: MenuAction| {
+        m.insert(KeyBind { modifiers: mods, key }, a);
+    };
+    bind(vec![Ctrl], ch("f"), MenuAction::Find);
+    bind(vec![], named(Named::F9), MenuAction::ToggleSidebar);
+    bind(vec![], named(Named::F6), MenuAction::NextPane);
+    bind(vec![], named(Named::ArrowUp), MenuAction::Previous);
+    bind(vec![], named(Named::ArrowDown), MenuAction::Next);
+    bind(vec![], named(Named::Home), MenuAction::First);
+    bind(vec![], named(Named::End), MenuAction::Last);
+    bind(vec![Ctrl], ch(","), MenuAction::Settings);
+    bind(vec![Ctrl], ch("w"), MenuAction::CloseWindow);
+    bind(vec![Ctrl], ch("q"), MenuAction::Quit);
+    m
+}
+
+#[derive(Clone, Debug)]
+pub enum Message {
+    Eds(Vec<Event>),
+    Photos(Vec<photos::Done>),
+    Search(String),
+    SearchClear,
+    Nav(Nav),
+    Select(ContactId),
+    Scrolled(Viewport),
+    Letter(Heading),
+    Key {
+        key: Key,
+        physical: keyboard::key::Physical,
+        modifiers: Modifiers,
+        text: Option<String>,
+    },
+    Menu(MenuAction),
+    ToggleSidebar,
+    Back,
+    Launch(Launch),
+    Hover(Option<usize>),
+    SearchEverywhere,
+    OpenAccounts,
+    Retry,
+    Handlers(Handlers),
+    LoadingLabel,
+    CloseToast(ToastId),
+    CloseSettings,
+    SetSort(usize),
+    SetNames(usize),
+    SetMap(usize),
+    ConfigChanged(Config),
+    Surface(cosmic::surface::Action),
+    Show(ContactId),
+    PerfStep,
+    PerfIdleStart,
+    PerfIdleEnd,
+    None,
+}
+
+/// The labels of the settings drop-downs.
+struct Choices {
+    sort: Vec<String>,
+    names: Vec<String>,
+    map: Vec<String>,
+}
+
+pub struct App {
+    core: Core,
+    pub state: State,
+    keybinds: HashMap<KeyBind, MenuAction>,
+    toasts: Toasts<Message>,
+    cache: Cache<widget::image::Handle>,
+    big: Option<(ContactId, u32, widget::image::Handle)>,
+    loader: Loader,
+    eds: eds::Handle,
+    handlers: Handlers,
+    hover: Option<usize>,
+    pub scroll_id: widget::Id,
+    pub search_id: widget::Id,
+    show_loading_label: bool,
+    accounts_installed: bool,
+    config_handle: Option<cosmic_config::Config>,
+    choices: Choices,
+    started: Instant,
+    ready_logged: bool,
+    search_seq: u64,
+    select_seq: u64,
+    perf: Option<crate::perf::Script>,
+    last_summary: String,
+}
+
+fn log(msg: &str) {
+    eprintln!("{} app: {msg}", crate::clock());
+}
+
+impl App {
+    fn scale(&self) -> f32 {
+        self.core.scale_factor().max(1.0)
+    }
+
+    fn row_px(&self) -> u32 {
+        (ROW_PHOTO * self.scale()).ceil() as u32
+    }
+
+    fn card_px(&self) -> u32 {
+        (CARD_PHOTO * self.scale()).ceil() as u32
+    }
+
+    fn scroll_to(&self, y: f32) -> Task<Message> {
+        cosmic::iced::widget::operation::scroll_to(
+            self.scroll_id.clone(),
+            AbsoluteOffset { x: None, y: Some(y) },
+        )
+    }
+
+    fn scroll_task(&self, y: Option<f32>) -> Task<Message> {
+        y.map_or_else(Task::none, |y| self.scroll_to(y))
+    }
+
+    /// Asks for the photos of the rows in and near the view.
+    fn want_photos(&mut self) {
+        let range = self.state.lines().built(self.state.offset, self.state.view_h);
+        let mut with_photo = Vec::new();
+        for l in &self.state.lines().items()[range] {
+            if let crate::list::Line::Contact(id) = l
+                && self
+                    .state
+                    .directory()
+                    .get(id)
+                    .is_some_and(|e| e.contact().photo.is_some())
+            {
+                with_photo.push(id.clone());
+            }
+        }
+        let px = self.row_px();
+        let wants = self.cache.plan(with_photo.iter(), px);
+        if wants.is_empty() {
+            return;
+        }
+        let jobs = wants
+            .into_iter()
+            .filter_map(|w| {
+                let src = Source::of(self.state.directory().get(&w.id)?.card())?;
+                Some((w.id, src, w.px))
+            })
+            .collect();
+        self.loader.want(jobs);
+    }
+
+    fn want_big(&mut self) {
+        let Some(id) = self.state.selected().cloned() else {
+            self.big = None;
+            return;
+        };
+        let px = self.card_px();
+        if self.big.as_ref().is_some_and(|b| b.0 == id && b.1 == px) {
+            return;
+        }
+        self.big = None;
+        if let Some(src) = self
+            .state
+            .directory()
+            .get(&id)
+            .and_then(|e| Source::of(e.card()))
+        {
+            self.loader.want_big(id, src, px);
+        }
+    }
+
+    fn launch(&mut self, l: Launch) -> Task<Message> {
+        match l {
+            Launch::Open(uri) => {
+                spawn_open(&uri);
+                Task::none()
+            }
+            Launch::Copy(text) => {
+                let toast = self
+                    .toasts
+                    .push(Toast::new(fl!("copied")).duration(Duration::from_secs(2)))
+                    .map(cosmic::Action::App);
+                Task::batch([cosmic::iced::clipboard::write(text), toast])
+            }
+            Launch::Show(id) => {
+                let y = self.state.show(id);
+                self.want_big();
+                self.want_photos();
+                self.scroll_task(y)
+            }
+        }
+    }
+
+    fn after_selection(&mut self) {
+        self.select_seq += 1;
+        probe::mark("select", &self.select_seq.to_string());
+        self.want_big();
+    }
+
+    fn card_view(&self) -> Option<CardView> {
+        let e = self.state.selected_entry()?;
+        let book = self.state.book(&e.id().book);
+        Some(card::build(
+            e,
+            &card::Ctx {
+                dir: self.state.directory(),
+                name_order: self.state.config.name_order,
+                map: self.state.config.map,
+                handlers: self.handlers,
+                book_name: book.map(|b| b.book.name.clone()),
+                read_only: book.is_some_and(|b| !b.book.writable),
+            },
+        ))
+    }
+
+    fn save<F: FnOnce(&mut Config, &cosmic_config::Config)>(&mut self, f: F) {
+        if let Some(h) = &self.config_handle {
+            let mut c = self.state.config.clone();
+            f(&mut c, h);
+        }
+    }
+
+    fn apply_config(&mut self, c: Config) -> Task<Message> {
+        let sort_changed = self.state.config.sort != c.sort;
+        self.state.config = c.clone();
+        if sort_changed {
+            let y = self.state.set_sort(c.sort.into());
+            self.want_photos();
+            return self.scroll_task(y);
+        }
+        Task::none()
+    }
+
+    fn on_eds(&mut self, events: Vec<Event>) -> Task<Message> {
+        let n = events.len();
+        let out = self.state.apply_events(events);
+        for id in &out.touched {
+            self.cache.invalidate(id);
+        }
+        if self.state.selected().is_some_and(|s| out.touched.contains(s)) {
+            self.big = None;
+        }
+        self.want_big();
+        self.want_photos();
+        if !self.ready_logged && !self.state.loading() && self.state.all_count() > 0 {
+            self.ready_logged = true;
+            log(&format!(
+                "list ready: {} contacts in {} ms",
+                self.state.all_count(),
+                self.started.elapsed().as_millis()
+            ));
+            probe::mark("list-ready", &self.state.all_count().to_string());
+            if self.perf.is_some() {
+                return Task::batch([
+                    self.scroll_task(out.scroll),
+                    cosmic::task::future(async {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        Message::PerfIdleStart
+                    }),
+                ]);
+            }
+        }
+        log(&format!(
+            "events {n}, contacts {}, rows {}",
+            self.state.all_count(),
+            self.state.lines().len()
+        ));
+        self.scroll_task(out.scroll)
+    }
+
+    fn perf_step(&mut self) -> Task<Message> {
+        let Some(mut script) = self.perf.take() else {
+            return Task::none();
+        };
+        let step = script.step(&self.state, Instant::now());
+        self.perf = Some(script);
+        match step {
+            crate::perf::Step::None => Task::none(),
+            crate::perf::Step::Scroll(y) => {
+                self.state.scrolled(y, self.state.view_h);
+                self.want_photos();
+                self.scroll_to(y)
+            }
+            crate::perf::Step::Search(q) => {
+                self.search_seq += 1;
+                probe::mark("search", &self.search_seq.to_string());
+                let out = self.state.set_query(&q);
+                self.want_big();
+                self.want_photos();
+                self.scroll_task(out.scroll)
+            }
+            crate::perf::Step::Select(id) => {
+                let y = self.state.select(id, true);
+                self.after_selection();
+                self.scroll_task(y)
+            }
+            crate::perf::Step::Exit => cosmic::iced::exit(),
+        }
+    }
+}
+
+/// Hands a link to the desktop. The program is `xdg-open`, found on the PATH.
+fn spawn_open(uri: &str) {
+    match std::process::Command::new("xdg-open")
+        .arg(uri)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => log(&format!("could not start xdg-open: {:?}", e.kind())),
+    }
+}
+
+/// Which of `tel:`, `sms:` and `geo:` an installed app handles.
+fn detect_handlers() -> Handlers {
+    let has = |scheme: &str| {
+        std::process::Command::new("xdg-mime")
+            .args(["query", "default", &format!("x-scheme-handler/{scheme}")])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .is_ok_and(|o| o.status.success() && !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+    };
+    Handlers {
+        tel: has("tel"),
+        sms: has("sms"),
+        geo: has("geo"),
+    }
+}
+
+impl Application for App {
+    type Executor = cosmic::executor::Default;
+    type Flags = Cli;
+    type Message = Message;
+    const APP_ID: &'static str = crate::APP_ID;
+
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn init(mut core: Core, flags: Cli) -> (Self, Task<Message>) {
+        crate::fl::init();
+        core.set_header_title(String::new());
+        let config = Config::load();
+        let mut state = State::new(config, DEFAULT_SIZE.0);
+        state.view_h = DEFAULT_SIZE.1 - HEADER_H;
+        let sink: eds::LogSink = std::sync::Arc::new(|l| eprintln!("{l}"));
+        let eds = eds::start(eds::Config {
+            log: sink,
+            ..eds::Config::default()
+        });
+        *EVENTS.lock().expect("events lock") = Some(eds.events().clone());
+        let loader = Loader::start(3);
+        let mut app = App {
+            core,
+            state,
+            keybinds: keybinds(),
+            toasts: Toasts::new(Message::CloseToast),
+            cache: Cache::new(photos::CACHE_BUDGET),
+            big: None,
+            loader,
+            eds,
+            handlers: Handlers::default(),
+            hover: None,
+            scroll_id: widget::Id::new("contact-list"),
+            search_id: widget::Id::new("contact-search"),
+            show_loading_label: false,
+            accounts_installed: eds::online_accounts_installed(),
+            config_handle: settings::handle(),
+            choices: Choices {
+                sort: vec![fl!("sort-first"), fl!("sort-last")],
+                names: vec![fl!("names-first"), fl!("names-last")],
+                map: vec![fl!("map-auto"), fl!("map-osm"), fl!("map-geo")],
+            },
+            started: Instant::now(),
+            ready_logged: false,
+            search_seq: 0,
+            select_seq: 0,
+            perf: crate::perf::Script::from_env(),
+            last_summary: String::new(),
+        };
+        app.core.set_keyboard_nav(true);
+        if let Some(id) = flags.flags.show {
+            app.state.show(id);
+        }
+        let handlers = cosmic::task::future(async {
+            let h = tokio::task::spawn_blocking(detect_handlers).await.unwrap_or_default();
+            Message::Handlers(h)
+        });
+        let label = cosmic::task::future(async {
+            tokio::time::sleep(LOADING_LABEL_AFTER).await;
+            Message::LoadingLabel
+        });
+        log("started");
+        (app, Task::batch([handlers, label]))
+    }
+
+    fn on_window_resize(&mut self, _id: cosmic::iced::window::Id, width: f32, height: f32) {
+        self.state.resize(width);
+        self.state.view_h = (height - HEADER_H).max(100.0);
+        self.want_photos();
+    }
+
+    fn on_escape(&mut self) -> Task<Message> {
+        match self.state.escape() {
+            Some(out) => {
+                self.want_photos();
+                self.want_big();
+                self.scroll_task(out.scroll)
+            }
+            None => Task::none(),
+        }
+    }
+
+    fn on_context_drawer(&mut self) -> Task<Message> {
+        Task::none()
+    }
+
+    fn header_start(&self) -> Vec<Element<'_, Message>> {
+        view::header_start(self)
+    }
+
+    fn header_center(&self) -> Vec<Element<'_, Message>> {
+        view::header_center(self)
+    }
+
+    fn header_end(&self) -> Vec<Element<'_, Message>> {
+        if probe::enabled() {
+            vec![
+                probe::Frame {
+                    search: self.search_seq,
+                    select: self.select_seq,
+                }
+                .into(),
+            ]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn context_drawer(&self) -> Option<cosmic::app::context_drawer::ContextDrawer<'_, Message>> {
+        if !self.core.window.show_context {
+            return None;
+        }
+        Some(
+            cosmic::app::context_drawer::context_drawer(view::settings(self), Message::CloseSettings)
+                .title(fl!("settings-title")),
+        )
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        let mut subs = vec![
+            event::listen_with(|e, status, _| match e {
+                IcedEvent::Keyboard(keyboard::Event::KeyPressed {
+                    key,
+                    physical_key,
+                    modifiers,
+                    text,
+                    ..
+                }) => {
+                    // A character a text field took is not ours.
+                    let typed_text = status == event::Status::Captured
+                        && !modifiers.control()
+                        && !matches!(key, Key::Named(_));
+                    (!typed_text).then(|| Message::Key {
+                        key,
+                        physical: physical_key,
+                        modifiers,
+                        text: text.map(|t| t.to_string()),
+                    })
+                }
+                _ => None,
+            }),
+            Subscription::run_with(2u8, |_| {
+                let rx = EVENTS
+                    .lock()
+                    .expect("events lock")
+                    .take()
+                    .expect("the EDS receiver is set before the first subscription");
+                rx.ready_chunks(64).map(Message::Eds)
+            }),
+            photos::results().map(Message::Photos),
+            self.core.watch_config::<Config>(crate::APP_ID).map(|u| Message::ConfigChanged(u.config)),
+        ];
+        if self.perf.as_ref().is_some_and(|p| p.ticking()) {
+            subs.push(cosmic::iced::time::every(Duration::from_millis(8)).map(|_| Message::PerfStep));
+        }
+        Subscription::batch(subs)
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_inner(message);
+        if probe::enabled() {
+            let summary = self.state.summary();
+            if summary != self.last_summary {
+                probe::mark("state", &summary);
+                self.last_summary = summary;
+            }
+        }
+        task
+    }
+
+    fn dbus_activation(&mut self, msg: cosmic::dbus_activation::Message) -> Task<Message> {
+        if let cosmic::dbus_activation::Details::ActivateAction { action, args } = msg.msg
+            && action == "show"
+            && args.len() == 2
+        {
+            log("show request from a second start");
+            return self.launch(Launch::Show(ContactId::new(&args[0], &args[1])));
+        }
+        Task::none()
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let content = view::content(self);
+        widget::toaster(&self.toasts, content)
+    }
+}
+
+impl App {
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Eds(events) => return self.on_eds(events),
+            Message::Photos(done) => {
+                for d in done {
+                    if d.big {
+                        if let (Some(h), true) = (d.handle, self.state.selected() == Some(&d.id)) {
+                            self.big = Some((d.id, d.px, h));
+                        }
+                    } else {
+                        let picture = d.handle.map(|h| (h, d.bytes));
+                        self.cache.store(d.id, d.px, picture);
+                    }
+                }
+            }
+            Message::Search(q) => {
+                self.search_seq += 1;
+                probe::mark("search", &self.search_seq.to_string());
+                let out = self.state.set_query(&q);
+                self.want_big();
+                self.want_photos();
+                return self.scroll_task(out.scroll);
+            }
+            Message::SearchClear => {
+                let out = self.state.set_query("");
+                self.want_photos();
+                return self.scroll_task(out.scroll);
+            }
+            Message::Nav(n) => {
+                let y = self.state.set_nav(n);
+                self.want_big();
+                self.want_photos();
+                return self.scroll_task(Some(y.unwrap_or(0.0)));
+            }
+            Message::Select(id) => {
+                let y = self.state.select(id, true);
+                self.state.zone = Zone::List;
+                self.after_selection();
+                return self.scroll_task(y);
+            }
+            Message::Scrolled(v) => {
+                self.state.scrolled(v.absolute_offset().y, v.bounds().height);
+                self.want_photos();
+            }
+            Message::Letter(h) => {
+                let y = self.state.jump_to_heading(h);
+                self.want_photos();
+                return self.scroll_task(y);
+            }
+            Message::Key {
+                key,
+                physical,
+                modifiers,
+                text,
+            } => {
+                if let Some(a) = self
+                    .keybinds
+                    .iter()
+                    .find(|(kb, _)| kb.matches(modifiers, &key, Some(&physical)))
+                    .map(|(_, a)| *a)
+                {
+                    return self.update(Message::Menu(a));
+                }
+                if let Some(t) = text
+                    && !modifiers.control()
+                    && !modifiers.alt()
+                    && !modifiers.logo()
+                    && t.chars().all(|c| !c.is_control())
+                    && !t.is_empty()
+                    && self.state.zone != Zone::Sidebar
+                {
+                    let now = self.started.elapsed();
+                    let y = self.state.type_char(&t, now);
+                    self.want_photos();
+                    self.after_selection();
+                    return self.scroll_task(y);
+                }
+            }
+            Message::Menu(a) => return self.on_menu(a),
+            Message::ToggleSidebar => {
+                self.state.toggle_sidebar();
+            }
+            Message::Back => {
+                self.state.pane = Pane::List;
+                self.state.zone = Zone::List;
+            }
+            Message::Launch(l) => return self.launch(l),
+            Message::Hover(h) => self.hover = h,
+            Message::SearchEverywhere => {
+                let y = self.state.search_everywhere();
+                self.want_photos();
+                return self.scroll_task(Some(y.unwrap_or(0.0)));
+            }
+            Message::OpenAccounts => {
+                if let Err(e) = eds::open_online_accounts() {
+                    log(&format!("could not start Online Accounts: {:?}", e.kind()));
+                    return self
+                        .toasts
+                        .push(Toast::new(fl!("online-accounts-missing")).duration(Duration::from_secs(4)))
+                        .map(cosmic::Action::App);
+                }
+            }
+            Message::Retry => self.eds.retry(),
+            Message::Handlers(h) => self.handlers = h,
+            Message::LoadingLabel => self.show_loading_label = true,
+            Message::CloseToast(id) => self.toasts.remove(id),
+            Message::CloseSettings => self.core.set_show_context(false),
+            Message::SetSort(i) => {
+                let v = if i == 1 { SortBy::Last } else { SortBy::First };
+                self.save(|c, h| {
+                    let _ = c.set_sort(h, v);
+                });
+                let mut c = self.state.config.clone();
+                c.sort = v;
+                return self.apply_config(c);
+            }
+            Message::SetNames(i) => {
+                let v = if i == 1 { NameOrder::LastFirst } else { NameOrder::FirstLast };
+                self.save(|c, h| {
+                    let _ = c.set_name_order(h, v);
+                });
+                self.state.config.name_order = v;
+            }
+            Message::SetMap(i) => {
+                let v = match i {
+                    1 => crate::actions::MapChoice::OpenStreetMap,
+                    2 => crate::actions::MapChoice::GeoApp,
+                    _ => crate::actions::MapChoice::Automatic,
+                };
+                self.save(|c, h| {
+                    let _ = c.set_map(h, v);
+                });
+                self.state.config.map = v;
+            }
+            Message::ConfigChanged(c) => return self.apply_config(c),
+            Message::Surface(a) => {
+                return cosmic::task::message(cosmic::Action::Cosmic(cosmic::app::Action::Surface(a)));
+            }
+            Message::Show(id) => return self.launch(Launch::Show(id)),
+            Message::PerfStep => return self.perf_step(),
+            Message::PerfIdleStart => {
+                probe::mark("idle-start", &format!("cpu={} rss_kb={}", probe::process_cpu_us(), probe::rss_kb()));
+                return cosmic::task::future(async {
+                    tokio::time::sleep(Duration::from_secs(8)).await;
+                    Message::PerfIdleEnd
+                });
+            }
+            Message::PerfIdleEnd => {
+                probe::mark("idle-end", &format!("cpu={} rss_kb={}", probe::process_cpu_us(), probe::rss_kb()));
+                if let Some(p) = &mut self.perf {
+                    p.start_ticks(&self.state);
+                }
+            }
+            Message::None => {}
+        }
+        Task::none()
+    }
+
+}
+
+impl App {
+    fn on_menu(&mut self, a: MenuAction) -> Task<Message> {
+        let move_list = |app: &mut App, f: &dyn Fn(&mut State) -> Option<f32>| {
+            let y = f(&mut app.state);
+            app.want_photos();
+            app.after_selection();
+            app.scroll_task(y)
+        };
+        match a {
+            MenuAction::Find => widget::text_input::focus(self.search_id.clone()),
+            MenuAction::ToggleSidebar => {
+                self.state.toggle_sidebar();
+                Task::none()
+            }
+            MenuAction::NextPane => {
+                self.state.next_pane();
+                Task::none()
+            }
+            MenuAction::Previous | MenuAction::Next | MenuAction::First | MenuAction::Last => {
+                let dir = if matches!(a, MenuAction::Previous | MenuAction::First) { -1 } else { 1 };
+                match self.state.zone {
+                    Zone::Sidebar => {
+                        let y = self.state.step_nav(dir);
+                        self.want_photos();
+                        self.scroll_task(Some(y.unwrap_or(0.0)))
+                    }
+                    Zone::Card => Task::none(),
+                    Zone::List => match a {
+                        MenuAction::First => move_list(self, &|s| s.select_edge(false)),
+                        MenuAction::Last => move_list(self, &|s| s.select_edge(true)),
+                        _ => move_list(self, &|s| s.step(dir)),
+                    },
+                }
+            }
+            MenuAction::Settings => {
+                let show = !self.core.window.show_context;
+                self.core.set_show_context(show);
+                Task::none()
+            }
+            MenuAction::CloseWindow | MenuAction::Quit => cosmic::iced::exit(),
+        }
+    }
+
+    // Read access for the views.
+    pub fn handlers(&self) -> Handlers {
+        self.handlers
+    }
+    pub fn core_ref(&self) -> &Core {
+        &self.core
+    }
+    pub fn photo(&self, id: &ContactId) -> Option<&widget::image::Handle> {
+        self.cache.get(id)
+    }
+    pub fn big_photo(&self, id: &ContactId) -> Option<&widget::image::Handle> {
+        self.big.as_ref().filter(|b| &b.0 == id).map(|b| &b.2)
+    }
+    pub fn hovered(&self) -> Option<usize> {
+        self.hover
+    }
+    pub fn loading_label(&self) -> bool {
+        self.show_loading_label && self.state.loading()
+    }
+    pub fn accounts_installed(&self) -> bool {
+        self.accounts_installed
+    }
+    pub fn keybinds_ref(&self) -> &HashMap<KeyBind, MenuAction> {
+        &self.keybinds
+    }
+    pub fn choices(&self) -> (&[String], &[String], &[String]) {
+        (&self.choices.sort, &self.choices.names, &self.choices.map)
+    }
+    pub fn card(&self) -> Option<CardView> {
+        self.card_view()
+    }
+    pub fn kind_of(&self, id: &ContactId) -> Option<Kind> {
+        self.state.directory().get(id).map(|e| e.contact().kind)
+    }
+    pub fn seqs(&self) -> (u64, u64) {
+        (self.search_seq, self.select_seq)
+    }
+}
+
+pub const LIST_W: f32 = 300.0;
+pub const SIDEBAR_W: f32 = 240.0;

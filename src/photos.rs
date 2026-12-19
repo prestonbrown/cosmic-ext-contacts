@@ -39,7 +39,6 @@ pub struct Cache<H> {
     slots: HashMap<ContactId, Slot<H>>,
     /// Contacts whose photo could not be read or decoded; not tried again until the card changes.
     failed: HashSet<ContactId>,
-    inflight: HashSet<ContactId>,
     bytes: usize,
     budget: usize,
     clock: u64,
@@ -50,7 +49,6 @@ impl<H: Clone> Cache<H> {
         Cache {
             slots: HashMap::new(),
             failed: HashSet::new(),
-            inflight: HashSet::new(),
             bytes: 0,
             budget,
             clock: 0,
@@ -73,8 +71,8 @@ impl<H: Clone> Cache<H> {
         self.slots.is_empty()
     }
 
-    /// From the contacts in view that have a photo: marks the cached ones as in use and returns what must be
-    /// loaded. A cached picture of another size counts as missing.
+    /// From the contacts in view that have a photo: marks the cached ones as in use and returns what is missing.
+    /// A cached picture of another size counts as missing; one that failed to load does not.
     pub fn plan<'a>(&mut self, visible: impl IntoIterator<Item = &'a ContactId>, px: u32) -> Vec<Want> {
         self.clock += 1;
         let mut wants = Vec::new();
@@ -85,13 +83,10 @@ impl<H: Clone> Cache<H> {
                 s.stamp = self.clock;
                 continue;
             }
-            if self.failed.contains(id) || self.inflight.contains(id) {
+            if self.failed.contains(id) {
                 continue;
             }
             wants.push(Want { id: id.clone(), px });
-        }
-        for w in &wants {
-            self.inflight.insert(w.id.clone());
         }
         wants
     }
@@ -99,7 +94,6 @@ impl<H: Clone> Cache<H> {
     /// A picture arrived. `None` marks the photo as unreadable. Evicts the oldest pictures over the budget, never
     /// the ones just planned for.
     pub fn store(&mut self, id: ContactId, px: u32, picture: Option<(H, usize)>) {
-        self.inflight.remove(&id);
         match picture {
             Some((handle, bytes)) => {
                 if let Some(old) = self.slots.remove(&id) {
@@ -286,8 +280,10 @@ impl Loader {
     /// Replaces the waiting rows: rows that have scrolled away are not decoded.
     pub fn want(&self, jobs: Vec<(ContactId, Source, u32)>) {
         let mut g = self.0.0.lock().expect("queue lock");
+        let busy = g.busy.clone();
         g.small = jobs
             .into_iter()
+            .filter(|(id, _, _)| !busy.contains(id))
             .rev()
             .map(|(id, source, px)| Job { id, source, px })
             .collect();
@@ -323,15 +319,14 @@ mod tests {
     }
 
     #[test]
-    fn plan_asks_for_what_is_missing_once() {
+    fn plan_asks_only_for_what_is_missing() {
         let mut c: Cache<u8> = Cache::new(1000);
         let v = ids(0..3);
         let w = c.plan(&v, 72);
         assert_eq!(w.iter().map(|w| w.id.clone()).collect::<Vec<_>>(), v);
-        // Still on its way: not asked for again.
-        assert!(c.plan(&v, 72).is_empty());
         c.store(id(0), 72, Some((1, 100)));
-        assert!(c.plan(&v, 72).is_empty());
+        let w = c.plan(&v, 72);
+        assert_eq!(w.iter().map(|w| w.id.clone()).collect::<Vec<_>>(), ids(1..3));
         assert_eq!(c.get(&id(0)), Some(&1));
         assert_eq!(c.get(&id(1)), None);
     }

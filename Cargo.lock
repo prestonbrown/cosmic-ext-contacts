@@ -1006,6 +1006,7 @@ dependencies = [
  "rust-embed",
  "serde",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

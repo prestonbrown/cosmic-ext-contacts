@@ -241,6 +241,36 @@ impl State {
         self.dir.sort_order()
     }
 
+    /// One line of counts and flags, no names: what the end-to-end script reads.
+    pub fn summary(&self) -> String {
+        let view = match self.list_view() {
+            ListView::Rows => "rows",
+            ListView::Loading => "loading",
+            ListView::Unavailable(_) => "unavailable",
+            ListView::NoContacts => "empty",
+            ListView::EmptyScope => "empty-scope",
+            ListView::NoMatches => "no-matches",
+        };
+        let nav = match self.nav {
+            Nav::All => "all",
+            Nav::Book(_) => "book",
+            Nav::Group(_) => "group",
+        };
+        format!(
+            "view={view} rows={} contacts={} books={} selected={} gone={} nav={nav} query_len={} layout={:?} pane={:?} sidebar={} sign_in={}",
+            self.lines.contact_count(),
+            self.all_count,
+            self.books.len(),
+            self.selected.is_some(),
+            self.card_gone,
+            self.query.chars().count(),
+            self.layout,
+            self.pane,
+            self.sidebar_open,
+            self.sign_in_books().len(),
+        )
+    }
+
     // ---- events from EDS
 
     pub fn apply_events(&mut self, events: impl IntoIterator<Item = Event>) -> Outcome {
@@ -421,6 +451,18 @@ impl State {
             self.card_gone = false;
         }
         scroll
+    }
+
+    /// Changes the sort order. The list starts again at the top, with the selected contact kept in view.
+    pub fn set_sort(&mut self, order: SortOrder) -> Option<f32> {
+        self.dir.set_sort_order(order);
+        let top = self.reset_view();
+        if let Some(sel) = self.selected.clone()
+            && let Some(i) = self.lines.position(&sel)
+        {
+            return self.reveal(i).or(top);
+        }
+        top
     }
 
     /// Searches everything: the button under "No matches in …".
