@@ -74,7 +74,7 @@ test -z "$unexpected" || { echo "left behind after remove: $unexpected"; exit 1;
 echo "kept after remove (conffiles): $(tr "\n" " " < /tmp/left)"
 
 echo "--- purge"
-# A package with no configuration files is gone from dpkg's database after remove, so there is
+# A package with no configuration files is gone from the dpkg database after remove, so there is
 # nothing left for apt to purge.
 if dpkg -s cosmic-ext-contacts > /dev/null 2>&1; then
     apt-get purge -y cosmic-ext-contacts > /dev/null
