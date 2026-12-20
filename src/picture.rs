@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use contacts_core::PhotoEdit;
 use cosmic::widget::image::Handle;
-use image::{DynamicImage, GenericImageView, ImageFormat, imageops::FilterType};
+use image::{DynamicImage, ImageDecoder, GenericImageView, ImageFormat, imageops::FilterType};
 
 /// The side of a saved picture. A smaller picture is kept as it is.
-pub const SAVED_PX: u32 = 512;
+pub const SAVED_PX: u32 = 720;
 /// The side of the preview of the chosen square.
 const PREVIEW_PX: u32 = 256;
 /// The shorter side of the picture kept for cropping, and the longer one.
@@ -102,7 +102,17 @@ pub fn decode_file(path: &std::path::Path) -> Option<DynamicImage> {
 }
 
 pub fn decode(bytes: &[u8]) -> Option<DynamicImage> {
-    let img = image::load_from_memory(bytes).ok()?;
+    // Phone pictures are stored as the sensor saw them, with the way to turn them in the EXIF block.
+    let mut decoder = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(orientation);
     let (w, h) = img.dimensions();
     let short = w.min(h);
     let long = w.max(h);
@@ -223,6 +233,17 @@ mod tests {
         let out = image::load_from_memory(&bytes).unwrap().to_rgba8();
         assert_eq!(out.get_pixel(5, 5)[3], 0);
         assert_eq!(out.get_pixel(60, 5)[3], 255);
+    }
+
+    #[test]
+    fn a_phone_picture_is_decoded_the_way_up_it_was_taken() {
+        // 60 x 20, red left and blue right, with the sensor turned a quarter: upright it is 20 x 60, red on top.
+        let img = decode(&crate::photos::test_images::jpeg_with_orientation(6)).unwrap();
+        assert_eq!(img.dimensions(), (20, 60));
+        let rgb = img.to_rgb8();
+        let (top, bottom) = (rgb.get_pixel(10, 10), rgb.get_pixel(10, 50));
+        assert!(top[0] > 200 && top[2] < 60, "{top:?}");
+        assert!(bottom[2] > 200 && bottom[0] < 60, "{bottom:?}");
     }
 
     #[test]
