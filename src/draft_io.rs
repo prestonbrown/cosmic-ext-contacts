@@ -17,7 +17,7 @@ pub enum Fault {
 }
 
 enum Cmd {
-    Write(Draft),
+    Write(Box<Draft>),
     Delete(String, String),
     /// Replies once every earlier command is done.
     Flush(Sender<()>),
@@ -74,7 +74,7 @@ impl DraftWriter {
     }
 
     pub fn write(&self, d: Draft) {
-        let _ = self.tx.send(Cmd::Write(d));
+        let _ = self.tx.send(Cmd::Write(Box::new(d)));
     }
 
     pub fn delete(&self, book: &str, uid: &str) {

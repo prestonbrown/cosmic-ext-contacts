@@ -312,7 +312,7 @@ PY
     sleep 0.6
     chord ctrl e
     expect 'edit=open' "the form opens"
-    for _ in 1 2; do chord shift Tab; done
+    for _ in 1 2 3 4; do chord shift Tab; done
     keys Return
     sleep 1.5
     shotn 15-crop
@@ -357,7 +357,7 @@ PY
     check "the stored picture is a square JPEG of at most 512 px (got: $pic)" bash -c "set -- $pic; [ \"\$1\" = jpeg ] && [ \"\$2\" = \"\$3\" ] && [ \"\$2\" -le 512 ] && [ \"\$2\" -ge 100 ]"
     keys Return
     expect 'edit=open' "the form opens again"
-    for _ in 1 2; do chord shift Tab; done
+    for _ in 1 2 3 4; do chord shift Tab; done
     keys Return
     expect 'edit=open' "remove picture"
     sleep 0.5

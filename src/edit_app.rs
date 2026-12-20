@@ -85,6 +85,7 @@ pub enum EditMsg {
 }
 
 /// What Ctrl+Z can take back.
+#[allow(clippy::large_enum_variant)]
 pub enum Step {
     Edit {
         key: Key,
@@ -133,6 +134,12 @@ pub struct EditHost {
     pub verifying: std::collections::HashSet<Key>,
     pub closing: bool,
     pub tick_running: bool,
+}
+
+impl Default for EditHost {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl EditHost {

@@ -247,10 +247,12 @@ impl Session {
         let mut found: [Vec<String>; 6] = Default::default();
         let mut note = |k: ListKind, l: &Label| {
             let slot = &mut found[kind_slot(k)];
-            if !l.custom && !l.name.is_empty() && !label_choices(k).contains(&l.name.as_str()) {
-                if !slot.contains(&l.name) {
-                    slot.push(l.name.clone());
-                }
+            if !l.custom
+                && !l.name.is_empty()
+                && !label_choices(k).contains(&l.name.as_str())
+                && !slot.contains(&l.name)
+            {
+                slot.push(l.name.clone());
             }
         };
         for i in &f.phones {
