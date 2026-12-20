@@ -1,6 +1,7 @@
 //! Pictures are compared by their bytes: a `file:` link says nothing (CardDAV keeps one link while the file behind
 //! it changes; a local book hands out a new link).
 
+use contacts_core::raw::*;
 use contacts_core::*;
 use std::collections::HashMap;
 
@@ -232,11 +233,11 @@ fn the_next_edit_based_on_the_sent_card_compares_bytes() {
 fn undo_of_an_added_picture_compares_bytes() {
     let u = Undo::new(&card(""), &card(DATA));
     let same = disk(&[("p1.png", &[1, 2, 3])]);
-    let m = u.against_with(&link("p1.png"), &same);
+    let m = u.against(&link("p1.png"), &same);
     assert!(m.is_clean());
     assert!(m.apply(&link("p1.png")).contact().photo.is_none());
     let other = disk(&[("p1.png", &[4])]);
-    assert!(!u.against_with(&link("p1.png"), &other).is_clean());
+    assert!(!u.against(&link("p1.png"), &other).is_clean());
 }
 
 #[test]
@@ -244,7 +245,7 @@ fn undo_remembers_the_picture_behind_a_read_back_link() {
     let at_save = disk(&[("p.png", &[9])]);
     let u = Undo::with_reader(&card(""), &link("p.png"), &at_save);
     let still = disk(&[("p.png", &[9])]);
-    assert!(u.against_with(&link("p.png"), &still).is_clean());
+    assert!(u.against(&link("p.png"), &still).is_clean());
     let changed = disk(&[("p.png", &[5])]);
-    assert!(!u.against_with(&link("p.png"), &changed).is_clean());
+    assert!(!u.against(&link("p.png"), &changed).is_clean());
 }

@@ -3,6 +3,7 @@
 //! Fixed seeds, so a failure repeats.
 
 // Randomized: the truth is kept as plain (value,label) tuples beside the card; the card is never asked what it should hold.
+use contacts_core::raw::*;
 use contacts_core::*;
 struct R(u64);
 impl R {
@@ -633,13 +634,14 @@ fn random_bytes_never_panic() {
         let e = apply(&c, &f);
         let _ = merge(&c, &f, &e).apply(&e);
         let _ = edit_missing(&c, &e, &c);
-        let _ = Undo::new(&c, &e).against(&e);
+        let _ = Undo::new(&c, &e).against(&e, &NoPhotos);
     }
 }
 
 mod prefs_and_photos {
     //! Preferred flags and pictures, which the generator above leaves out. The expected result is kept as a list
     //! of flags and a byte vector beside the card.
+    use contacts_core::raw::*;
     use contacts_core::*;
 
     struct R(u64);

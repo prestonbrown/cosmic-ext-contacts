@@ -2,6 +2,7 @@
 
 mod common;
 use common::edit::{changed, text};
+use contacts_core::raw::*;
 use contacts_core::*;
 use std::collections::HashSet;
 
@@ -287,7 +288,7 @@ fn undo_reverts_only_what_the_edit_changed() {
         "NOTE:hello",
         "NOTE:changed\r\nEMAIL;TYPE=OTHER:other@example.com",
     ));
-    let m = undo.against(&current);
+    let m = undo.against(&current, &NoPhotos);
     assert!(m.is_clean(), "{:?}", m.clashes);
     let out = m.apply(&current);
     assert_eq!(out.contact().name.given, "Jamie");
@@ -304,7 +305,7 @@ fn undo_against_a_later_change_to_the_same_field_clashes() {
     f.name.given = "Jaime".into();
     let after = apply(&before, &f);
     let current = Card::parse(&text(&after).replace("N:Sample;Jaime;;;", "N:Sample;Jay;;;"));
-    let m = Undo::new(&before, &after).against(&current);
+    let m = Undo::new(&before, &after).against(&current, &NoPhotos);
     assert_eq!(m.clashes.len(), 1);
     assert_eq!(m.clashes[0].field, Field::Given);
     assert_eq!(
@@ -319,7 +320,7 @@ fn undo_puts_back_a_deleted_entry() {
     let mut f = Form::from_card(&before);
     f.emails.remove(1);
     let after = apply(&before, &f);
-    let m = Undo::new(&before, &after).against(&after);
+    let m = Undo::new(&before, &after).against(&after, &NoPhotos);
     let out = m.apply(&after);
     assert_eq!(out.contact().emails.len(), 2);
     assert_eq!(out.contact().emails[1].value, "jamie@work.example.com");

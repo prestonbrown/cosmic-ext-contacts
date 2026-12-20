@@ -1,6 +1,7 @@
 //! Defects found in review, each as the input that showed it: values compared by meaning and by exact text,
 //! pictures that are links, shared label groups, odd charsets, and edits that must stick.
 
+use contacts_core::raw::*;
 use contacts_core::*;
 fn c3(b: &str) -> Card {
     Card::parse(&format!(
@@ -227,7 +228,7 @@ fn fold_hang() {
 fn undo_photo_link_readback() {
     let b = c3("FN:A\r\nPHOTO;ENCODING=b;TYPE=PNG:AQID\r\n");
     let a = c3("FN:A\r\nPHOTO;VALUE=uri:file:///tmp/new.png\r\n"); // the replaced picture, as EDS returns it
-    let r = Undo::new(&b, &a).against(&a);
+    let r = Undo::new(&b, &a).against(&a, &NoPhotos);
     assert!(
         t(&r.apply(&a)).contains("AQID"),
         "undo of a photo replace does nothing, clashes {:?}",
@@ -263,7 +264,7 @@ fn draft_reopened_shifted_lines() {
     let m = merge(&o, &Form::from_draft(&o, &e), &th);
     println!("draft: {:?} {}", m.clashes, t(&m.apply(&th)));
     assert!(m.is_clean() && t(&m.apply(&th)).contains("333"));
-    let u = Undo::new(&e, &o).against(&th);
+    let u = Undo::new(&e, &o).against(&th, &NoPhotos);
     println!("via undo {:?} {}", u.clashes, t(&u.apply(&th)));
 }
 #[test]

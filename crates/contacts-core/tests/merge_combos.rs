@@ -1,6 +1,7 @@
 //! Combined changes on both sides of one number.
 mod common;
 use common::cards::*;
+use contacts_core::raw::*;
 use contacts_core::*;
 
 #[test]

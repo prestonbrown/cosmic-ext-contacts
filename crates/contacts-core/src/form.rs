@@ -5,6 +5,7 @@
 //! the document line they were read from (`origin`), which is how an edit finds its line; new entries have none.
 
 use crate::Card;
+use crate::draft::Origins;
 use crate::merge::match_items;
 use crate::model::Photo;
 use crate::model::{
@@ -56,6 +57,16 @@ pub enum ListKind {
     Related,
 }
 
+/// Every list of a form, in the order drafts store them.
+pub(crate) const LIST_KINDS: [ListKind; 6] = [
+    ListKind::Phones,
+    ListKind::Emails,
+    ListKind::Addresses,
+    ListKind::Urls,
+    ListKind::Dates,
+    ListKind::Related,
+];
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Form {
     pub name: NameParts,
@@ -88,8 +99,20 @@ fn entries<T: Clone>(list: &[Labeled<T>], lines: &[usize]) -> Vec<Item<T>> {
 }
 
 impl Form {
-    pub fn from_card(card: &Card) -> Form {
+    pub(crate) fn from_card_impl(card: &Card) -> Form {
         Form::from_contact(card.contact())
+    }
+
+    /// The form of a card, for tests that drive the writing, merging and checking functions directly.
+    #[cfg(feature = "raw")]
+    pub fn from_card(card: &Card) -> Form {
+        Form::from_card_impl(card)
+    }
+
+    /// See `Edit::reopen`.
+    #[cfg(feature = "raw")]
+    pub fn from_draft(original: &Card, edited: &Card) -> Form {
+        Form::from_draft_cards(original, edited)
     }
 
     pub(crate) fn from_contact(c: &Contact) -> Form {
@@ -310,19 +333,71 @@ pub(crate) fn photo_edit(original: &Card, edited: &Card) -> PhotoEdit {
 }
 
 impl Form {
-    /// Reopens an edit from its two cards, as a draft holds them: the form that turns `original` into `edited`. Its
-    /// entries carry `original`'s line numbers, so it merges against `original` exactly like the live form did. This
-    /// is the only way to rebuild a form from a draft; `Form::from_card(edited)` carries the wrong line numbers and
-    /// no photo change.
-    pub fn from_draft(original: &Card, edited: &Card) -> Form {
-        let o = Form::from_card(original);
-        let mut f = Form::from_card(edited);
-        f.phones = rebase(&o.phones, f.phones, &phone_key);
-        f.emails = rebase(&o.emails, f.emails, &email_key);
-        f.addresses = rebase(&o.addresses, f.addresses, &address_key);
-        f.urls = rebase(&o.urls, f.urls, &url_key);
-        f.dates = rebase(&o.dates, f.dates, &date_key);
-        f.related = rebase(&o.related, f.related, &related_key);
+    /// Gives each entry of `edited` the origin of the entry of `live` it came from, so a form read from a saved
+    /// card merges against the original like the live form did.
+    pub(crate) fn rebased(live: &Form, mut edited: Form) -> Form {
+        edited.phones = rebase(&live.phones, edited.phones, &phone_key);
+        edited.emails = rebase(&live.emails, edited.emails, &email_key);
+        edited.addresses = rebase(&live.addresses, edited.addresses, &address_key);
+        edited.urls = rebase(&live.urls, edited.urls, &url_key);
+        edited.dates = rebase(&live.dates, edited.dates, &date_key);
+        edited.related = rebase(&live.related, edited.related, &related_key);
+        edited
+    }
+
+    /// The origin of every entry, list by list in `LIST_KINDS` order.
+    pub(crate) fn origins(&self) -> Origins {
+        fn of<T>(l: &[Item<T>]) -> Vec<Option<usize>> {
+            l.iter().map(|i| i.origin).collect()
+        }
+        [
+            of(&self.phones),
+            of(&self.emails),
+            of(&self.addresses),
+            of(&self.urls),
+            of(&self.dates),
+            of(&self.related),
+        ]
+    }
+
+    /// Sets the origin of every entry. False, and nothing set, when a list has a different number of entries.
+    pub(crate) fn set_origins(&mut self, origins: &Origins) -> bool {
+        fn lens<T>(l: &[Item<T>]) -> usize {
+            l.len()
+        }
+        let have = [
+            lens(&self.phones),
+            lens(&self.emails),
+            lens(&self.addresses),
+            lens(&self.urls),
+            lens(&self.dates),
+            lens(&self.related),
+        ];
+        if have.iter().zip(origins).any(|(n, o)| *n != o.len()) {
+            return false;
+        }
+        fn put<T>(l: &mut [Item<T>], o: &[Option<usize>]) {
+            for (i, o) in l.iter_mut().zip(o) {
+                i.origin = *o;
+            }
+        }
+        put(&mut self.phones, &origins[0]);
+        put(&mut self.emails, &origins[1]);
+        put(&mut self.addresses, &origins[2]);
+        put(&mut self.urls, &origins[3]);
+        put(&mut self.dates, &origins[4]);
+        put(&mut self.related, &origins[5]);
+        true
+    }
+
+    /// Reads a form back from the two cards of an edit: the form that turns `original` into `edited`. Its entries
+    /// carry `original`'s line numbers, paired by value and then by order. `Edit::reopen` does better with the
+    /// origins a draft stores; this serves undo, which has only two cards.
+    pub(crate) fn from_draft_cards(original: &Card, edited: &Card) -> Form {
+        let mut f = Form::rebased(
+            &Form::from_card_impl(original),
+            Form::from_card_impl(edited),
+        );
         f.photo = photo_edit(original, edited);
         f
     }

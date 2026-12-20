@@ -21,7 +21,8 @@ fn time(name: &str, n: u32, mut f: impl FnMut()) {
 
 fn main() {
     let base = Card::parse(CARD);
-    let mut mine = Form::from_card(&base);
+    let mut edit = Edit::begin(&base, &NoPhotos);
+    let mine = &mut edit.form;
     mine.name.given = "Jaime".into();
     mine.phones[0].value = "+1 555-0199".into();
     mine.emails
@@ -33,14 +34,14 @@ fn main() {
             .replace("TITLE:Engineer", "TITLE:Boss"),
     );
     time("apply", 2000, || {
-        std::hint::black_box(apply(&base, &mine));
+        std::hint::black_box(edit.card());
     });
     time("merge + apply", 2000, || {
-        let m = merge(&base, &mine, &theirs);
+        let m = edit.merge(&theirs, &NoPhotos);
         std::hint::black_box(m.apply(&theirs));
     });
     time("edit_present", 2000, || {
-        std::hint::black_box(edit_present(&base, &apply(&base, &mine), &theirs));
+        std::hint::black_box(edit.missing(&theirs, &NoPhotos).is_empty());
     });
     time("repair", 2000, || {
         std::hint::black_box(repair(&base));

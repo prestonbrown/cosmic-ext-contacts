@@ -2,6 +2,7 @@
 
 mod common;
 use common::edit::{changed, physical, text};
+use contacts_core::raw::*;
 use contacts_core::*;
 
 fn form(prefix: &str) -> (Card, Form) {

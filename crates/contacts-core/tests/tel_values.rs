@@ -1,6 +1,7 @@
 //! Phone numbers on a `tel:` line read back as typed and never start a new line.
 mod common;
 use common::cards::*;
+use contacts_core::raw::*;
 use contacts_core::*;
 
 #[test]

@@ -1,6 +1,7 @@
 //! TYPE parameters survive relabeling and "preferred" changes, quotes included.
 mod common;
 use common::cards::*;
+use contacts_core::raw::*;
 use contacts_core::*;
 
 /// A quoted TYPE word that needs its quotes: without them the `:` or `;` ends the parameter and the number is lost.

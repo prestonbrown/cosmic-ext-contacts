@@ -1,6 +1,7 @@
 //! A lost edit is never reported as saved.
 mod common;
 use common::cards::*;
+use contacts_core::raw::*;
 use contacts_core::*;
 
 /// I delete 111 (Home). The server keeps its own card, where 111 is now Work: my deletion is lost.

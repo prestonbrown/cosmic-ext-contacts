@@ -1,6 +1,7 @@
 //! A picture edit merges only against a picture whose bytes are provably the base's.
 mod common;
 use common::cards::*;
+use contacts_core::raw::*;
 use contacts_core::*;
 use std::collections::HashSet;
 
@@ -58,5 +59,5 @@ fn plain_calls_without_a_reader_are_loud() {
     let e = apply(&o, &f);
     assert_eq!(edit_missing(&o, &e, &o), vec![Field::PhotoUnknown]);
     assert!(!merge(&o, &f, &o).is_clean());
-    assert!(!Undo::new(&c3(""), &o).against(&o).is_clean());
+    assert!(!Undo::new(&c3(""), &o).against(&o, &NoPhotos).is_clean());
 }

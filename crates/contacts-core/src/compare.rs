@@ -16,6 +16,7 @@ use crate::sameness::Sameness;
 /// The fields of `edited` (changed from `original`) that `current` does not hold. Empty means the edit is there.
 /// For a repeated entry, `Field::Entry::base` is the line of the entry in `edited`.
 /// Pictures behind `file:` links count as unknown (`Field::PhotoUnknown`); see `edit_missing_with`.
+#[cfg_attr(not(feature = "raw"), allow(dead_code))]
 pub fn edit_missing(original: &Card, edited: &Card, current: &Card) -> Vec<Field> {
     edit_missing_with(original, edited, current, &NoPhotos)
 }
@@ -31,9 +32,9 @@ pub fn edit_missing_with(
     reader: &dyn PhotoReader,
 ) -> Vec<Field> {
     let (o, e, c) = (
-        normalized(Form::from_card(original)),
-        normalized(Form::from_card(edited)),
-        normalized(Form::from_card(current)),
+        normalized(Form::from_card_impl(original)),
+        normalized(Form::from_card_impl(edited)),
+        normalized(Form::from_card_impl(current)),
     );
     let mut missing = Vec::new();
     chk(
@@ -163,11 +164,13 @@ pub fn edit_missing_with(
 }
 
 /// True when `current` holds everything `edited` changed from `original`.
+#[cfg_attr(not(feature = "raw"), allow(dead_code))]
 pub fn edit_present(original: &Card, edited: &Card, current: &Card) -> bool {
     edit_missing(original, edited, current).is_empty()
 }
 
 /// `edit_present` with a photo reader.
+#[cfg_attr(not(feature = "raw"), allow(dead_code))]
 pub fn edit_present_with(
     original: &Card,
     edited: &Card,

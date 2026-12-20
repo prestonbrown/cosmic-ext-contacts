@@ -71,11 +71,12 @@ impl Merged {
 
     /// Writes the merged form into the card it was merged against.
     pub fn apply(&self, theirs: &Card) -> Card {
-        crate::apply(theirs, &self.form)
+        crate::apply::apply(theirs, &self.form)
     }
 }
 
 /// Merges with every clash resolved as Mine.
+#[cfg_attr(not(feature = "raw"), allow(dead_code))]
 pub fn merge(base: &Card, mine: &Form, theirs: &Card) -> Merged {
     merge_with(base, mine, theirs, &Pictures::none())
 }
@@ -86,6 +87,7 @@ pub fn merge_with(base: &Card, mine: &Form, theirs: &Card, pics: &Pictures<'_>) 
 }
 
 /// Merges, taking Theirs for the fields in `use_theirs`.
+#[cfg_attr(not(feature = "raw"), allow(dead_code))]
 pub fn merge_choosing(
     base: &Card,
     mine: &Form,
@@ -103,9 +105,9 @@ pub fn merge_choosing_with(
     use_theirs: &HashSet<Field>,
     pics: &Pictures<'_>,
 ) -> Merged {
-    let b = normalized(Form::from_card(base));
+    let b = normalized(Form::from_card_impl(base));
     let m = normalized(mine.clone());
-    let t = normalized(Form::from_card(theirs));
+    let t = normalized(Form::from_card_impl(theirs));
     let mut cx = Cx {
         choose: use_theirs,
         clashes: Vec::new(),

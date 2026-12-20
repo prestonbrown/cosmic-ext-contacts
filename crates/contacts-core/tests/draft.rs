@@ -1,17 +1,24 @@
 //! Drafts on disk.
 
-use contacts_core::{Draft, DraftError, DraftState, Drafts, Picture};
+mod common;
+use common::cards::*;
+use contacts_core::{Card, Draft, DraftError, DraftState, Drafts, Edit, NoPhotos, Picture};
 use std::os::unix::fs::PermissionsExt;
 
+fn old_card() -> Card {
+    Card::parse("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Old\r\nEND:VCARD\r\n")
+}
+
+/// A draft of a card whose given name became "New é" and whose note is `note`.
+fn draft_with(book: &str, uid: &str, note: &str) -> Draft {
+    let mut e = Edit::begin(&old_card(), &NoPhotos);
+    e.form.name.given = "New \u{e9}".into();
+    e.form.notes = note.into();
+    e.draft(book, uid, DraftState::Editing)
+}
+
 fn draft(book: &str, uid: &str) -> Draft {
-    Draft {
-        book_uid: book.into(),
-        contact_uid: uid.into(),
-        state: DraftState::Editing,
-        original: Some(b"BEGIN:VCARD\r\nFN:Old\r\nEND:VCARD\r\n".to_vec()),
-        original_picture: Picture::Absent,
-        edited: b"BEGIN:VCARD\r\nFN:New \xc3\xa9\r\nEND:VCARD\r\n".to_vec(),
-    }
+    draft_with(book, uid, "")
 }
 
 fn mode(p: &std::path::Path) -> u32 {
@@ -53,7 +60,8 @@ fn saving_again_replaces_the_draft_and_leaves_no_temporary_file() {
     let mut d = draft("b", "u");
     drafts.save(&d).unwrap();
     d.state = DraftState::WaitingToSync;
-    d.edited = b"changed".to_vec();
+    d = draft_with("b", "u", "changed");
+    d.state = DraftState::WaitingToSync;
     drafts.save(&d).unwrap();
     assert_eq!(drafts.load("b", "u").unwrap().unwrap(), d);
     let names: Vec<_> = std::fs::read_dir(t.path())
@@ -65,14 +73,18 @@ fn saving_again_replaces_the_draft_and_leaves_no_temporary_file() {
 }
 
 #[test]
-fn a_new_card_draft_has_no_original() {
+fn a_new_card_draft_reopens_as_a_new_card() {
     let t = tempfile::tempdir().unwrap();
     let drafts = Drafts::new(t.path());
-    let mut d = draft("b", "new-uid");
-    d.original = None;
-    d.state = DraftState::Failed;
+    let mut e = Edit::create();
+    e.form.name.given = "Pat".into();
+    let d = e.draft("b", "new-uid", DraftState::Failed);
     drafts.save(&d).unwrap();
-    assert_eq!(drafts.load("b", "new-uid").unwrap().unwrap(), d);
+    let back = drafts.load("b", "new-uid").unwrap().unwrap();
+    assert_eq!(back, d);
+    let r = Edit::reopen(&back);
+    assert_eq!(r.card().bytes(), e.card().bytes());
+    assert_eq!(r.original().bytes(), e.original().bytes());
 }
 
 #[test]
@@ -153,8 +165,10 @@ fn delete_removes_only_a_valid_draft_of_that_card() {
 fn a_two_megabyte_draft_round_trips() {
     let t = tempfile::tempdir().unwrap();
     let drafts = Drafts::new(t.path());
-    let mut d = draft("b", "big");
-    d.edited = (0..2_000_000u32).map(|i| (i % 251) as u8).collect();
+    let note: String = (0..2_000_000u32)
+        .map(|i| char::from(b'a' + (i % 23) as u8))
+        .collect();
+    let d = draft_with("b", "big", &note);
     drafts.save(&d).unwrap();
     assert_eq!(drafts.load("b", "big").unwrap().unwrap(), d);
 }
@@ -194,18 +208,95 @@ fn saving_over_a_damaged_draft_keeps_the_damaged_file() {
 fn the_original_picture_survives_a_round_trip() {
     let t = tempfile::tempdir().unwrap();
     let drafts = Drafts::new(t.path().join("d"));
-    for pic in [
-        Picture::Absent,
-        Picture::Unknown,
-        Picture::Link("http://x.example/a b.png".into()),
-        Picture::of_bytes(&[1, 2, 3]),
+    let files = disk(&[(LINK, &[1, 2, 3])]);
+    for (card, pic) in [
+        (c3(""), Picture::Absent),
+        (with_link(), Picture::Unknown),
+        (
+            c3("PHOTO;VALUE=uri:http://x.example/a b.png\r\n"),
+            Picture::Link("http://x.example/a b.png".into()),
+        ),
+        (with_link(), Picture::of_bytes(&[1, 2, 3])),
     ] {
-        let mut d = draft("b", "u");
-        d.original_picture = pic.clone();
+        let reader: &dyn contacts_core::PhotoReader = if pic == Picture::Unknown {
+            &NoPhotos
+        } else {
+            &files
+        };
+        let d = Edit::begin(&card, reader).draft("b", "u", DraftState::Editing);
         drafts.save(&d).unwrap();
-        assert_eq!(
-            drafts.load("b", "u").unwrap().unwrap().original_picture,
-            pic
-        );
+        let back = drafts.load("b", "u").unwrap().unwrap();
+        assert_eq!(back.original_picture(), &pic);
     }
+}
+
+#[test]
+fn a_draft_of_an_unknown_version_is_reported_and_left_alone() {
+    let t = tempfile::tempdir().unwrap();
+    let drafts = Drafts::new(t.path());
+    let path = drafts.save(&draft("b", "1")).unwrap();
+    let mut future = std::fs::read(&path).unwrap();
+    future[b"cosmic-ext-contacts-draft ".len()] = b'2';
+    std::fs::write(&path, &future).unwrap();
+    assert!(matches!(drafts.load("b", "1"), Err(DraftError::UnknownVersion(v)) if v == "2"));
+    assert!(matches!(
+        drafts.save(&draft("b", "1")),
+        Err(DraftError::UnknownVersion(_))
+    ));
+    assert!(drafts.delete("b", "1").is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), future);
+    assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 1);
+    let l = drafts.list();
+    assert!(matches!(l.problems[0].error, DraftError::UnknownVersion(_)));
+}
+
+#[test]
+fn a_reopened_draft_keeps_the_origin_of_every_entry() {
+    let o = c3("TEL;TYPE=HOME:111\r\nTEL;TYPE=WORK:222\r\n");
+    let mut e = Edit::begin(&o, &NoPhotos);
+    e.form.phones[0].value = "999".into();
+    e.form.phones.remove(1);
+    e.form.phones.push(contacts_core::Item::new(
+        "333".into(),
+        contacts_core::Label::known("mobile"),
+    ));
+    let t = tempfile::tempdir().unwrap();
+    let drafts = Drafts::new(t.path());
+    drafts
+        .save(&e.draft("b", "u", DraftState::Editing))
+        .unwrap();
+    let r = Edit::reopen(&drafts.load("b", "u").unwrap().unwrap());
+    let origins: Vec<_> = r
+        .form
+        .phones
+        .iter()
+        .map(|p| (p.value.as_str(), p.origin))
+        .collect();
+    assert_eq!(origins, [("999", e.form.phones[0].origin), ("333", None)]);
+    assert!(e.form.phones[0].origin.is_some());
+}
+
+#[test]
+fn the_old_picture_bytes_behind_a_link_survive_a_round_trip() {
+    let t = tempfile::tempdir().unwrap();
+    let drafts = Drafts::new(t.path());
+    let old: &[u8] = b"\x89PNG\r\n\x1a\nold";
+    let files = disk(&[(LINK, old)]);
+    let mut e = Edit::begin(&with_link(), &files);
+    e.form.photo = png(&[9]);
+    drafts
+        .save(&e.draft("b", "u", DraftState::Editing))
+        .unwrap();
+    let r = Edit::reopen(&drafts.load("b", "u").unwrap().unwrap());
+    let after = with_link();
+    let now = disk(&[(LINK, &[9])]);
+    let m = r.undo(&after, &now).against(&after, &now);
+    assert!(m.is_clean(), "{:?}", m.clashes);
+    assert_eq!(
+        m.form.photo,
+        contacts_core::PhotoEdit::Replace {
+            bytes: old.to_vec(),
+            mime: "image/png".into()
+        }
+    );
 }

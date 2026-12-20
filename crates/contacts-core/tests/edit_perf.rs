@@ -1,5 +1,6 @@
 //! The budget: apply and merge take under 1 ms for an ordinary card, even in a debug build.
 
+use contacts_core::raw::*;
 use contacts_core::*;
 use std::time::Instant;
 

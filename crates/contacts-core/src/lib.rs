@@ -7,6 +7,7 @@ mod compare;
 mod directory;
 mod document;
 mod draft;
+mod edit;
 mod form;
 mod merge;
 mod model;
@@ -19,22 +20,29 @@ mod specs;
 mod undo;
 mod write;
 
-pub use apply::{apply, new_card};
 pub use collate::{Heading, fold};
-pub use compare::{edit_missing, edit_missing_with, edit_present, edit_present_with};
 pub use directory::{
     Applied, Batch, ContactId, Directory, Entry, Hit, MatchField, Row, Scope, SortOrder,
 };
 pub use document::{Document, Param, Prop};
 pub use draft::{Draft, DraftError, DraftState, Drafts, Listing, Problem};
+pub use edit::{Edit, MAX_PICTURE_BYTES};
 pub use form::{Form, Item, ListKind, PhotoEdit, label_choices};
-pub use merge::{
-    Clash, Field, Merged, Part, merge, merge_choosing, merge_choosing_with, merge_with,
-};
+pub use merge::{Clash, Field, Merged, Part};
 pub use model::*;
-pub use photo::{NoPhotos, PhotoReader, Picture, Pictures};
+pub use photo::{NoPhotos, PhotoReader, Picture};
 pub use repair::repair;
 pub use undo::Undo;
+
+/// The functions that write, merge and check with a form and cards given separately, for tests. The app uses `Edit`,
+/// which keeps the original card, its picture and the form together so a form cannot meet the wrong card.
+#[cfg(feature = "raw")]
+pub mod raw {
+    pub use crate::apply::{apply, new_card};
+    pub use crate::compare::{edit_missing, edit_missing_with, edit_present, edit_present_with};
+    pub use crate::merge::{merge, merge_choosing, merge_choosing_with, merge_with};
+    pub use crate::photo::Pictures;
+}
 
 /// One vCard: the document with every line kept, and the contact read from it.
 #[derive(Clone, Debug)]

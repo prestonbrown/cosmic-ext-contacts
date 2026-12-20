@@ -1,6 +1,7 @@
 //! Malformed cards must neither hang nor grow without bound, whatever is done to them.
 
 mod common;
+use contacts_core::raw::*;
 use contacts_core::*;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -99,7 +100,7 @@ fn work(seed: u64) {
     assert!(merged.bytes().len() <= (bytes.len() + theirs.bytes().len()) * 4 + 40_000);
     let _ = edit_missing(&c, &e, &c);
     let _ = edit_missing(&c, &e, &theirs);
-    let _ = Undo::new(&c, &e).against(&theirs).apply(&theirs);
+    let _ = Undo::new(&c, &e).against(&theirs, &NoPhotos).apply(&theirs);
     let _ = Form::from_draft(&c, &e);
 }
 

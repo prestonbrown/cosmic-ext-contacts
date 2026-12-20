@@ -2,6 +2,7 @@
 //! reformatted, text mislabeled with a character set, twin entries with parameters nobody reads, and undo or a
 //! reopened draft on top of all of it. The truth is plain data kept beside the cards.
 
+use contacts_core::raw::*;
 use contacts_core::*;
 use std::collections::HashMap;
 
@@ -329,7 +330,7 @@ fn undo_and_a_reopened_draft_keep_twin_lines_and_their_parameters() {
             assert_eq!(text(&e), text(&o), "seed {seed}");
         }
         // Undo restores the original card byte for byte.
-        let u = Undo::new(&o, &e).against(&e);
+        let u = Undo::new(&o, &e).against(&e, &NoPhotos);
         assert!(u.is_clean(), "seed {seed}: {:?}", u.clashes);
         assert_eq!(
             lines_sorted_params(&u.apply(&e)),

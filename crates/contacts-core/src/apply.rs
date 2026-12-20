@@ -34,6 +34,7 @@ pub(crate) fn blank_card() -> Card {
 }
 
 /// A new card made from a form: vCard 3.0 with a fresh UID.
+#[cfg_attr(not(feature = "raw"), allow(dead_code))]
 pub fn new_card(form: &Form) -> Card {
     apply(&blank_card(), form)
 }

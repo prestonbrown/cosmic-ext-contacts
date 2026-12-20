@@ -4,6 +4,7 @@
 //! `PHONE_SEEDS=from..to` widens the run; use `--release`.
 mod common;
 use common::cards::c3;
+use contacts_core::raw::*;
 use contacts_core::*;
 
 // Every phone has an id; the truth is (digits, label, preferred) per id, kept beside the cards. `PHONE_SEEDS=from..to`.
@@ -175,6 +176,12 @@ fn truth(b: &[Option<Ph>], m: &[Option<Ph>], t: &[Option<Ph>]) -> Option<Vec<Opt
     out.extend(t[b.len()..].iter().cloned());
     Some(out)
 }
+/// The form of the live edit after a round trip through a stored draft.
+fn reopened(c: &Case) -> Form {
+    let mut e = Edit::begin(&c.o, &NoPhotos);
+    e.form = c.f.clone();
+    Edit::reopen(&e.draft("b", "u", DraftState::Editing)).form
+}
 struct Case {
     o: Card,
     th: Card,
@@ -223,11 +230,7 @@ fn merges(draft: bool) -> (u32, u32, Vec<String>) {
     for s in seeds() {
         let mut r = R::new(s);
         let c = case(&mut r);
-        let f = if draft {
-            Form::from_draft(&c.o, &c.e)
-        } else {
-            c.f.clone()
-        };
+        let f = if draft { reopened(&c) } else { c.f.clone() };
         assert_eq!(got(&c.e), plain(&c.m), "seed {s}: apply");
         let m = merge(&c.o, &f, &c.th);
         if !m.is_clean() {
@@ -274,10 +277,7 @@ fn random_draft_like_live() {
     for s in seeds() {
         let mut r = R::new(s);
         let c = case(&mut r);
-        let (a, b) = (
-            merge(&c.o, &c.f, &c.th),
-            merge(&c.o, &Form::from_draft(&c.o, &c.e), &c.th),
-        );
+        let (a, b) = (merge(&c.o, &c.f, &c.th), merge(&c.o, &reopened(&c), &c.th));
         match (a.is_clean(), b.is_clean()) {
             (false, true) => silent.push(s),
             (true, false) => extra += 1,
@@ -347,7 +347,7 @@ fn random_undo() {
         let mut r = R::new(s);
         let c = case(&mut r);
         let u = Undo::new(&c.o, &c.e);
-        let m = u.against(&c.e);
+        let m = u.against(&c.e, &NoPhotos);
         if !m.is_clean() || got(&m.apply(&c.e)) != got(&c.o) {
             bad.push(s)
         }

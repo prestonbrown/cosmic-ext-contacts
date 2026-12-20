@@ -2,6 +2,7 @@
 //! and reading the result back gives the edited form.
 
 mod common;
+use contacts_core::raw::*;
 use contacts_core::*;
 
 type Edit = (String, Vec<usize>, Box<dyn Fn(&mut Form)>);

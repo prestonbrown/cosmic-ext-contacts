@@ -1,6 +1,7 @@
 //! Whether a saved picture is there, judged by its bytes.
 mod common;
 use common::cards::*;
+use contacts_core::raw::*;
 use contacts_core::*;
 
 /// A server that turns the stored picture into a web link: the card cannot say whether the save held.

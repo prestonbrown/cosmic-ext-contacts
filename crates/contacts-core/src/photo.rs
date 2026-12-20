@@ -28,6 +28,32 @@ impl PhotoReader for NoPhotos {
     }
 }
 
+fn is_file_link(l: &str) -> bool {
+    l.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("file:"))
+}
+
+/// The bytes of a card's picture: embedded data, or the file behind a `file:` link read through `reader`.
+pub(crate) fn bytes_of(card: &Card, reader: &dyn PhotoReader) -> Option<Vec<u8>> {
+    match card.contact().photo.as_ref()? {
+        Photo::Embedded { .. } => card.photo_bytes(),
+        Photo::Location(l) if is_file_link(l.trim()) => reader.read(l.trim()),
+        Photo::Location(_) => None,
+    }
+}
+
+/// The image type of a picture, from its first bytes; JPEG when they say nothing.
+pub(crate) fn sniff_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.len() > 11 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    }
+}
+
 /// The picture of a card, reduced to what can be compared.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Picture {
@@ -50,19 +76,10 @@ impl Picture {
     pub fn of(card: &Card, reader: &dyn PhotoReader) -> Picture {
         match &card.contact().photo {
             None => Picture::Absent,
-            Some(Photo::Embedded { .. }) => card
-                .photo_bytes()
-                .map_or(Picture::Unknown, |b| Picture::of_bytes(&b)),
-            Some(Photo::Location(l)) => {
-                let l = l.trim();
-                if l.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("file:")) {
-                    reader
-                        .read(l)
-                        .map_or(Picture::Unknown, |b| Picture::of_bytes(&b))
-                } else {
-                    Picture::Link(l.to_string())
-                }
+            Some(Photo::Location(l)) if !is_file_link(l.trim()) => {
+                Picture::Link(l.trim().to_string())
             }
+            Some(_) => bytes_of(card, reader).map_or(Picture::Unknown, |b| Picture::of_bytes(&b)),
         }
     }
 
@@ -86,12 +103,14 @@ impl Picture {
 pub struct Pictures<'a> {
     pub reader: &'a dyn PhotoReader,
     /// The base card's picture as it was read when the edit began. The file behind the base's link may have been
-    /// replaced since, so a stored digest beats reading the link again. None reads it through `reader`.
+    /// replaced since, so the link is never read for it. None means the base card's embedded data, or unknown when the
+    /// base holds a link.
     pub base: Option<&'a Picture>,
 }
 
 impl Pictures<'_> {
     /// No reader and no stored digest: only embedded pictures can be compared.
+    #[cfg_attr(not(feature = "raw"), allow(dead_code))]
     pub fn none() -> Pictures<'static> {
         Pictures {
             reader: &NoPhotos,

@@ -1,6 +1,7 @@
 //! Text with a damaged byte keeps its good letters.
 mod common;
 use common::cards::*;
+use contacts_core::raw::*;
 use contacts_core::*;
 
 const CUT: &str = "N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:M=C3=BCller=C3;Jan;;;\r\n";

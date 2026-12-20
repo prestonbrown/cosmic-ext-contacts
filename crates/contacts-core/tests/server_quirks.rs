@@ -1,4 +1,5 @@
 //! What servers and exports do to cards: reformatted numbers, mislabeled text, TYPE lists, twin entries, tel: URIs.
+use contacts_core::raw::*;
 use contacts_core::*;
 fn cv(v: &str, b: &str) -> Card {
     Card::parse(&format!("BEGIN:VCARD\r\nVERSION:{v}\r\n{b}END:VCARD\r\n"))
@@ -111,7 +112,7 @@ fn undo_two_same_label_keeps_lines() {
     f.addresses[0].value.street = "3 C".into();
     f.addresses[1].value.street = "4 D".into();
     let e = apply(&o, &f);
-    let m = Undo::new(&o, &e).against(&e);
+    let m = Undo::new(&o, &e).against(&e, &NoPhotos);
     assert!(m.is_clean());
     assert_eq!(t(&m.apply(&e)), t(&o));
 }

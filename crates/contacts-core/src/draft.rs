@@ -1,10 +1,13 @@
 //! Drafts: one file per card being edited, so an edit survives a crash, a logout or a service restart.
 //!
-//! A file holds the card as it was when editing began, the edited card, the book and contact UIDs and a state. The
-//! folder is mode 0700 and each file 0600. A file is written to a temporary name and renamed over the draft, so a
-//! reader sees the old draft or the new one. A file that is cut short, damaged or not a draft is reported and left
-//! alone; saving over one moves it aside as `*.damaged-*`.
+//! A file holds the card as it was when editing began, its picture, the edited card, where each edited entry came
+//! from, the book and contact UIDs and a state. A draft is made by `Edit::draft` and read back by `Edit::reopen`.
+//! The folder is mode 0700 and each file 0600. A file is written to a temporary name and renamed over the draft, so
+//! a reader sees the old draft or the new one. A file that is cut short, damaged or not a draft is reported and left
+//! alone; saving over one moves it aside as `*.damaged-*`. A file in a format version this code does not know is
+//! reported as `UnknownVersion` and never moved or overwritten, so a newer program can still read it.
 
+use crate::form::{LIST_KINDS, ListKind};
 use crate::photo::Picture;
 use std::fs;
 use std::io::{self, Write};
@@ -12,6 +15,9 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+const PREFIX: &str = "cosmic-ext-contacts-draft ";
+/// The format version this code writes and reads.
+const VERSION: &str = "1";
 const MAGIC: &str = "cosmic-ext-contacts-draft 1\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,17 +51,41 @@ impl DraftState {
     }
 }
 
+/// The origin of each entry of the edited card, per list: the line of the original card it came from.
+pub(crate) type Origins = [Vec<Option<usize>>; 6];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Draft {
     pub book_uid: String,
     pub contact_uid: String,
     pub state: DraftState,
-    /// The card as editing began; None for a new card.
-    pub original: Option<Vec<u8>>,
+    /// The card as editing began.
+    pub(crate) original: Vec<u8>,
     /// The original's picture as read when editing began. A server may replace the file behind the original's link,
-    /// so the merge on reopening takes this as the base picture (`Pictures::base`).
-    pub original_picture: Picture,
-    pub edited: Vec<u8>,
+    /// so the merge on reopening takes this as the base picture.
+    pub(crate) picture: Picture,
+    /// The original's picture bytes and type when they could not be read from the original card itself (a link) and
+    /// fit under `MAX_PICTURE_BYTES`; undo of a picture change needs them.
+    pub(crate) picture_data: Option<(Vec<u8>, String)>,
+    pub(crate) edited: Vec<u8>,
+    pub(crate) origins: Origins,
+}
+
+impl Draft {
+    /// The card as editing began.
+    pub fn original(&self) -> &[u8] {
+        &self.original
+    }
+
+    /// The card the edit would save.
+    pub fn edited(&self) -> &[u8] {
+        &self.edited
+    }
+
+    /// The original card's picture as read when editing began.
+    pub fn original_picture(&self) -> &Picture {
+        &self.picture
+    }
 }
 
 #[derive(Debug)]
@@ -69,6 +99,8 @@ pub enum DraftError {
     Corrupt(&'static str),
     /// The draft's file name belongs to another card.
     Collision,
+    /// The file is a draft of a format version this code does not know.
+    UnknownVersion(String),
 }
 
 impl std::fmt::Display for DraftError {
@@ -79,6 +111,7 @@ impl std::fmt::Display for DraftError {
             DraftError::Truncated => write!(f, "draft file is cut short"),
             DraftError::Corrupt(why) => write!(f, "draft file is damaged: {why}"),
             DraftError::Collision => write!(f, "file name belongs to another card"),
+            DraftError::UnknownVersion(v) => write!(f, "draft format version {v} is not known"),
         }
     }
 }
@@ -192,9 +225,26 @@ fn parse_picture(w: &str) -> Result<Picture, DraftError> {
     }
 }
 
+fn origin_word(o: &[Option<usize>]) -> String {
+    o.iter()
+        .map(|x| x.map_or("n".to_string(), |n| n.to_string()))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn kind_word(k: ListKind) -> &'static str {
+    match k {
+        ListKind::Phones => "phones",
+        ListKind::Emails => "emails",
+        ListKind::Addresses => "addresses",
+        ListKind::Urls => "urls",
+        ListKind::Dates => "dates",
+        ListKind::Related => "related",
+    }
+}
+
 fn encode(d: &Draft) -> Vec<u8> {
-    let mut out =
-        Vec::with_capacity(d.edited.len() + d.original.as_ref().map_or(0, Vec::len) + 256);
+    let mut out = Vec::with_capacity(d.edited.len() + d.original.len() + 512);
     out.extend_from_slice(MAGIC.as_bytes());
     out.extend_from_slice(
         format!(
@@ -205,15 +255,23 @@ fn encode(d: &Draft) -> Vec<u8> {
         )
         .as_bytes(),
     );
-    match &d.original {
-        Some(o) => {
-            out.extend_from_slice(format!("original {}\n", o.len()).as_bytes());
-            out.extend_from_slice(o);
+    out.extend_from_slice(format!("original {}\n", d.original.len()).as_bytes());
+    out.extend_from_slice(&d.original);
+    out.push(b'\n');
+    out.extend_from_slice(format!("picture {}\n", picture_word(&d.picture)).as_bytes());
+    match &d.picture_data {
+        Some((bytes, mime)) => {
+            out.extend_from_slice(
+                format!("picture-data {} {}\n", bytes.len(), pct(mime)).as_bytes(),
+            );
+            out.extend_from_slice(bytes);
             out.push(b'\n');
         }
-        None => out.extend_from_slice(b"original none\n"),
+        None => out.extend_from_slice(b"picture-data none\n"),
     }
-    out.extend_from_slice(format!("picture {}\n", picture_word(&d.original_picture)).as_bytes());
+    for (k, o) in LIST_KINDS.iter().zip(&d.origins) {
+        out.extend_from_slice(format!("origins {} {}\n", kind_word(*k), origin_word(o)).as_bytes());
+    }
     out.extend_from_slice(format!("edited {}\n", d.edited.len()).as_bytes());
     out.extend_from_slice(&d.edited);
     out.push(b'\n');
@@ -263,8 +321,38 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn parse_origins(kind: ListKind, line: &str) -> Result<Vec<Option<usize>>, DraftError> {
+    let bad = DraftError::Corrupt("origins");
+    let list = line
+        .strip_prefix(kind_word(kind))
+        .and_then(|r| r.strip_prefix(' '))
+        .ok_or(DraftError::Corrupt("origins"))?;
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
+    list.split(',')
+        .map(|w| match w {
+            "n" => Ok(None),
+            n => n
+                .parse()
+                .map(Some)
+                .map_err(|_| DraftError::Corrupt("origins")),
+        })
+        .collect::<Result<_, _>>()
+        .map_err(|_: DraftError| bad)
+}
+
 fn decode(bytes: &[u8]) -> Result<Draft, DraftError> {
     if !bytes.starts_with(MAGIC.as_bytes()) {
+        if let Some(rest) = bytes.strip_prefix(PREFIX.as_bytes()) {
+            let version: Vec<u8> = rest.iter().copied().take_while(|&b| b != b'\n').collect();
+            let complete = rest.len() > version.len();
+            if complete || (!version.is_empty() && version != VERSION.as_bytes()) {
+                return Err(DraftError::UnknownVersion(
+                    String::from_utf8_lossy(&version).chars().take(16).collect(),
+                ));
+            }
+        }
         // A file shorter than the start of a draft that is a prefix of it was cut short.
         return Err(
             if MAGIC.as_bytes().starts_with(bytes) && !bytes.is_empty() {
@@ -286,14 +374,27 @@ fn decode(bytes: &[u8]) -> Result<Draft, DraftError> {
         .find(|(w, _)| *w == state_word)
         .map(|(_, s)| *s)
         .ok_or(DraftError::Corrupt("state"))?;
-    let original = match r.field("original")? {
+    let len = r
+        .field("original")?
+        .parse()
+        .map_err(|_| DraftError::Corrupt("length"))?;
+    let original = r.blob(len)?;
+    let picture = parse_picture(r.field("picture")?)?;
+    let picture_data = match r.field("picture-data")? {
         "none" => None,
-        n => {
+        w => {
+            let (n, mime) = w
+                .split_once(' ')
+                .ok_or(DraftError::Corrupt("picture-data"))?;
             let len = n.parse().map_err(|_| DraftError::Corrupt("length"))?;
-            Some(r.blob(len)?)
+            let mime = unpct(mime).ok_or(DraftError::Corrupt("picture-data"))?;
+            Some((r.blob(len)?, mime))
         }
     };
-    let original_picture = parse_picture(r.field("picture")?)?;
+    let mut origins: Origins = Default::default();
+    for (k, o) in LIST_KINDS.iter().zip(origins.iter_mut()) {
+        *o = parse_origins(*k, r.field("origins")?)?;
+    }
     let len = r
         .field("edited")?
         .parse()
@@ -312,8 +413,10 @@ fn decode(bytes: &[u8]) -> Result<Draft, DraftError> {
         contact_uid: contact,
         state,
         original,
-        original_picture,
+        picture,
+        picture_data,
         edited,
+        origins,
     })
 }
 
@@ -361,6 +464,8 @@ impl Drafts {
             {
                 return Err(DraftError::Collision);
             }
+            // A draft of a newer format is left exactly as it is.
+            Err(e @ DraftError::UnknownVersion(_)) => return Err(e),
             // A file that is not a readable draft is kept under another name, not overwritten.
             Err(DraftError::Io(_)) | Ok(_) => {}
             Err(_) => {
