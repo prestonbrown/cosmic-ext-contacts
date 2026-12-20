@@ -20,6 +20,7 @@ use eds::Event;
 
 use crate::actions::{Handlers, Launch};
 use crate::card::{self, CardView};
+use crate::edit_app::{EditHost, EditMsg};
 use crate::fl;
 use crate::layout::{Layout, Pane, Zone};
 use crate::photos::{self, Cache, Loader, Source};
@@ -116,6 +117,12 @@ pub enum MenuAction {
     Settings,
     CloseWindow,
     Quit,
+    Edit,
+    NewContact,
+    Save,
+    Delete,
+    Undo,
+    Redo,
 }
 
 impl menu::Action for MenuAction {
@@ -129,7 +136,6 @@ impl menu::Action for MenuAction {
 /// Every key the viewer answers, each also reachable from a menu.
 pub fn keybinds() -> HashMap<KeyBind, MenuAction> {
     use menu::key_bind::Modifier::{Ctrl, Shift};
-    let _ = Shift;
     let named = |n: Named| Key::Named(n);
     let ch = |c: &str| Key::Character(c.into());
     let mut m = HashMap::new();
@@ -154,6 +160,12 @@ pub fn keybinds() -> HashMap<KeyBind, MenuAction> {
     bind(vec![Ctrl], ch(","), MenuAction::Settings);
     bind(vec![Ctrl], ch("w"), MenuAction::CloseWindow);
     bind(vec![Ctrl], ch("q"), MenuAction::Quit);
+    bind(vec![Ctrl], ch("e"), MenuAction::Edit);
+    bind(vec![Ctrl], ch("n"), MenuAction::NewContact);
+    bind(vec![Ctrl], ch("s"), MenuAction::Save);
+    bind(vec![], named(Named::Delete), MenuAction::Delete);
+    bind(vec![Ctrl], ch("z"), MenuAction::Undo);
+    bind(vec![Ctrl, Shift], ch("z"), MenuAction::Redo);
     m
 }
 
@@ -175,7 +187,10 @@ pub enum Message {
         physical: keyboard::key::Physical,
         modifiers: Modifiers,
         text: Option<String>,
+        /// A widget took the key press.
+        captured: bool,
     },
+    Edit(EditMsg),
     Menu(MenuAction),
     ToggleSidebar,
     Back,
@@ -199,6 +214,7 @@ pub enum Message {
     SetSort(usize),
     SetNames(usize),
     SetMap(usize),
+    SetDefaultBook(usize),
     ConfigChanged(Config),
     Surface(cosmic::surface::Action),
     Show(ContactId),
@@ -219,11 +235,12 @@ pub struct App {
     core: Core,
     pub state: State,
     keybinds: HashMap<KeyBind, MenuAction>,
-    toasts: Toasts<Message>,
+    pub(crate) toasts: Toasts<Message>,
+    pub(crate) ed: EditHost,
     cache: Cache<widget::image::Handle>,
     big: Option<(ContactId, u32, widget::image::Handle)>,
     loader: Loader,
-    eds: eds::Handle,
+    pub(crate) eds: eds::Handle,
     handlers: Handlers,
     hover: Option<usize>,
     pub scroll_id: widget::Id,
@@ -278,12 +295,12 @@ impl App {
         )
     }
 
-    fn scroll_task(&self, y: Option<f32>) -> Task<Message> {
+    pub(crate) fn scroll_task(&self, y: Option<f32>) -> Task<Message> {
         y.map_or_else(Task::none, |y| self.scroll_to(y))
     }
 
     /// Asks for the photos of the rows in and near the view.
-    fn want_photos(&mut self) {
+    pub(crate) fn want_photos(&mut self) {
         let range = self
             .state
             .lines()
@@ -335,7 +352,7 @@ impl App {
         }
     }
 
-    fn launch(&mut self, l: Launch) -> Task<Message> {
+    pub(crate) fn launch(&mut self, l: Launch) -> Task<Message> {
         match l {
             Launch::Open(uri) => cosmic::task::future(async move {
                 match tokio::task::spawn_blocking(move || run_open(&uri)).await {
@@ -351,6 +368,9 @@ impl App {
                 Task::batch([cosmic::iced::clipboard::write(text), toast])
             }
             Launch::Show(id) => {
+                if !self.leave_edit() {
+                    return Task::none();
+                }
                 let y = self.state.show(id);
                 self.want_big();
                 self.want_photos();
@@ -359,7 +379,7 @@ impl App {
         }
     }
 
-    fn after_selection(&mut self) {
+    pub(crate) fn after_selection(&mut self) {
         self.select_seq += 1;
         probe::mark("select", &self.select_seq.to_string());
         self.want_big();
@@ -425,6 +445,7 @@ impl App {
         }
         self.want_big();
         self.want_photos();
+        let verify = self.verify_ready(&out.touched);
         if probe::enabled()
             && !self.full_logged
             && std::env::var("CONTACTS_PROBE_EXPECT")
@@ -445,6 +466,7 @@ impl App {
             probe::mark("list-ready", &self.state.all_count().to_string());
             if self.perf.is_some() {
                 return Task::batch([
+                    verify,
                     self.scroll_task(out.scroll),
                     cosmic::task::future(async {
                         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -466,7 +488,11 @@ impl App {
                 Message::Rescroll
             })
         });
-        Task::batch([self.scroll_task(out.scroll)].into_iter().chain(rescroll))
+        Task::batch(
+            [verify, self.scroll_task(out.scroll)]
+                .into_iter()
+                .chain(rescroll),
+        )
     }
 
     fn perf_step(&mut self) -> Task<Message> {
@@ -574,6 +600,7 @@ impl Application for App {
             state,
             keybinds: keybinds(),
             toasts: Toasts::new(Message::CloseToast),
+            ed: EditHost::new(),
             cache: Cache::new(photos::CACHE_BUDGET),
             big: None,
             loader,
@@ -621,7 +648,20 @@ impl Application for App {
         } else {
             Task::none()
         };
-        (app, Task::batch([handlers, label, wait]))
+        let dir = app.ed.dir.clone();
+        let drafts = cosmic::task::future(async move {
+            let listed = tokio::task::spawn_blocking(move || {
+                let l = contacts_core::Drafts::new(dir).list();
+                if !l.problems.is_empty() {
+                    log(&format!("{} draft files could not be read", l.problems.len()));
+                }
+                l.drafts
+            })
+            .await
+            .unwrap_or_default();
+            Message::Edit(EditMsg::DraftsListed(listed))
+        });
+        (app, Task::batch([handlers, label, wait, drafts]))
     }
 
     fn on_window_resize(&mut self, _id: cosmic::iced::window::Id, width: f32, height: f32) {
@@ -631,6 +671,9 @@ impl Application for App {
     }
 
     fn on_escape(&mut self) -> Task<Message> {
+        if let Some(t) = self.escape_edit() {
+            return t;
+        }
         match self.state.escape() {
             Some(out) => {
                 self.want_photos();
@@ -645,6 +688,14 @@ impl Application for App {
         Task::none()
     }
 
+    fn on_close_requested(&self, _id: cosmic::iced::window::Id) -> Option<Message> {
+        Some(Message::Edit(EditMsg::CloseRequested))
+    }
+
+    fn dialog(&self) -> Option<Element<'_, Message>> {
+        view::dialog(self)
+    }
+
     fn header_start(&self) -> Vec<Element<'_, Message>> {
         view::header_start(self)
     }
@@ -654,17 +705,17 @@ impl Application for App {
     }
 
     fn header_end(&self) -> Vec<Element<'_, Message>> {
+        let mut v = view::header_end(self);
         if probe::enabled() {
-            vec![
+            v.push(
                 probe::Frame {
                     search: self.search_seq,
                     select: self.select_seq,
                 }
                 .into(),
-            ]
-        } else {
-            Vec::new()
+            );
         }
+        v
     }
 
     fn context_drawer(&self) -> Option<cosmic::app::context_drawer::ContextDrawer<'_, Message>> {
@@ -702,6 +753,7 @@ impl Application for App {
                         physical: physical_key,
                         modifiers,
                         text: text.map(|t| t.to_string()),
+                        captured: status == event::Status::Captured,
                     })
                 }
                 IcedEvent::Mouse(cosmic::iced::mouse::Event::ButtonPressed(_)) => {
@@ -734,6 +786,12 @@ impl Application for App {
                 .watch_config::<Config>(crate::APP_ID)
                 .map(|u| Message::ConfigChanged(u.config)),
         ];
+        if !self.ed.deletes.is_empty() {
+            subs.push(
+                cosmic::iced::time::every(Duration::from_millis(500))
+                    .map(|_| Message::Edit(EditMsg::DeleteTick)),
+            );
+        }
         if self.perf.as_ref().is_some_and(|p| p.ticking()) {
             subs.push(
                 cosmic::iced::time::every(Duration::from_millis(8)).map(|_| Message::PerfStep),
@@ -817,7 +875,11 @@ impl App {
                 self.want_photos();
                 return self.scroll_task(Some(y.unwrap_or(0.0)));
             }
+            Message::Edit(m) => return self.on_edit(m),
             Message::Select(id) => {
+                if !self.leave_edit() {
+                    return Task::none();
+                }
                 let y = self.state.select(id, true);
                 self.state.zone = Zone::List;
                 self.after_selection();
@@ -838,7 +900,17 @@ impl App {
                 physical,
                 modifiers,
                 text,
+                captured,
             } => {
+                let editing = self.ed.session.is_some();
+                if matches!(key, Key::Named(Named::Enter))
+                    && !captured
+                    && !editing
+                    && modifiers.is_empty()
+                    && self.state.active_zone() == Zone::Card
+                {
+                    return self.on_edit(EditMsg::EnterOnCard);
+                }
                 self.keyboard_focus |= matches!(
                     key,
                     Key::Named(
@@ -865,7 +937,24 @@ impl App {
                     .find(|(kb, _)| kb.matches(modifiers, &key, Some(&physical)))
                     .map(|(_, a)| *a)
                 {
+                    // While a form is open its text boxes own the keys that move through the list, and a
+                    // widget that took Delete or Ctrl+Z wanted it for its text.
+                    let for_form = matches!(
+                        a,
+                        MenuAction::Save
+                            | MenuAction::Settings
+                            | MenuAction::CloseWindow
+                            | MenuAction::Quit
+                    );
+                    let wanted_by_widget = captured
+                        && matches!(a, MenuAction::Delete | MenuAction::Undo | MenuAction::Redo);
+                    if (editing && !for_form) || wanted_by_widget {
+                        return Task::none();
+                    }
                     return self.update(Message::Menu(a));
+                }
+                if editing {
+                    return Task::none();
                 }
                 if let Some(t) = text
                     && !modifiers.control()
@@ -956,6 +1045,13 @@ impl App {
                 });
                 self.state.config.map = v;
             }
+            Message::SetDefaultBook(i) => {
+                let uid = self.writable_books().1.get(i).cloned().unwrap_or_default();
+                self.save(|c, h| {
+                    let _ = c.set_default_book(h, uid.clone());
+                });
+                self.state.config.default_book = uid;
+            }
             Message::ConfigChanged(c) => return self.apply_config(c),
             Message::Surface(a) => {
                 return cosmic::task::message(cosmic::Action::Cosmic(
@@ -993,7 +1089,7 @@ impl App {
     /// Writes the state line when it changed; the end-to-end script reads it.
     fn mark_state(&mut self) {
         if probe::enabled() {
-            let summary = self.state.summary();
+            let summary = format!("{} {}", self.state.summary(), self.edit_summary());
             if summary != self.last_summary {
                 probe::mark("state", &summary);
                 self.last_summary = summary;
@@ -1091,7 +1187,13 @@ impl App {
                 self.core.set_show_context(show);
                 Task::none()
             }
-            MenuAction::CloseWindow | MenuAction::Quit => cosmic::iced::exit(),
+            MenuAction::CloseWindow | MenuAction::Quit => self.on_edit(EditMsg::CloseRequested),
+            MenuAction::Edit => self.on_edit(EditMsg::Begin),
+            MenuAction::NewContact => self.on_edit(EditMsg::New),
+            MenuAction::Save => self.on_edit(EditMsg::Done),
+            MenuAction::Delete => self.on_edit(EditMsg::Delete),
+            MenuAction::Undo => self.on_edit(EditMsg::Undo),
+            MenuAction::Redo => self.on_edit(EditMsg::Redo),
         }
     }
 

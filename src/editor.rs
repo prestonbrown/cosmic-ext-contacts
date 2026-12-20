@@ -119,10 +119,24 @@ pub struct Session {
     pub clashes: Vec<Clash>,
     pub theirs: HashSet<Field>,
     pub merges: u8,
-    /// A cut or cancelled edit waiting for "discard?".
+    /// Asking whether to discard a changed form.
     pub asking: bool,
+    /// The short code of the last failed save.
+    pub reason: String,
+    /// The edit as it was before it was merged with a newer card, for choosing Theirs.
+    pub premerge: Option<Edit>,
+    /// The save in flight is of an edit merged with a newer card.
+    pub combined: bool,
+    /// Save as a new card even though the form began on an existing one.
+    pub force_new: bool,
+    /// The newer card a replaced edit can be merged with.
+    pub newer_text: Option<String>,
+    /// The number of the save in flight.
+    pub job: u64,
     /// The picture being chosen or cropped.
     pub picture: Option<crate::picture::Pending>,
+    /// What the new picture looks like, once one was chosen.
+    pub photo_preview: Option<cosmic::widget::image::Handle>,
 }
 
 fn kind_slot(k: ListKind) -> usize {
@@ -180,7 +194,14 @@ impl Session {
             theirs: HashSet::new(),
             merges: 0,
             asking: false,
+            reason: String::new(),
+            premerge: None,
+            combined: false,
+            force_new: false,
+            newer_text: None,
+            job: 0,
             picture: None,
+            photo_preview: None,
             edit,
             original_text,
         };

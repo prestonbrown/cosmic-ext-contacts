@@ -39,6 +39,8 @@ pub struct Config {
     pub sort: SortBy,
     pub name_order: NameOrder,
     pub map: MapChoice,
+    /// The book new contacts go to; empty means the one on this computer.
+    pub default_book: String,
 }
 
 impl Default for Config {
@@ -47,6 +49,7 @@ impl Default for Config {
             sort: SortBy::First,
             name_order: NameOrder::FirstLast,
             map: MapChoice::Automatic,
+            default_book: String::new(),
         }
     }
 }

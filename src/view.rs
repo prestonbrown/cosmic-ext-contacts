@@ -11,6 +11,7 @@ use cosmic::widget::{self, button, column, container, icon, mouse_area, row, tex
 use cosmic::{Element, theme};
 use eds::{Status, Unavailable};
 
+use crate::edit_app::EditMsg;
 use crate::app::{App, CARD_PHOTO, LIST_W, MenuAction, Message, ROW_PHOTO, SIDEBAR_W};
 use crate::card::{ActionKind, Field, FieldKind};
 use crate::fl;
@@ -42,8 +43,18 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         );
     }
     let file = vec![
+        Item::Button(fl!("menu-new"), None, MenuAction::NewContact),
+        Item::Divider,
         Item::Button(fl!("menu-close"), None, MenuAction::CloseWindow),
         Item::Button(fl!("menu-quit"), None, MenuAction::Quit),
+    ];
+    let edit = vec![
+        Item::Button(fl!("menu-edit"), None, MenuAction::Edit),
+        Item::Button(fl!("menu-save"), None, MenuAction::Save),
+        Item::Button(fl!("menu-delete"), None, MenuAction::Delete),
+        Item::Divider,
+        Item::Button(fl!("menu-undo"), None, MenuAction::Undo),
+        Item::Button(fl!("menu-redo"), None, MenuAction::Redo),
     ];
     let view = vec![
         Item::Button(fl!("menu-find"), None, MenuAction::Find),
@@ -63,7 +74,11 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         app.keybinds_ref(),
         MENU_ID.clone(),
         Message::Surface,
-        vec![(fl!("menu-file"), file), (fl!("menu-view"), view)],
+        vec![
+            (fl!("menu-file"), file),
+            (fl!("menu-edit-title"), edit),
+            (fl!("menu-view"), view),
+        ],
     ));
     v
 }
@@ -79,6 +94,45 @@ fn search_field(app: &App, width: Length) -> Element<'_, Message> {
     } else {
         input.on_clear(Message::SearchClear).into()
     }
+}
+
+/// The New button at the right of the header.
+pub fn header_end(app: &App) -> Vec<Element<'_, Message>> {
+    let on = (app.ed.session.is_none()).then_some(Message::Edit(EditMsg::New));
+    vec![
+        button::standard(fl!("new-contact"))
+            .leading_icon(icon::from_name("list-add-symbolic").size(16))
+            .on_press_maybe(on)
+            .into(),
+    ]
+}
+
+/// The question over the window: discard a changed form, or place the square on a picture.
+pub fn dialog(app: &App) -> Option<Element<'_, Message>> {
+    let s = app.ed.session.as_ref()?;
+    if let Some(p) = &s.picture {
+        return Some(crate::picture_ui::crop_dialog(p));
+    }
+    if !s.asking {
+        return None;
+    }
+    Some(
+        widget::dialog()
+            .title(fl!("discard-title"))
+            .body(fl!("discard-body"))
+            .primary_action(
+                button::suggested(fl!("discard-keep-editing"))
+                    .on_press(Message::Edit(EditMsg::KeepEditing)),
+            )
+            .secondary_action(
+                button::standard(fl!("discard-keep-draft"))
+                    .on_press(Message::Edit(EditMsg::CloseKeepingDraft)),
+            )
+            .tertiary_action(
+                button::destructive(fl!("discard-discard")).on_press(Message::Edit(EditMsg::Discard)),
+            )
+            .into(),
+    )
 }
 
 pub fn header_center(app: &App) -> Vec<Element<'_, Message>> {
@@ -102,6 +156,7 @@ pub fn content(app: &App) -> Element<'_, Message> {
     let st = &app.state;
     let sp = theme::spacing();
     let rows_shown = st.list_view() == ListView::Rows;
+    let editing = app.ed.session.is_some();
     let base: Element<'_, Message> = match st.layout {
         Layout::Wide => {
             let mut r = row::with_capacity(3)
@@ -119,9 +174,15 @@ pub fn content(app: &App) -> Element<'_, Message> {
                 ))
                 .push(framed(app, Zone::Card, Length::Fill, card_pane(app)))
                 .into()
+            } else if editing {
+                r.push(framed(app, Zone::Card, Length::Fill, card_pane(app)))
+                    .into()
             } else {
                 r.push(message_pane(app)).into()
             }
+        }
+        Layout::Medium if !rows_shown && editing => {
+            framed(app, Zone::Card, Length::Fill, card_pane(app))
         }
         Layout::Medium if !rows_shown => message_pane(app),
         Layout::Medium => row::with_capacity(2)
@@ -275,6 +336,24 @@ fn sidebar(app: &App) -> Element<'_, Message> {
             st.nav == nav,
             nav,
         ));
+    }
+    let unsaved = app.ed.unsaved();
+    if unsaved > 0 {
+        col = col.push(section_heading(fl!("nav-unsaved")));
+        col = col.push(
+            button::custom(
+                row::with_capacity(3)
+                    .spacing(sp.space_xs)
+                    .align_y(Alignment::Center)
+                    .push(icon::from_name("document-edit-symbolic").size(16))
+                    .push(text::body(fl!("nav-unsaved-changes")).width(Length::Fill))
+                    .push(text::caption(unsaved.to_string())),
+            )
+            .padding([sp.space_xxs, sp.space_xs])
+            .width(Length::Fill)
+            .class(theme::Button::ListItem([8.0; 4]))
+            .on_press(Message::Edit(EditMsg::Reopen(None))),
+        );
     }
     container(widget::scrollable(col.padding([0, sp.space_xxs, 0, 0])))
         .width(Length::Fixed(SIDEBAR_W))
@@ -445,13 +524,28 @@ fn unavailable_text(u: Unavailable) -> String {
 }
 
 fn banner(message: String, action: Option<(String, Message)>) -> Element<'static, Message> {
+    banner_with(message, action, None)
+}
+
+/// A banner with up to two buttons.
+pub(crate) fn banner_with(
+    message: String,
+    action: Option<(String, Message)>,
+    second: Option<(String, Message)>,
+) -> Element<'static, Message> {
     let sp = theme::spacing();
     let mut body = column::with_capacity(2)
         .spacing(sp.space_xs)
         .width(Length::Fill)
         .push(text::body(message));
-    if let Some((label, msg)) = action {
-        body = body.push(button::standard(label).on_press(msg));
+    let mut buttons = row::with_capacity(2).spacing(sp.space_xs);
+    let mut any = false;
+    for (label, msg) in action.into_iter().chain(second) {
+        buttons = buttons.push(button::standard(label).on_press(msg));
+        any = true;
+    }
+    if any {
+        body = body.push(buttons);
     }
     let r = row::with_capacity(2)
         .spacing(sp.space_xs)
@@ -577,7 +671,7 @@ fn letter_strip(app: &App) -> Option<Element<'_, Message>> {
     Some(container(col).center_y(Length::Fill).into())
 }
 
-fn avatar<'a>(
+pub(crate) fn avatar<'a>(
     app: &App,
     id: &ContactId,
     initials: &str,
@@ -665,6 +759,24 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
                     (!sub.is_empty()).then(|| one_line(text::caption(sub)).width(Length::Fill)),
                 ),
         );
+    let marker = app.draft_state(id).map(|s| {
+        let (name, tip) = match s {
+            contacts_core::DraftState::WaitingToSync => {
+                ("emblem-synchronizing-symbolic", fl!("waiting-to-sync"))
+            }
+            _ => ("document-edit-symbolic", fl!("draft-marker")),
+        };
+        widget::tooltip(
+            icon::from_name(name).size(16),
+            text::caption(tip),
+            widget::tooltip::Position::Left,
+        )
+    });
+    let body = row::with_capacity(2)
+        .spacing(sp.space_xs)
+        .align_y(Alignment::Center)
+        .push(body.width(Length::Fill))
+        .push_maybe(marker);
     button::custom(container(body).height(Length::Fill).center_y(Length::Fill))
         .padding([0, sp.space_xs])
         .width(Length::Fill)
@@ -680,6 +792,9 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
 fn card_pane(app: &App) -> Element<'_, Message> {
     let st = &app.state;
     let sp = theme::spacing();
+    if let Some(s) = &app.ed.session {
+        return crate::edit_view::form(app, s);
+    }
     let Some(view) = app.card() else {
         if !matches!(st.list_view(), ListView::Rows) {
             return widget::space::horizontal().width(Length::Fill).into();
@@ -697,6 +812,62 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .max_width(620);
 
+    let key = crate::edit_app::key_of(&id);
+    match app.draft_state(&id) {
+        Some(contacts_core::DraftState::WaitingToSync) => {
+            col = col.push(
+                row::with_capacity(2)
+                    .spacing(sp.space_xxs)
+                    .align_y(Alignment::Center)
+                    .push(icon::from_name("emblem-synchronizing-symbolic").size(16))
+                    .push(text::body(fl!("waiting-to-sync"))),
+            );
+        }
+        Some(contacts_core::DraftState::Replaced) => {
+            col = col.push(banner_with(
+                fl!("notice-replaced", name = view.name.clone()),
+                Some((
+                    fl!("edit-review"),
+                    Message::Edit(EditMsg::Reopen(Some(key.clone()))),
+                )),
+                Some((
+                    fl!("edit-discard"),
+                    Message::Edit(EditMsg::DiscardDraft(key.clone())),
+                )),
+            ));
+        }
+        Some(_) => {
+            col = col.push(banner_with(
+                fl!("draft-banner"),
+                Some((
+                    fl!("draft-continue"),
+                    Message::Edit(EditMsg::Reopen(Some(key.clone()))),
+                )),
+                Some((
+                    fl!("edit-discard"),
+                    Message::Edit(EditMsg::DiscardDraft(key.clone())),
+                )),
+            ));
+        }
+        None => {}
+    }
+    if !view.read_only && !matches!(view.kind, Kind::MailingList | Kind::AppleGroup) {
+        col = col.push(
+            row::with_capacity(3)
+                .spacing(sp.space_xs)
+                .push(widget::space::horizontal().width(Length::Fill))
+                .push(
+                    button::standard(fl!("edit-button"))
+                        .leading_icon(icon::from_name("document-edit-symbolic").size(16))
+                        .on_press(Message::Edit(EditMsg::Begin)),
+                )
+                .push(
+                    button::destructive(fl!("delete-button"))
+                        .leading_icon(icon::from_name("edit-delete-symbolic").size(16))
+                        .on_press(Message::Edit(EditMsg::Delete)),
+                ),
+        );
+    }
     let name_size = text::title3(view.name.clone());
     let mut head = column::with_capacity(3)
         .spacing(sp.space_xxxs)
@@ -919,6 +1090,26 @@ pub fn settings(app: &App) -> Element<'_, Message> {
             .add(widget::settings::item(
                 fl!("settings-names"),
                 widget::dropdown(names, Some(names_at), Message::SetNames),
+            ))
+            .into(),
+        widget::settings::section()
+            .title(fl!("settings-new-contacts"))
+            .add(widget::settings::item(
+                fl!("settings-default-book"),
+                widget::dropdown(
+                    app.writable_books().0,
+                    app.writable_books()
+                        .1
+                        .iter()
+                        .position(|u| *u == cfg.default_book)
+                        .or_else(|| {
+                            app.writable_books()
+                                .1
+                                .iter()
+                                .position(|u| u == crate::decide::LOCAL_BOOK)
+                        }),
+                    Message::SetDefaultBook,
+                ),
             ))
             .into(),
         widget::settings::section()
