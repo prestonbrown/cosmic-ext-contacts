@@ -9,13 +9,36 @@ use crate::app::{App, Message};
 use crate::card::month_name;
 use crate::decide::Notice;
 use crate::edit_app::MenuId;
+use std::sync::atomic::{AtomicBool, Ordering};
 use crate::editor::{Add, DateOf, Op, Opt, Part, Session, Text};
 use crate::fl;
 
 /// The width of the column of captions and label menus.
 const LABEL_W: f32 = 132.0;
+/// The same in the narrow layout.
+const LABEL_W_NARROW: f32 = 92.0;
 /// The width of an icon button.
 const REMOVE_W: f32 = 40.0;
+const REMOVE_W_NARROW: f32 = 32.0;
+
+/// Whether the form is drawn for the narrow layout. Set once per drawing of the form, before any widget is built.
+static NARROW: AtomicBool = AtomicBool::new(false);
+
+fn label_w() -> f32 {
+    if NARROW.load(Ordering::Relaxed) {
+        LABEL_W_NARROW
+    } else {
+        LABEL_W
+    }
+}
+
+fn remove_w() -> f32 {
+    if NARROW.load(Ordering::Relaxed) {
+        REMOVE_W_NARROW
+    } else {
+        REMOVE_W
+    }
+}
 /// The widest the form grows.
 const FORM_W: f32 = 620.0;
 
@@ -46,28 +69,28 @@ fn input<'a>(
 /// A caption in the label column.
 fn caption<'a>(label: String) -> Element<'a, Message> {
     container(text::body(label))
-        .width(Length::Fixed(LABEL_W))
+        .width(Length::Fixed(label_w()))
         .into()
 }
 
 fn spacer<'a>() -> Element<'a, Message> {
     widget::space::horizontal()
-        .width(Length::Fixed(LABEL_W))
+        .width(Length::Fixed(label_w()))
         .into()
 }
 
 /// The room a remove button takes, for rows that have none, so every input in a column ends together.
 fn slot<'a>() -> Element<'a, Message> {
     widget::space::horizontal()
-        .width(Length::Fixed(REMOVE_W))
+        .width(Length::Fixed(remove_w()))
         .into()
 }
 
 /// An icon button centered in a cell of the width a `slot` takes.
 fn cell<'a>(b: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(b)
-        .width(Length::Fixed(REMOVE_W))
-        .center_x(Length::Fixed(REMOVE_W))
+        .width(Length::Fixed(remove_w()))
+        .center_x(Length::Fixed(remove_w()))
         .into()
 }
 
@@ -178,7 +201,7 @@ fn label_menu<'a>(
         MenuId::Label(kind, i),
         shown,
         names,
-        Length::Fixed(LABEL_W),
+        Length::Fixed(label_w()),
         move |p| op(Op::Label(kind, i, p)),
     )
 }
@@ -589,6 +612,10 @@ fn notice_banner<'a>(app: &App, s: &Session, name: &str) -> Option<Element<'a, M
 
 /// The form of the open edit, in place of the card.
 pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
+    NARROW.store(
+        app.state.layout == crate::layout::Layout::Narrow,
+        Ordering::Relaxed,
+    );
     use crate::edit_app::EditMsg as E;
     let sp = theme::spacing();
     let f = &s.edit.form;
@@ -621,10 +648,19 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
             })
             .on_press(op(Op::Company(company)))
     };
-    let kind = row::with_capacity(2)
-        .spacing(sp.space_xs)
-        .push(kind_button(fl!("edit-person"), false))
-        .push(kind_button(fl!("edit-company"), true));
+    let kind: Element<'a, Message> = if app.state.layout == crate::layout::Layout::Narrow {
+        column::with_capacity(2)
+            .spacing(sp.space_xs)
+            .push(kind_button(fl!("edit-person"), false))
+            .push(kind_button(fl!("edit-company"), true))
+            .into()
+    } else {
+        row::with_capacity(2)
+            .spacing(sp.space_xs)
+            .push(kind_button(fl!("edit-person"), false))
+            .push(kind_button(fl!("edit-company"), true))
+            .into()
+    };
     let id = app.first_field_id();
     let mut names = column::with_capacity(5)
         .spacing(sp.space_xs)
