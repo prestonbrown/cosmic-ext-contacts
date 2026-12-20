@@ -300,3 +300,22 @@ fn the_old_picture_bytes_behind_a_link_survive_a_round_trip() {
         }
     );
 }
+
+/// The picture the edit began with is kept in the draft: while their file is unchanged, my picture merges cleanly.
+#[test]
+fn a_reopened_draft_merges_a_picture_against_the_picture_it_began_with() {
+    let t = tempfile::tempdir().unwrap();
+    let drafts = Drafts::new(t.path());
+    let files = disk(&[(LINK, b"old")]);
+    let mut e = Edit::begin(&with_link(), &files);
+    e.form.photo = png(&[9]);
+    drafts
+        .save(&e.draft("b", "u", DraftState::Editing))
+        .unwrap();
+    let r = Edit::reopen(&drafts.load("b", "u").unwrap().unwrap());
+    assert!(r.merge(&with_link(), &files).is_clean());
+    assert!(
+        !r.merge(&with_link(), &disk(&[(LINK, b"theirs")]))
+            .is_clean()
+    );
+}
