@@ -862,7 +862,7 @@ fn card_pane(app: &App) -> Element<'_, Message> {
                         .on_press(Message::Edit(EditMsg::Begin)),
                 )
                 .push(
-                    button::destructive(fl!("delete-button"))
+                    button::standard(fl!("delete-button"))
                         .leading_icon(icon::from_name("edit-delete-symbolic").size(16))
                         .on_press(Message::Edit(EditMsg::Delete)),
                 ),

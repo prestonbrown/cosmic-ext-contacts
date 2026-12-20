@@ -671,8 +671,9 @@ impl Application for App {
     }
 
     fn on_escape(&mut self) -> Task<Message> {
-        if let Some(t) = self.escape_edit() {
-            return t;
+        // While a form is open the key press itself (see `Message::Key`) answers Escape.
+        if self.ed.session.is_some() {
+            return Task::none();
         }
         match self.state.escape() {
             Some(out) => {
@@ -903,6 +904,9 @@ impl App {
                 captured,
             } => {
                 let editing = self.ed.session.is_some();
+                if editing && matches!(key, Key::Named(Named::Escape)) {
+                    return self.escape_edit().unwrap_or_else(Task::none);
+                }
                 if matches!(key, Key::Named(Named::Enter))
                     && !captured
                     && !editing

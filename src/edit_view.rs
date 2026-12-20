@@ -479,17 +479,12 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
     col = col
         .push(
             row::with_capacity(2)
-                .spacing(sp.space_s)
-                .align_y(Alignment::Start)
+                .spacing(sp.space_m)
+                .align_y(Alignment::Center)
                 .push(crate::picture_ui::editor(app, s))
-                .push(
-                    column::with_capacity(2)
-                        .spacing(sp.space_xs)
-                        .width(Length::Fill)
-                        .push(kind)
-                        .push(names),
-                ),
-        );
+                .push(kind),
+        )
+        .push(names);
 
     // Optional single fields, filled-in ones first.
     let mut work = column::with_capacity(5).spacing(sp.space_xs);
