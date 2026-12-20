@@ -435,6 +435,7 @@ impl Cx<'_> {
                         value,
                         label,
                         preferred,
+                        template: None,
                     });
                 }
             }

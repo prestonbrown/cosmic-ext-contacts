@@ -25,7 +25,10 @@ impl Undo {
         reader: &dyn PhotoReader,
         picture: PictureBack,
     ) -> Undo {
-        let mut mine = Form::from_draft_cards(after, before);
+        let mut mine = Form::rebased(
+            &Form::from_card_impl(after),
+            Form::from_card_impl(before).with_lines(before),
+        );
         let picture_lost = match picture {
             PictureBack::Unchanged => {
                 mine.photo = PhotoEdit::Keep;

@@ -5,6 +5,7 @@
 //! the document line they were read from (`origin`), which is how an edit finds its line; new entries have none.
 
 use crate::Card;
+use crate::document::{Document, Prop};
 use crate::draft::Origins;
 use crate::merge::match_items;
 use crate::model::Photo;
@@ -20,7 +21,28 @@ pub struct Item<T> {
     pub value: T,
     pub label: Label,
     pub preferred: bool,
+    /// The lines of an entry that was deleted, for undo to put back with their hidden parameters. Leave it as it is.
+    pub template: Option<Box<Template<T>>>,
 }
+
+/// An entry as it was written: its value, label and mark, and the lines behind it. When a new entry equals these,
+/// `apply` writes the lines again instead of making fresh ones. It never takes part in comparing items.
+#[derive(Clone, Debug)]
+pub struct Template<T> {
+    pub(crate) value: T,
+    pub(crate) label: Label,
+    pub(crate) preferred: bool,
+    /// The entry's line and the label and address helper lines of its group, unfolded.
+    pub(crate) lines: Vec<Vec<u8>>,
+}
+
+impl<T> PartialEq for Template<T> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl<T> Eq for Template<T> {}
 
 impl<T> Item<T> {
     pub fn new(value: T, label: Label) -> Item<T> {
@@ -29,8 +51,52 @@ impl<T> Item<T> {
             value,
             label,
             preferred: false,
+            template: None,
         }
     }
+}
+
+impl<T: Clone> Item<T> {
+    /// This entry with the lines it was read from `doc` kept, when they belong to it alone.
+    fn with_lines(mut self, doc: &Document) -> Item<T> {
+        let lines = self.origin.and_then(|o| entry_lines(doc, o));
+        self.template = lines.map(|lines| {
+            Box::new(Template {
+                value: self.value.clone(),
+                label: self.label.clone(),
+                preferred: self.preferred,
+                lines,
+            })
+        });
+        self
+    }
+}
+
+/// The unfolded lines of the entry on `line` of `doc`: the line itself and, when its group holds nothing else, the
+/// group's label and address helper lines. None when the group is shared with another entry.
+fn entry_lines(doc: &Document, line: usize) -> Option<Vec<Vec<u8>>> {
+    let main = doc.logical(line)?.into_owned();
+    let group = Prop::parse(&main)?.group.map(<[u8]>::to_ascii_lowercase);
+    let mut out = vec![main];
+    let Some(g) = group else { return Some(out) };
+    let (mut helpers, mut shared) = (Vec::new(), false);
+    doc.for_each_prop(|i, p| {
+        if i == line || !p.group.is_some_and(|x| x.eq_ignore_ascii_case(&g)) {
+            return;
+        }
+        if p.is("X-ABLABEL") || p.is("X-ABADR") {
+            helpers.push(i);
+        } else {
+            shared = true;
+        }
+    });
+    if shared {
+        return None;
+    }
+    for h in helpers {
+        out.push(doc.logical(h)?.into_owned());
+    }
+    Some(out)
 }
 
 /// What to do with the photo.
@@ -94,6 +160,7 @@ fn entries<T: Clone>(list: &[Labeled<T>], lines: &[usize]) -> Vec<Item<T>> {
             value: l.value.clone(),
             label: l.label.clone(),
             preferred: l.preferred,
+            template: None,
         })
         .collect()
 }
@@ -388,6 +455,24 @@ impl Form {
         put(&mut self.dates, &origins[4]);
         put(&mut self.related, &origins[5]);
         true
+    }
+
+    /// This form with the lines of every entry kept, read from `card`, which the form was made from.
+    pub(crate) fn with_lines(mut self, card: &Card) -> Form {
+        fn all<T: Clone>(l: &mut Vec<Item<T>>, doc: &Document) {
+            *l = std::mem::take(l)
+                .into_iter()
+                .map(|i| i.with_lines(doc))
+                .collect();
+        }
+        let doc = card.document();
+        all(&mut self.phones, doc);
+        all(&mut self.emails, doc);
+        all(&mut self.addresses, doc);
+        all(&mut self.urls, doc);
+        all(&mut self.dates, doc);
+        all(&mut self.related, doc);
+        self
     }
 
     /// Reads a form back from the two cards of an edit: the form that turns `original` into `edited`. Its entries

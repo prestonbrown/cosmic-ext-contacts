@@ -568,7 +568,38 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Writes an entry again from the lines it was read from, when it is exactly what they held.
+    fn restore<T: PartialEq>(&mut self, want: &Item<T>) -> bool {
+        let Some(t) = want.template.as_deref() else {
+            return false;
+        };
+        if t.value != want.value || t.label != want.label || t.preferred != want.preferred {
+            return false;
+        }
+        let Some(mut lines) = t
+            .lines
+            .iter()
+            .map(|l| RawLine::parse(l))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        if lines[0].group().is_some() {
+            let g = self.new_group();
+            for l in &mut lines {
+                l.set_group(&g);
+            }
+        }
+        for l in &lines {
+            self.append(l);
+        }
+        true
+    }
+
     fn new_entry<T: Clone + PartialEq>(&mut self, spec: &Spec<'_, T>, want: &Item<T>) {
+        if self.restore(want) {
+            return;
+        }
         let (name, params) = (spec.new_prop)(want, self.version);
         let mut rl = RawLine::new(None, name);
         for (k, v) in params {

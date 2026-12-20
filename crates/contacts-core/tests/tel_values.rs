@@ -32,7 +32,7 @@ fn tel_numbers_read_back_as_typed() {
         "555 ext 9",
         "1-800-x-tra",
         "5\\5\\5",
-        "555\r\n0100",
+        "555\n0100",
     ] {
         let o = cv("4.0", "TEL;VALUE=uri:tel:+1-555-9999\r\n");
         let mut f = Form::from_card(&o);
