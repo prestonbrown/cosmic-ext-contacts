@@ -25,23 +25,23 @@ pub fn editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
     let id = ContactId::new(&s.book, &s.uid);
     let card = s.edit.card();
     let contact = card.contact();
+    let initials = if contact.name_source == contacts_core::NameSource::Unnamed {
+        String::new()
+    } else {
+        crate::names::contact_initials(contact)
+    };
     let pic: Element<'a, Message> = match (&s.edit.form.photo, &s.photo_preview) {
         (PhotoEdit::Replace { .. }, Some(h)) => widget::image(h.clone())
             .width(Length::Fixed(CARD_PHOTO))
             .height(Length::Fixed(CARD_PHOTO))
             .into(),
-        (PhotoEdit::Keep, _) => crate::view::avatar(
-            app,
-            &id,
-            &crate::names::contact_initials(contact),
-            contact.kind,
-            CARD_PHOTO,
-            true,
-        ),
+        (PhotoEdit::Keep, _) => {
+            crate::view::avatar(app, &id, &initials, contact.kind, CARD_PHOTO, true)
+        }
         _ => crate::view::avatar(
             app,
             &ContactId::new("", ""),
-            &crate::names::contact_initials(contact),
+            &initials,
             contact.kind,
             CARD_PHOTO,
             true,
@@ -62,14 +62,16 @@ pub fn editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
         .align_x(Alignment::Center)
         .width(Length::Fixed(CARD_PHOTO + 40.0))
         .push(pic)
-        .push(button::text(label).on_press(msg(Msg::Choose)).class(theme::Button::Link))
-        .push_maybe(
-            has.then(|| {
-                button::text(fl!("edit-photo-remove"))
-                    .on_press(msg(Msg::Remove))
-                    .class(theme::Button::Link)
-            }),
+        .push(
+            button::text(label)
+                .on_press(msg(Msg::Choose))
+                .class(theme::Button::Link),
         )
+        .push_maybe(has.then(|| {
+            button::text(fl!("edit-photo-remove"))
+                .on_press(msg(Msg::Remove))
+                .class(theme::Button::Link)
+        }))
         .into()
 }
 
@@ -191,10 +193,7 @@ impl App {
                 s.picture = None;
                 let preview = picture::handle_of(&bytes);
                 let was_pending = s.timer.pending();
-                s.apply(
-                    Op::Photo(picture::replace((bytes, mime))),
-                    Instant::now(),
-                );
+                s.apply(Op::Photo(picture::replace((bytes, mime))), Instant::now());
                 s.photo_preview = preview;
                 if was_pending {
                     Task::none()

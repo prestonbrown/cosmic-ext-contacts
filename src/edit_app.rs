@@ -28,6 +28,16 @@ pub fn key_of(id: &ContactId) -> Key {
     (id.book.clone(), id.uid.clone())
 }
 
+/// A pick-from-a-list control of the form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuId {
+    Add,
+    Label(contacts_core::ListKind, usize),
+    Month(crate::editor::DateOf),
+    Day(crate::editor::DateOf),
+    Book,
+}
+
 #[derive(Clone, Debug)]
 pub enum EditMsg {
     Op(Op),
@@ -38,7 +48,8 @@ pub enum EditMsg {
     KeepEditing,
     CloseKeepingDraft,
     Discard,
-    AddMenu(bool),
+    /// Opens the list of a control, or closes the open one.
+    Menu(Option<MenuId>),
     NewBook(String),
     Review,
     SaveAsNew,
@@ -81,7 +92,11 @@ pub enum Step {
         undo: contacts_core::Undo,
     },
     /// A contact made here: undo deletes it, redo makes it again from this text.
-    Created { key: Key, name: String, text: String },
+    Created {
+        key: Key,
+        name: String,
+        text: String,
+    },
 }
 
 pub struct HistoryJob {
@@ -109,7 +124,7 @@ pub struct EditHost {
     pub history_job: Option<HistoryJob>,
     pub deletes: DeleteQueue<Seen>,
     pub delete_toast: Option<widget::toaster::ToastId>,
-    pub add_open: bool,
+    pub menu: Option<MenuId>,
     pub seq: u64,
     pub first_field: widget::Id,
     pub clash_first: widget::Id,
@@ -132,7 +147,7 @@ impl EditHost {
             history_job: None,
             deletes: DeleteQueue::default(),
             delete_toast: None,
-            add_open: false,
+            menu: None,
             seq: 0,
             first_field: widget::Id::new("edit-first-field"),
             clash_first: widget::Id::new("edit-clash-first"),
@@ -180,10 +195,6 @@ pub fn await_save(
 }
 
 impl App {
-    pub fn add_menu_open(&self) -> bool {
-        self.ed.add_open
-    }
-
     pub fn clash_id(&self) -> widget::Id {
         self.ed.clash_first.clone()
     }
@@ -228,7 +239,7 @@ impl App {
 
     fn open(&mut self, s: Session) -> Task<Message> {
         self.ed.session = Some(s);
-        self.ed.add_open = false;
+        self.ed.menu = None;
         self.state.pane = Pane::Card;
         self.state.zone = Zone::Card;
         self.focus_first()
@@ -463,7 +474,7 @@ impl App {
                 self.drop_draft(&key);
             }
         }
-        self.ed.add_open = false;
+        self.ed.menu = None;
         Task::none()
     }
 
@@ -534,7 +545,11 @@ impl App {
         let key = (s.book.clone(), s.uid.clone());
         let combined = s.combined;
         let next = after_save(&outcome, combined);
-        eprintln!("{} edit: save outcome {}", crate::clock(), outcome_name(&outcome));
+        eprintln!(
+            "{} edit: save outcome {}",
+            crate::clock(),
+            outcome_name(&outcome)
+        );
         if let SaveOutcome::Changed { newer } = &outcome {
             return self.merge_newer(newer.clone(), true);
         }
@@ -565,12 +580,10 @@ impl App {
         let Some(s) = self.ed.session.take() else {
             return Task::none();
         };
-        self.ed.add_open = false;
+        self.ed.menu = None;
         let key = (s.book.clone(), s.uid.clone());
-        let name = crate::names::display_name(
-            s.edit.card().contact(),
-            self.state.config.name_order,
-        );
+        let name =
+            crate::names::display_name(s.edit.card().contact(), self.state.config.name_order);
         let book = self.book_name(&s.book);
         let card_text = match outcome {
             SaveOutcome::Saved { card } | SaveOutcome::WaitingToSync { card } => Some(card.clone()),
@@ -662,11 +675,7 @@ impl App {
     }
 
     fn review(&mut self) -> Task<Message> {
-        let newer = self
-            .ed
-            .session
-            .as_ref()
-            .and_then(|s| s.newer_text.clone());
+        let newer = self.ed.session.as_ref().and_then(|s| s.newer_text.clone());
         match newer {
             Some(n) => self.merge_newer(n, false),
             None => Task::none(),
@@ -776,10 +785,11 @@ impl App {
             eprintln!("{} edit: checking a save against its book", crate::clock());
             let edit = Edit::reopen(&d);
             let original = text_of(edit.original());
-            let is_new = original
-                .lines()
-                .filter(|l| !l.trim().is_empty())
-                .all(|l| ["BEGIN:", "VERSION:", "UID:", "END:"].iter().any(|p| l.starts_with(p)));
+            let is_new = original.lines().filter(|l| !l.trim().is_empty()).all(|l| {
+                ["BEGIN:", "VERSION:", "UID:", "END:"]
+                    .iter()
+                    .any(|p| l.starts_with(p))
+            });
             let save = eds::Save {
                 book: d.book_uid.clone(),
                 original: (!is_new).then_some(original),
@@ -797,7 +807,11 @@ impl App {
     fn verified(&mut self, key: Key, outcome: SaveOutcome) -> Task<Message> {
         self.ed.verifying.remove(&key);
         let next = after_save(&outcome, false);
-        eprintln!("{} edit: verify outcome {}", crate::clock(), outcome_name(&outcome));
+        eprintln!(
+            "{} edit: verify outcome {}",
+            crate::clock(),
+            outcome_name(&outcome)
+        );
         match next.draft {
             DraftAction::Delete => {
                 self.drop_draft(&key);
@@ -821,7 +835,9 @@ impl App {
         }
         for f in &faults {
             match f {
-                Fault::NewerFormat => eprintln!("{} edit: a draft is in a newer format", crate::clock()),
+                Fault::NewerFormat => {
+                    eprintln!("{} edit: a draft is in a newer format", crate::clock())
+                }
                 Fault::Failed(k) => eprintln!("{} edit: draft write failed: {k}", crate::clock()),
             }
         }
@@ -838,6 +854,7 @@ impl App {
     pub fn on_edit(&mut self, m: EditMsg) -> Task<Message> {
         match m {
             EditMsg::Op(op) => {
+                self.ed.menu = None;
                 let t = self.change(op);
                 Task::batch([t, self.draft_faults()])
             }
@@ -853,11 +870,12 @@ impl App {
             }
             EditMsg::CloseKeepingDraft => self.close_session(false),
             EditMsg::Discard => self.close_session(true),
-            EditMsg::AddMenu(open) => {
-                self.ed.add_open = open;
+            EditMsg::Menu(m) => {
+                self.ed.menu = m;
                 Task::none()
             }
             EditMsg::NewBook(b) => {
+                self.ed.menu = None;
                 if let Some(s) = self.ed.session.as_mut().filter(|s| s.is_new) {
                     s.book = b;
                     s.timer.changed(Instant::now());

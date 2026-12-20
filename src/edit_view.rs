@@ -8,11 +8,14 @@ use cosmic::{Element, theme};
 use crate::app::{App, Message};
 use crate::card::month_name;
 use crate::decide::Notice;
+use crate::edit_app::MenuId;
 use crate::editor::{Add, DateOf, Op, Opt, Part, Session, Text};
 use crate::fl;
 
 /// The width of the column of captions and label menus.
 const LABEL_W: f32 = 132.0;
+/// The width of an icon button.
+const REMOVE_W: f32 = 40.0;
 /// The widest the form grows.
 const FORM_W: f32 = 620.0;
 
@@ -48,14 +51,32 @@ fn caption<'a>(label: String) -> Element<'a, Message> {
 }
 
 fn spacer<'a>() -> Element<'a, Message> {
-    widget::space::horizontal().width(Length::Fixed(LABEL_W)).into()
+    widget::space::horizontal()
+        .width(Length::Fixed(LABEL_W))
+        .into()
+}
+
+/// The room a remove button takes, for rows that have none, so every input in a column ends together.
+fn slot<'a>() -> Element<'a, Message> {
+    widget::space::horizontal()
+        .width(Length::Fixed(REMOVE_W))
+        .into()
+}
+
+/// An icon button centered in a cell of the width a `slot` takes.
+fn cell<'a>(b: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(b)
+        .width(Length::Fixed(REMOVE_W))
+        .center_x(Length::Fixed(REMOVE_W))
+        .into()
 }
 
 fn remove_button<'a>(on: Message) -> Element<'a, Message> {
-    button::icon(icon::from_name("edit-delete-symbolic").size(16))
-        .tooltip(fl!("edit-remove"))
-        .on_press(on)
-        .into()
+    cell(
+        button::icon(icon::from_name("edit-delete-symbolic").size(16))
+            .tooltip(fl!("edit-remove"))
+            .on_press(on),
+    )
 }
 
 fn single<'a>(
@@ -75,27 +96,98 @@ fn single<'a>(
         .align_y(Alignment::Center)
         .push(caption(label))
         .push(i)
-        .push_maybe(remove.map(|o| remove_button(op(Op::RemoveOpt(o)))))
+        .push(slot())
+        .push(match remove {
+            Some(o) => remove_button(op(Op::RemoveOpt(o))),
+            None => slot(),
+        })
         .into()
 }
 
-/// The label menu of one entry, with a text box after it when the label is the user's own.
-fn label_menu<'a>(s: &Session, kind: ListKind, i: usize, label: &contacts_core::Label) -> Element<'a, Message> {
-    let mut names: Vec<String> = s
-        .menu_labels(kind)
-        .iter()
-        .map(|n| label_title(n))
-        .collect();
+/// The width of a list under a button of `width`: as wide as the button, and not narrower than 160.
+fn width_of(width: Length) -> f32 {
+    match width {
+        Length::Fixed(w) => w.max(160.0),
+        _ => 220.0,
+    }
+}
+
+/// A button that opens a list to pick from. Both the button and the list are reachable with Tab.
+fn choice<'a>(
+    app: &App,
+    id: MenuId,
+    shown: String,
+    options: Vec<String>,
+    width: Length,
+    pick: impl Fn(usize) -> Message,
+) -> Element<'a, Message> {
+    let sp = theme::spacing();
+    let open = app.ed.menu == Some(id);
+    let toggle = button::custom(
+        row::with_capacity(2)
+            .spacing(sp.space_xxs)
+            .align_y(Alignment::Center)
+            .push(text::body(shown).width(Length::Fill))
+            .push(icon::from_name("pan-down-symbolic").size(16)),
+    )
+    .padding([sp.space_xxs, sp.space_xs])
+    .width(width)
+    .class(theme::Button::Standard)
+    .on_press(Message::Edit(crate::edit_app::EditMsg::Menu(
+        (!open).then_some(id),
+    )));
+    let mut p = widget::popover(toggle)
+        .position(widget::popover::Position::Bottom)
+        .on_close(Message::Edit(crate::edit_app::EditMsg::Menu(None)));
+    if open {
+        let mut list = column::with_capacity(options.len());
+        for (i, o) in options.into_iter().enumerate() {
+            list =
+                list.push(widget::menu::menu_button(vec![text::body(o).into()]).on_press(pick(i)));
+        }
+        p = p.popup(
+            container(widget::scrollable(list))
+                .padding(sp.space_xxs)
+                .width(Length::Fixed(width_of(width)))
+                .max_height(280.0)
+                .class(theme::Container::Dialog(true)),
+        );
+    }
+    p.into()
+}
+
+/// The label menu of one entry.
+fn label_menu<'a>(
+    app: &App,
+    s: &Session,
+    kind: ListKind,
+    i: usize,
+    label: &contacts_core::Label,
+) -> Element<'a, Message> {
+    let mut names: Vec<String> = s.menu_labels(kind).iter().map(|n| label_title(n)).collect();
     names.push(fl!("edit-custom"));
-    let at = s.label_index(kind, label);
-    let n = names.len() - 1;
-    let _ = n;
-    widget::dropdown(names, Some(at), move |p| op(Op::Label(kind, i, p)))
-        .width(Length::Fixed(LABEL_W))
-        .into()
+    let shown = if label.custom {
+        fl!("edit-custom")
+    } else if label.name.is_empty() {
+        fl!("edit-no-label")
+    } else {
+        label_title(&label.name)
+    };
+    choice(
+        app,
+        MenuId::Label(kind, i),
+        shown,
+        names,
+        Length::Fixed(LABEL_W),
+        move |p| op(Op::Label(kind, i, p)),
+    )
 }
 
-fn custom_row<'a>(kind: ListKind, i: usize, label: &'a contacts_core::Label) -> Option<Element<'a, Message>> {
+fn custom_row<'a>(
+    kind: ListKind,
+    i: usize,
+    label: &'a contacts_core::Label,
+) -> Option<Element<'a, Message>> {
     let sp = theme::spacing();
     label.custom.then(|| {
         row::with_capacity(2)
@@ -104,6 +196,8 @@ fn custom_row<'a>(kind: ListKind, i: usize, label: &'a contacts_core::Label) -> 
             .push(input(fl!("edit-custom-label"), &label.name, move |s| {
                 Op::CustomLabel(kind, i, s)
             }))
+            .push(slot())
+            .push(slot())
             .into()
     })
 }
@@ -114,13 +208,15 @@ fn preferred_button<'a>(kind: ListKind, i: usize, on: bool) -> Element<'a, Messa
     } else {
         "non-starred-symbolic"
     };
-    button::icon(icon::from_name(name).size(16))
-        .tooltip(fl!("edit-preferred"))
-        .on_press(op(Op::Preferred(kind, i)))
-        .into()
+    cell(
+        button::icon(icon::from_name(name).size(16))
+            .tooltip(fl!("edit-preferred"))
+            .on_press(op(Op::Preferred(kind, i))),
+    )
 }
 
 fn entry_row<'a>(
+    app: &App,
     s: &Session,
     kind: ListKind,
     i: usize,
@@ -131,8 +227,10 @@ fn entry_row<'a>(
     let main = row::with_capacity(4)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
-        .push(label_menu(s, kind, i, &item.label))
-        .push(input(placeholder, &item.value, move |v| Op::Value(kind, i, v)))
+        .push(label_menu(app, s, kind, i, &item.label))
+        .push(input(placeholder, &item.value, move |v| {
+            Op::Value(kind, i, v)
+        }))
         .push(preferred_button(kind, i, item.preferred))
         .push(remove_button(op(Op::Remove(kind, i))));
     column::with_capacity(2)
@@ -142,27 +240,35 @@ fn entry_row<'a>(
         .into()
 }
 
-fn address_row<'a>(s: &Session, i: usize, item: &'a Item<Address>) -> Element<'a, Message> {
+fn address_row<'a>(
+    app: &App,
+    s: &Session,
+    i: usize,
+    item: &'a Item<Address>,
+) -> Element<'a, Message> {
     let sp = theme::spacing();
     let a = &item.value;
     let field = |ph: String, v: &'a str, p: Part| input(ph, v, move |x| Op::Addr(i, p, x));
     let first = row::with_capacity(4)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
-        .push(label_menu(s, ListKind::Addresses, i, &item.label))
+        .push(label_menu(app, s, ListKind::Addresses, i, &item.label))
         .push(field(fl!("edit-street"), &a.street, Part::Street))
         .push(preferred_button(ListKind::Addresses, i, item.preferred))
         .push(remove_button(op(Op::Remove(ListKind::Addresses, i))));
     let indented = |e: Element<'a, Message>| -> Element<'a, Message> {
-        row::with_capacity(2).spacing(sp.space_xs).push(spacer()).push(e).into()
+        row::with_capacity(4)
+            .spacing(sp.space_xs)
+            .push(spacer())
+            .push(e)
+            .push(slot())
+            .push(slot())
+            .into()
     };
-    let city = row::with_capacity(3)
+    let region = row::with_capacity(2)
         .spacing(sp.space_xs)
-        .push(field(fl!("edit-city"), &a.locality, Part::City))
         .push(field(fl!("edit-region"), &a.region, Part::Region))
-        .push(
-            field(fl!("edit-postal"), &a.postal_code, Part::Postal).width(Length::Fixed(110.0)),
-        );
+        .push(field(fl!("edit-postal"), &a.postal_code, Part::Postal));
     let mut col = column::with_capacity(6)
         .spacing(sp.space_xxs)
         .push(first)
@@ -174,44 +280,77 @@ fn address_row<'a>(s: &Session, i: usize, item: &'a Item<Address>) -> Element<'a
             field(fl!("edit-po-box"), &a.po_box, Part::PoBox).into(),
         ));
     }
-    col.push(indented(city.into()))
-        .push(indented(
-            field(fl!("edit-country"), &a.country, Part::Country).into(),
-        ))
-        .push_maybe(custom_row(ListKind::Addresses, i, &item.label))
-        .into()
+    col.push(indented(
+        field(fl!("edit-city"), &a.locality, Part::City).into(),
+    ))
+    .push(indented(region.into()))
+    .push(indented(
+        field(fl!("edit-country"), &a.country, Part::Country).into(),
+    ))
+    .push_maybe(custom_row(ListKind::Addresses, i, &item.label))
+    .into()
 }
 
 /// Month menu, day menu and a year box for one date.
-fn date_controls<'a>(d: &PartialDate, year: &'a str, of: DateOf) -> Element<'a, Message> {
+fn date_controls<'a>(
+    app: &App,
+    d: &PartialDate,
+    year: &'a str,
+    of: DateOf,
+) -> Element<'a, Message> {
     let sp = theme::spacing();
     let months: Vec<String> = (1..=12).map(month_name).collect();
-    let days: Vec<String> = (1..=crate::editor::days_in(d.month)).map(|x| x.to_string()).collect();
+    let days: Vec<String> = (1..=crate::editor::days_in(d.month))
+        .map(|x| x.to_string())
+        .collect();
     let bad = !year.is_empty() && crate::editor::parse_year(year).is_none();
     let mut y = widget::text_input(fl!("edit-year"), year)
         .on_input(move |t| op(Op::Year(of, t)))
-        .width(Length::Fixed(96.0));
+        .width(Length::Fill);
     if bad {
         y = y.error(fl!("edit-year-bad"));
     }
     row::with_capacity(3)
+        .width(Length::Fill)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
-        .push(widget::dropdown(months, Some(d.month as usize - 1), move |m| op(Op::Month(of, m))).width(Length::Fixed(140.0)))
-        .push(widget::dropdown(days, Some(d.day as usize - 1), move |x| op(Op::Day(of, x))).width(Length::Fixed(72.0)))
+        .push(choice(
+            app,
+            MenuId::Month(of),
+            month_name(d.month),
+            months,
+            Length::Fixed(116.0),
+            move |m| op(Op::Month(of, m)),
+        ))
+        .push(choice(
+            app,
+            MenuId::Day(of),
+            d.day.to_string(),
+            days,
+            Length::Fixed(64.0),
+            move |x| op(Op::Day(of, x)),
+        ))
         .push(y)
         .into()
 }
 
-fn related_row<'a>(s: &Session, i: usize, item: &'a Item<Related>) -> Element<'a, Message> {
+fn related_row<'a>(
+    app: &App,
+    s: &Session,
+    i: usize,
+    item: &'a Item<Related>,
+) -> Element<'a, Message> {
     let sp = theme::spacing();
     let main = row::with_capacity(3)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
-        .push(label_menu(s, ListKind::Related, i, &item.label))
-        .push(input(fl!("edit-related-name"), &item.value.name, move |v| {
-            Op::Value(ListKind::Related, i, v)
-        }))
+        .push(label_menu(app, s, ListKind::Related, i, &item.label))
+        .push(input(
+            fl!("edit-related-name"),
+            &item.value.name,
+            move |v| Op::Value(ListKind::Related, i, v),
+        ))
+        .push(slot())
         .push(remove_button(op(Op::Remove(ListKind::Related, i))));
     column::with_capacity(2)
         .spacing(sp.space_xxs)
@@ -220,15 +359,19 @@ fn related_row<'a>(s: &Session, i: usize, item: &'a Item<Related>) -> Element<'a
         .into()
 }
 
-fn date_row<'a>(s: &'a Session, i: usize, item: &'a Item<PartialDate>) -> Element<'a, Message> {
+fn date_row<'a>(
+    app: &App,
+    s: &'a Session,
+    i: usize,
+    item: &'a Item<PartialDate>,
+) -> Element<'a, Message> {
     let sp = theme::spacing();
     let year = s.date_years.get(i).map_or("", String::as_str);
     let main = row::with_capacity(3)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
-        .push(label_menu(s, ListKind::Dates, i, &item.label))
-        .push(date_controls(&item.value, year, DateOf::Entry(i)))
-        .push(widget::space::horizontal().width(Length::Fill))
+        .push(label_menu(app, s, ListKind::Dates, i, &item.label))
+        .push(date_controls(app, &item.value, year, DateOf::Entry(i)))
         .push(remove_button(op(Op::Remove(ListKind::Dates, i))));
     column::with_capacity(2)
         .spacing(sp.space_xxs)
@@ -257,7 +400,14 @@ fn add_label(a: Add) -> String {
 
 /// What "Add field" still offers.
 fn addable(s: &Session) -> Vec<Add> {
-    let mut v = vec![Add::Phone, Add::Email, Add::Address, Add::Url, Add::Date, Add::Related];
+    let mut v = vec![
+        Add::Phone,
+        Add::Email,
+        Add::Address,
+        Add::Url,
+        Add::Date,
+        Add::Related,
+    ];
     for o in [
         Opt::Birthday,
         Opt::Nickname,
@@ -275,25 +425,29 @@ fn addable(s: &Session) -> Vec<Add> {
 }
 
 fn add_menu<'a>(app: &'a App, s: &Session) -> Element<'a, Message> {
+    let items = addable(s);
+    let names: Vec<String> = items.iter().map(|a| add_label(*a)).collect();
     let sp = theme::spacing();
-    let open = app.add_menu_open();
+    let open = app.ed.menu == Some(MenuId::Add);
     let toggle = button::standard(fl!("edit-add-field"))
         .leading_icon(icon::from_name("list-add-symbolic").size(16))
-        .on_press(Message::Edit(crate::edit_app::EditMsg::AddMenu(!open)));
-    let mut menu = column::with_capacity(13);
-    for a in addable(s) {
-        menu = menu.push(
-            widget::menu::menu_button(vec![text::body(add_label(a)).into()])
-                .on_press(op(Op::Add(a))),
-        );
-    }
+        .on_press(Message::Edit(crate::edit_app::EditMsg::Menu(
+            (!open).then_some(MenuId::Add),
+        )));
     let mut p = widget::popover(toggle)
         .position(widget::popover::Position::Bottom)
-        .on_close(Message::Edit(crate::edit_app::EditMsg::AddMenu(false)));
+        .on_close(Message::Edit(crate::edit_app::EditMsg::Menu(None)));
     if open {
+        let mut menu = column::with_capacity(items.len());
+        for (a, n) in items.into_iter().zip(names) {
+            menu = menu.push(
+                widget::menu::menu_button(vec![text::body(n).into()]).on_press(op(Op::Add(a))),
+            );
+        }
         p = p.popup(
             container(menu)
                 .padding(sp.space_xxs)
+                .width(Length::Fixed(220.0))
                 .class(theme::Container::Dialog(true)),
         );
     }
@@ -347,15 +501,13 @@ fn clash_panel<'a>(app: &'a App, s: &'a Session) -> Option<Element<'a, Message>>
         let pick = |label: String, value: &'a str, is_theirs: bool| {
             let chosen = theirs == is_theirs;
             let f = c.field.clone();
-            let b = button::custom(
-                column::with_capacity(2)
-                    .push(text::caption(label))
-                    .push(text::body(if value.is_empty() {
-                        fl!("clash-empty")
-                    } else {
-                        value.to_string()
-                    })),
-            )
+            let b = button::custom(column::with_capacity(2).push(text::caption(label)).push(
+                text::body(if value.is_empty() {
+                    fl!("clash-empty")
+                } else {
+                    value.to_string()
+                }),
+            ))
             .class(if chosen {
                 theme::Button::Suggested
             } else {
@@ -458,22 +610,25 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
     }
 
     // Picture and kind.
+    let kind_button = |label: String, company: bool| {
+        let on = s.company == company;
+        button::custom(text::body(label))
+            .padding([sp.space_xxs, sp.space_s])
+            .class(if on {
+                theme::Button::Suggested
+            } else {
+                theme::Button::Standard
+            })
+            .on_press(op(Op::Company(company)))
+    };
     let kind = row::with_capacity(2)
-        .spacing(sp.space_m)
-        .push(widget::radio(
-            text::body(fl!("edit-person")),
-            false,
-            Some(s.company),
-            |c| op(Op::Company(c)),
-        ))
-        .push(widget::radio(
-            text::body(fl!("edit-company")),
-            true,
-            Some(s.company),
-            |c| op(Op::Company(c)),
-        ));
+        .spacing(sp.space_xs)
+        .push(kind_button(fl!("edit-person"), false))
+        .push(kind_button(fl!("edit-company"), true));
     let id = app.first_field_id();
-    let mut names = column::with_capacity(5).spacing(sp.space_xs).width(Length::Fill);
+    let mut names = column::with_capacity(5)
+        .spacing(sp.space_xs)
+        .width(Length::Fill);
     if s.company {
         names = names.push(single(
             fl!("edit-company-name"),
@@ -484,11 +639,44 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
         ));
     } else {
         names = names
-            .push(single(fl!("edit-prefix"), &f.name.prefix, Text::Prefix, None, None))
-            .push(single(fl!("edit-first"), &f.name.given, Text::Given, None, Some(id.clone())))
-            .push(single(fl!("edit-middle"), &f.name.additional, Text::Additional, None, None))
-            .push(single(fl!("edit-last"), &f.name.family, Text::Family, None, None))
-            .push(single(fl!("edit-suffix"), &f.name.suffix, Text::Suffix, None, None));
+            .push(single(
+                fl!("edit-prefix"),
+                &f.name.prefix,
+                Text::Prefix,
+                None,
+                None,
+            ))
+            .push(single(
+                fl!("edit-first"),
+                &f.name.given,
+                Text::Given,
+                None,
+                Some(id.clone()),
+            ))
+            .push(single(
+                fl!("edit-middle"),
+                &f.name.additional,
+                Text::Additional,
+                None,
+                None,
+            ))
+            .push(single(
+                fl!("edit-last"),
+                &f.name.family,
+                Text::Family,
+                None,
+                None,
+            ))
+            .push(single(
+                fl!("edit-suffix"),
+                &f.name.suffix,
+                Text::Suffix,
+                None,
+                None,
+            ));
+    }
+    if s.is_new {
+        col = col.push(account_choice(app, s));
     }
     col = col
         .push(
@@ -517,7 +705,13 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
         ));
     }
     if s.is_shown(Opt::Company) && !s.company {
-        push(single(fl!("add-company"), &f.organization.name, Text::Company, Some(Opt::Company), None));
+        push(single(
+            fl!("add-company"),
+            &f.organization.name,
+            Text::Company,
+            Some(Opt::Company),
+            None,
+        ));
         push(single(
             fl!("edit-department"),
             f.organization.units.first().map_or("", String::as_str),
@@ -536,26 +730,38 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
         ));
     }
     if s.is_shown(Opt::Title) {
-        push(single(fl!("add-title"), &f.title, Text::Title, Some(Opt::Title), None));
+        push(single(
+            fl!("add-title"),
+            &f.title,
+            Text::Title,
+            Some(Opt::Title),
+            None,
+        ));
     }
     if s.is_shown(Opt::Role) {
-        push(single(fl!("add-role"), &f.role, Text::Role, Some(Opt::Role), None));
+        push(single(
+            fl!("add-role"),
+            &f.role,
+            Text::Role,
+            Some(Opt::Role),
+            None,
+        ));
     }
     if any {
         col = col.push(work);
     }
 
     for (i, it) in f.phones.iter().enumerate() {
-        col = col.push(entry_row(s, ListKind::Phones, i, it, fl!("add-phone")));
+        col = col.push(entry_row(app, s, ListKind::Phones, i, it, fl!("add-phone")));
     }
     for (i, it) in f.emails.iter().enumerate() {
-        col = col.push(entry_row(s, ListKind::Emails, i, it, fl!("add-email")));
+        col = col.push(entry_row(app, s, ListKind::Emails, i, it, fl!("add-email")));
     }
     for (i, it) in f.addresses.iter().enumerate() {
-        col = col.push(address_row(s, i, it));
+        col = col.push(address_row(app, s, i, it));
     }
     for (i, it) in f.urls.iter().enumerate() {
-        col = col.push(entry_row(s, ListKind::Urls, i, it, fl!("add-url")));
+        col = col.push(entry_row(app, s, ListKind::Urls, i, it, fl!("add-url")));
     }
     if let (true, Some(b)) = (s.is_shown(Opt::Birthday), f.birthday.as_ref()) {
         col = col.push(
@@ -563,16 +769,15 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
                 .spacing(sp.space_xs)
                 .align_y(Alignment::Center)
                 .push(caption(fl!("add-birthday")))
-                .push(date_controls(b, &s.birthday_year, DateOf::Birthday))
-                .push(widget::space::horizontal().width(Length::Fill))
+                .push(date_controls(app, b, &s.birthday_year, DateOf::Birthday))
                 .push(remove_button(op(Op::RemoveOpt(Opt::Birthday)))),
         );
     }
     for (i, it) in f.dates.iter().enumerate() {
-        col = col.push(date_row(s, i, it));
+        col = col.push(date_row(app, s, i, it));
     }
     for (i, it) in f.related.iter().enumerate() {
-        col = col.push(related_row(s, i, it));
+        col = col.push(related_row(app, s, i, it));
     }
     if s.is_shown(Opt::Categories) {
         col = col.push(single(
@@ -595,6 +800,7 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
                         .height(Length::Fixed(120.0))
                         .padding(sp.space_xs),
                 )
+                .push(slot())
                 .push(remove_button(op(Op::RemoveOpt(Opt::Notes)))),
         );
     }
@@ -614,7 +820,8 @@ fn framed_form<'a>(
     let busy = s.saving;
     let done = button::suggested(fl!("edit-done"))
         .on_press_maybe((!busy && !s.problem()).then_some(Message::Edit(E::Done)));
-    let cancel = button::standard(fl!("edit-cancel")).on_press_maybe((!busy).then_some(Message::Edit(E::Cancel)));
+    let cancel = button::standard(fl!("edit-cancel"))
+        .on_press_maybe((!busy).then_some(Message::Edit(E::Cancel)));
     let title = if s.is_new {
         fl!("edit-title-new")
     } else {
@@ -625,18 +832,20 @@ fn framed_form<'a>(
         .align_y(Alignment::Center)
         .push(text::title4(title))
         .push(widget::space::horizontal().width(Length::Fill));
-    if s.is_new {
-        head = head.push(account_choice(app, s));
-    }
     head = head.push(cancel).push(done);
     let head = container(head).padding([sp.space_xs, sp.space_m]);
 
     column::with_capacity(2)
         .push(head)
         .push(
-            widget::scrollable(container(col).padding([sp.space_xs, sp.space_m, sp.space_m, sp.space_m]))
-                .id(app.card_scroll_id.clone())
-                .height(Length::Fill),
+            widget::scrollable(container(col).padding([
+                sp.space_xs,
+                sp.space_m,
+                sp.space_m,
+                sp.space_m,
+            ]))
+            .id(app.card_scroll_id.clone())
+            .height(Length::Fill),
         )
         .width(Length::Fill)
         .height(Length::Fill)
@@ -646,14 +855,23 @@ fn framed_form<'a>(
 fn account_choice<'a>(app: &'a App, s: &Session) -> Element<'a, Message> {
     let sp = theme::spacing();
     let (names, uids) = app.writable_books();
-    let at = uids.iter().position(|u| *u == s.book);
+    let shown = uids
+        .iter()
+        .position(|u| *u == s.book)
+        .map(|i| names[i].clone())
+        .unwrap_or_default();
     row::with_capacity(2)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
-        .push(text::caption(fl!("edit-save-in")))
-        .push(widget::dropdown(names, at, move |i| {
-            Message::Edit(crate::edit_app::EditMsg::NewBook(uids[i].clone()))
-        }))
+        .push(caption(fl!("edit-save-in")))
+        .push(choice(
+            app,
+            MenuId::Book,
+            shown,
+            names,
+            Length::Fixed(170.0),
+            move |i| Message::Edit(crate::edit_app::EditMsg::NewBook(uids[i].clone())),
+        ))
         .into()
 }
 

@@ -9,9 +9,7 @@ use eds::{DeleteOutcome, SaveOutcome};
 
 use crate::app::{App, Message};
 use crate::decide::{AfterDelete, DELETE_WAIT, Why, after_delete, can_edit};
-use crate::edit_app::{
-    EditMsg, HistoryJob, Seen, Step, await_save, matcher_for, read_link,
-};
+use crate::edit_app::{EditMsg, HistoryJob, Seen, Step, await_save, matcher_for, read_link};
 use crate::fl;
 
 fn text_of(card: &Card) -> String {
@@ -81,7 +79,11 @@ impl App {
     }
 
     pub(crate) fn delete_done(&mut self, id: ContactId, o: DeleteOutcome) -> Task<Message> {
-        eprintln!("{} edit: delete outcome {:?}", crate::clock(), delete_name(&o));
+        eprintln!(
+            "{} edit: delete outcome {:?}",
+            crate::clock(),
+            delete_name(&o)
+        );
         match after_delete(&o) {
             AfterDelete::Gone => Task::none(),
             AfterDelete::Back(why) => {
@@ -203,7 +205,11 @@ impl App {
         let Some(job) = self.ed.history_job.take_if(|j| j.seq == seq) else {
             return Task::none();
         };
-        eprintln!("{} edit: history save {}", crate::clock(), crate::edit_app::outcome_name(&o));
+        eprintln!(
+            "{} edit: history save {}",
+            crate::clock(),
+            crate::edit_app::outcome_name(&o)
+        );
         let (SaveOutcome::Saved { card } | SaveOutcome::WaitingToSync { card }) = o else {
             self.restore_step(job.redo, job.step);
             return self.toast(fl!("history-failed"), 5);

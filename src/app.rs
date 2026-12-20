@@ -655,7 +655,10 @@ impl Application for App {
             let listed = tokio::task::spawn_blocking(move || {
                 let l = contacts_core::Drafts::new(dir).list();
                 if !l.problems.is_empty() {
-                    log(&format!("{} draft files could not be read", l.problems.len()));
+                    log(&format!(
+                        "{} draft files could not be read",
+                        l.problems.len()
+                    ));
                 }
                 l.drafts
             })
@@ -988,6 +991,9 @@ impl App {
                 self.state.toggle_sidebar();
             }
             Message::Back => {
+                if self.ed.session.is_some() {
+                    return self.on_edit(EditMsg::Cancel);
+                }
                 self.state.pane = Pane::List;
                 self.state.zone = Zone::List;
             }

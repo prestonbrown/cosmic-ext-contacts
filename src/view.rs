@@ -11,9 +11,9 @@ use cosmic::widget::{self, button, column, container, icon, mouse_area, row, tex
 use cosmic::{Element, theme};
 use eds::{Status, Unavailable};
 
-use crate::edit_app::EditMsg;
 use crate::app::{App, CARD_PHOTO, LIST_W, MenuAction, Message, ROW_PHOTO, SIDEBAR_W};
 use crate::card::{ActionKind, Field, FieldKind};
+use crate::edit_app::EditMsg;
 use crate::fl;
 use crate::layout::{Layout, Pane, Zone};
 use crate::list::{HEAD_H, Line, ROW_H};
@@ -130,7 +130,8 @@ pub fn dialog(app: &App) -> Option<Element<'_, Message>> {
                     .on_press(Message::Edit(EditMsg::CloseKeepingDraft)),
             )
             .tertiary_action(
-                button::destructive(fl!("discard-discard")).on_press(Message::Edit(EditMsg::Discard)),
+                button::destructive(fl!("discard-discard"))
+                    .on_press(Message::Edit(EditMsg::Discard)),
             )
             .into(),
     )
@@ -693,6 +694,9 @@ pub(crate) fn avatar<'a>(
     }
     let inner: Element<'a, Message> = match kind {
         Kind::MailingList | Kind::AppleGroup => icon::from_name("system-users-symbolic")
+            .size((size * 0.5) as u16)
+            .into(),
+        _ if initials.is_empty() => icon::from_name("avatar-default-symbolic")
             .size((size * 0.5) as u16)
             .into(),
         _ => text(initials.to_string()).size(size * 0.36).into(),

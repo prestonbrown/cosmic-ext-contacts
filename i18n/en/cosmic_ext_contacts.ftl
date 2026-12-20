@@ -224,3 +224,4 @@ crop-bottom = Bottom
 settings-new-contacts = New contacts
 settings-default-book = Save in
 menu-unsaved = Continue unsaved changes
+edit-no-label = No label
