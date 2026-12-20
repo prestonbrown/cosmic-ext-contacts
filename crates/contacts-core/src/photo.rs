@@ -73,6 +73,9 @@ impl Picture {
             }
             (Picture::Unknown, _) | (_, Picture::Unknown) => Sameness::Unknown,
             (a, b) if a == b => Sameness::Same,
+            (Picture::Bytes(_), Picture::Link(_)) | (Picture::Link(_), Picture::Bytes(_)) => {
+                Sameness::Unknown
+            }
             _ => Sameness::Different,
         }
     }
@@ -99,6 +102,6 @@ impl Pictures<'_> {
     pub(crate) fn base_of(&self, base: &Card) -> Picture {
         self.base
             .cloned()
-            .unwrap_or_else(|| Picture::of(base, self.reader))
+            .unwrap_or_else(|| Picture::of(base, &NoPhotos))
     }
 }

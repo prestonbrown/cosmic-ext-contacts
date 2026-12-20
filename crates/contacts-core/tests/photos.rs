@@ -162,13 +162,14 @@ fn merge_clashes_when_someone_else_replaced_the_picture_behind_the_same_link() {
 }
 
 #[test]
-fn merge_without_a_stored_base_reads_the_base_link() {
+fn merge_with_the_stored_base_digest_is_clean_while_the_file_is_unchanged() {
     let b = link("p.png");
     let f = with_photo(&b, &[9]);
     let d = disk(&[("p.png", &[1])]);
+    let base = Picture::of_bytes(&[1]);
     let pics = Pictures {
         reader: &d,
-        base: None,
+        base: Some(&base),
     };
     assert!(merge_with(&b, &f, &b, &pics).is_clean());
 }

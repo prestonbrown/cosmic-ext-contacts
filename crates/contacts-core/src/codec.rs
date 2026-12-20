@@ -57,7 +57,14 @@ pub fn decode_bytes(v: &[u8], charset: Option<&[u8]>) -> String {
     charset
         .and_then(encoding_rs::Encoding::for_label)
         .and_then(|e| e.decode_without_bom_handling_and_without_replacement(v))
-        .map_or_else(|| single_byte(v), |s| s.into_owned())
+        .map_or_else(
+            || {
+                v.utf8_chunks()
+                    .map(|c| format!("{}{}", c.valid(), single_byte(c.invalid())))
+                    .collect()
+            },
+            |s| s.into_owned(),
+        )
 }
 
 pub fn decode_text(v: &[u8], qp: bool, charset: Option<&[u8]>) -> String {

@@ -742,9 +742,10 @@ mod prefs_and_photos {
             }
             // A merge against a card someone else changed elsewhere keeps both.
             let theirs = Card::parse(&text.replace("FN:R\r\n", "FN:R\r\nTITLE:Boss\r\n"));
+            let began = Picture::of(&o, &disk);
             let pics = Pictures {
                 reader: &disk,
-                base: None,
+                base: Some(&began),
             };
             let m = merge_with(&o, &f, &theirs, &pics);
             assert!(m.is_clean(), "seed {seed}: {:?}", m.clashes);

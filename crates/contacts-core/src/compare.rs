@@ -265,7 +265,7 @@ fn list_missing<T: Clone + PartialEq>(
         }
     }
     for r in &removes {
-        if cur.iter().any(|x| loose(r, x)) {
+        if cur.iter().any(|x| key(&r.value) == key(&x.value)) {
             report(r);
         }
     }

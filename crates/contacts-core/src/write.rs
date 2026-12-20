@@ -277,16 +277,31 @@ impl RawLine {
                 .filter(|w| !drop(&String::from_utf8_lossy(w).to_lowercase()))
                 .collect();
             let had_quotes = token_value(t).contains(&b'"');
+            let needs = |w: &[u8]| w.iter().any(|b| matches!(b, b':' | b';'));
+            let must = kept.iter().any(|w| needs(w));
             // A token that loses nothing stays as written, unless it is a quoted list in a card whose readers
             // (EDS) do not split one.
-            if kept.len() == all.len() && !(had_quotes && version != Version::V40) {
+            if kept.len() == all.len() && (must || !(had_quotes && version != Version::V40)) {
                 out.push(t.clone());
                 continue;
             }
             if !kept.is_empty() {
                 let mut tok = t[..=t.iter().position(|&b| b == b'=').unwrap_or(0)].to_vec();
-                let joined = kept.join(&b',');
-                if kept.len() > 1 && had_quotes && version == Version::V40 {
+                let joined = if must {
+                    kept.iter()
+                        .map(|w| {
+                            if needs(w) {
+                                [b"\"", *w, b"\""].concat()
+                            } else {
+                                w.to_vec()
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(&b',')
+                } else {
+                    kept.join(&b',')
+                };
+                if !must && kept.len() > 1 && had_quotes && version == Version::V40 {
                     tok.push(b'"');
                     tok.extend_from_slice(&joined);
                     tok.push(b'"');
@@ -310,9 +325,11 @@ impl RawLine {
                 self.tokens.push(w.as_bytes().to_vec());
             }
         } else {
-            let existing = self.tokens[1..]
-                .iter()
-                .position(|t| token_name(t).eq_ignore_ascii_case(b"TYPE") && t.contains(&b'='));
+            let existing = self.tokens[1..].iter().position(|t| {
+                token_name(t).eq_ignore_ascii_case(b"TYPE")
+                    && t.contains(&b'=')
+                    && !t.iter().any(|b| matches!(b, b':' | b';'))
+            });
             match existing {
                 Some(i) => {
                     let t = &mut self.tokens[i + 1];
