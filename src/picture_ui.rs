@@ -81,9 +81,12 @@ pub fn crop_dialog<'a>(p: &'a Pending) -> Element<'a, Message> {
         .spacing(sp.space_s)
         .align_x(Alignment::Center)
         .push(
-            widget::image(p.preview.clone())
-                .width(Length::Fixed(256.0))
-                .height(Length::Fixed(256.0)),
+            container(
+                widget::image(p.preview.clone())
+                    .width(Length::Fixed(256.0))
+                    .height(Length::Fixed(256.0)),
+            )
+            .center_x(Length::Fill),
         )
         .push(
             row::with_capacity(2)

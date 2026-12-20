@@ -293,4 +293,80 @@ if want refused; then
     stop_app
 fi
 
+# ---- picture: choose a file, place the square, use it; then remove it
+if want picture; then
+    UID7=rig-local-00004
+    python3 -I - "$WORK/pic.png" <<'PY'
+import struct, sys, zlib
+w, h = 600, 300
+rows = b"".join(b"\x00" + b"".join(bytes((int(255 * x / w), 80, int(255 * y / h))) for x in range(w)) for y in range(h))
+def chunk(t, d):
+    c = struct.pack(">I", len(d)) + t + d
+    return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+PY
+    card $BOOK $UID7 > "$WORK/before.vcf"
+    LOG=$WORK/app-pic.log
+    app_start "$LOG" CONTACTS_TEST_PICTURE="$WORK/pic.png" -- show $BOOK $UID7
+    wait_state "$LOG" 'selected=true' 40 || bad "no list"
+    sleep 0.6
+    chord ctrl e
+    expect 'edit=open' "the form opens"
+    for _ in 1 2; do chord shift Tab; done
+    keys Return
+    sleep 1.5
+    shotn 15-crop
+    tab 2
+    keys Return
+    sleep 1.5
+    shotn 16-picture-chosen
+    chord ctrl s
+    expect 'edit=none notice=none drafts=0' "the picture saves" 25
+    card $BOOK $UID7 > "$WORK/after.vcf"
+    changed=$(changed_lines "$WORK/before.vcf" "$WORK/after.vcf")
+    check "no line but the picture changed (got: $changed)" bash -c "! echo '$changed' | grep -qE '(^| )(FN|N|TEL|EMAIL|ORG|NOTE|CATEGORIES|UID)( |$)'"
+    size=$(grep -c . "$WORK/after.vcf")
+    pic=$(python3 -I - "$WORK/after.vcf" "$RIG" <<'PY'
+import base64, glob, os, re, sys
+t = open(sys.argv[1]).read().replace("\r", "").replace("\n ", "")
+line = next((l for l in t.split("\n") if l.startswith("PHOTO")), "")
+m = re.search(r":([A-Za-z0-9+/=]{100,})$", line)
+if m:
+    d = base64.b64decode(m.group(1))
+else:
+    name = line.rsplit("/", 1)[-1]
+    files = glob.glob(os.path.join(sys.argv[2], "**", name), recursive=True)
+    d = open(files[0], "rb").read() if files else b""
+kind = "jpeg" if d[:2] == b"\xff\xd8" else "png" if d[:4] == b"\x89PNG" else "other"
+w = h = 0
+if kind == "jpeg":
+    i = 2
+    while i < len(d):
+        if d[i] != 0xFF:
+            break
+        mk = d[i + 1]
+        n = int.from_bytes(d[i + 2:i + 4], "big")
+        if mk in (0xC0, 0xC2):
+            h = int.from_bytes(d[i + 5:i + 7], "big")
+            w = int.from_bytes(d[i + 7:i + 9], "big")
+            break
+        i += 2 + n
+print(kind, w, h, len(d))
+PY
+)
+    check "the stored picture is a square JPEG of at most 512 px (got: $pic)" bash -c "set -- $pic; [ \"\$1\" = jpeg ] && [ \"\$2\" = \"\$3\" ] && [ \"\$2\" -le 512 ] && [ \"\$2\" -ge 100 ]"
+    keys Return
+    expect 'edit=open' "the form opens again"
+    for _ in 1 2; do chord shift Tab; done
+    keys Return
+    expect 'edit=open' "remove picture"
+    sleep 0.5
+    shotn 17-picture-removed
+    chord ctrl s
+    expect 'edit=none notice=none drafts=0' "the removal saves" 25
+    card $BOOK $UID7 > "$WORK/after2.vcf"
+    check "the card has no picture again" bash -c "! grep -q '^PHOTO' '$WORK/after2.vcf'"
+    stop_app
+fi
+
 [ "$FAILS" = 0 ] && gsay "all $PASS checks passed" || { gsay "$FAILS failed, $PASS passed"; exit 1; }
