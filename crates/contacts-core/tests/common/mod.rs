@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+pub mod cards;
+pub mod edit;
 use std::path::PathBuf;
 
 pub fn fixture_dir() -> PathBuf {

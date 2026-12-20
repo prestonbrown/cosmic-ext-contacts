@@ -51,13 +51,13 @@ pub struct Label {
 }
 
 impl Label {
-    fn known(name: &str) -> Label {
+    pub fn known(name: &str) -> Label {
         Label {
             name: name.to_string(),
             custom: false,
         }
     }
-    fn custom(name: &str) -> Label {
+    pub fn custom(name: &str) -> Label {
         Label {
             name: name.to_string(),
             custom: true,
@@ -86,6 +86,13 @@ pub struct Address {
 impl Address {
     pub fn is_empty(&self) -> bool {
         self.parts().iter().all(|p| p.is_empty())
+    }
+    pub(crate) fn parts_for_key(&self) -> String {
+        self.parts()
+            .iter()
+            .map(|p| p.trim().replace("\r\n", "\n"))
+            .collect::<Vec<_>>()
+            .join("\u{1f}")
     }
     fn parts(&self) -> [&str; 7] {
         [
@@ -226,6 +233,28 @@ pub enum Photo {
     Location(String),
 }
 
+/// Which document line each part of the contact was read from, so an edit can find the lines it must change.
+/// The `phones`, `emails`, ... lists run parallel to the contact's lists of the same name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lines {
+    pub name: Option<usize>,
+    pub full_name: Option<usize>,
+    pub organization: Option<usize>,
+    pub title: Option<usize>,
+    pub role: Option<usize>,
+    pub birthday: Option<usize>,
+    pub nicknames: Vec<usize>,
+    pub notes: Vec<usize>,
+    pub categories: Vec<usize>,
+    pub phones: Vec<usize>,
+    pub emails: Vec<usize>,
+    pub addresses: Vec<usize>,
+    pub urls: Vec<usize>,
+    pub dates: Vec<usize>,
+    pub related: Vec<usize>,
+    pub photos: Vec<usize>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Contact {
     pub uid: String,
@@ -251,6 +280,7 @@ pub struct Contact {
     pub members: Vec<Member>,
     pub photo: Option<Photo>,
     pub revision: String,
+    pub lines: Lines,
 }
 
 impl Contact {
@@ -268,6 +298,7 @@ fn apple_label(text: &str) -> Option<String> {
         "workfax" => "work fax".into(),
         "otherfax" => "other fax".into(),
         "homepage" => "home page".into(),
+        "domesticpartner" => "domestic partner".into(),
         other => other.to_string(),
     })
 }
@@ -287,6 +318,22 @@ enum Field {
     Email,
     Other,
 }
+
+/// TYPE words that say nothing about which kind of entry a line is.
+pub(crate) const NON_LABEL_TYPES: [&str; 12] = [
+    "pref",
+    "internet",
+    "voice",
+    "msg",
+    "text",
+    "textphone",
+    "video",
+    "pcs",
+    "bbs",
+    "modem",
+    "car",
+    "isdn",
+];
 
 /// The label a TYPE list implies. Words that say nothing about the kind of entry (`internet`, `voice`) are skipped.
 fn label_from_types(types: &[String], field: Field) -> Label {
@@ -317,20 +364,7 @@ fn label_from_types(types: &[String], field: Field) -> Label {
             return Label::known(w);
         }
     }
-    let skip = [
-        "pref",
-        "internet",
-        "voice",
-        "msg",
-        "text",
-        "textphone",
-        "video",
-        "pcs",
-        "bbs",
-        "modem",
-        "car",
-        "isdn",
-    ];
+    let skip = NON_LABEL_TYPES;
     match types.iter().find(|t| !skip.contains(&t.as_str())) {
         Some(t) if field != Field::Phone || t != "x-custom" => Label::custom(t),
         _ => Label::default(),
@@ -370,11 +404,14 @@ fn strip_scheme<'a>(v: &'a str, scheme: &str) -> &'a str {
 
 /// `tel:+1-555-0180;ext=12` reads `+1-555-0180 x12`.
 fn phone_value(p: &Prop<'_>) -> String {
-    let t = p.text();
-    let t = strip_scheme(t.trim(), "tel:");
+    let text = p.text();
+    let t = strip_scheme(text.trim(), "tel:");
+    let is_uri = t.len() != text.trim().len();
     match t.split_once(";ext=") {
-        Some((n, ext)) => format!("{n} x{ext}"),
-        None => t.split(';').next().unwrap_or("").to_string(),
+        Some((n, ext)) if is_uri => format!("{n} x{ext}"),
+        // Parameters of a tel: URI are not part of the number; in plain text a semicolon is.
+        None if is_uri => t.split(';').next().unwrap_or("").to_string(),
+        _ => t.to_string(),
     }
 }
 
@@ -467,6 +504,7 @@ fn email_address(text: &str) -> (String, String) {
 }
 
 struct EmailLine {
+    line: usize,
     entry: Labeled<String>,
     member_name: String,
     member_uid: Option<String>,
@@ -514,9 +552,13 @@ pub fn read(doc: &Document) -> Contact {
         let name = String::from_utf8_lossy(p.name).to_ascii_uppercase();
         match name.as_str() {
             "UID" if c.uid.is_empty() => c.uid = p.text().trim().to_string(),
-            "FN" if fn_text.is_empty() => fn_text = p.text().trim().to_string(),
+            "FN" if fn_text.is_empty() => {
+                fn_text = p.text().trim().to_string();
+                c.lines.full_name = Some(line);
+            }
             "N" if c.name == NameParts::default() => {
                 let n = p.components();
+                c.lines.name = Some(line);
                 c.name = NameParts {
                     family: nth(&n, 0).into(),
                     given: nth(&n, 1).into(),
@@ -526,12 +568,14 @@ pub fn read(doc: &Document) -> Contact {
                 };
             }
             "NICKNAME" => {
+                c.lines.nicknames.push(line);
                 for n in p.list() {
                     push_unique(&mut c.nicknames, n);
                 }
             }
             "ORG" if c.organization.name.is_empty() => {
                 let o = p.components();
+                c.lines.organization = Some(line);
                 c.organization = Organization {
                     name: nth(&o, 0).into(),
                     units: o
@@ -542,11 +586,18 @@ pub fn read(doc: &Document) -> Contact {
                         .collect(),
                 };
             }
-            "TITLE" if c.title.is_empty() => c.title = p.text().trim().into(),
-            "ROLE" if c.role.is_empty() => c.role = p.text().trim().into(),
+            "TITLE" if c.title.is_empty() => {
+                c.title = p.text().trim().into();
+                c.lines.title = Some(line);
+            }
+            "ROLE" if c.role.is_empty() => {
+                c.role = p.text().trim().into();
+                c.lines.role = Some(line);
+            }
             "TEL" => {
                 let v = phone_value(p);
                 if !v.trim().is_empty() {
+                    c.lines.phones.push(line);
                     c.phones.push(Labeled {
                         value: v,
                         label: labeler.of(p, Field::Phone),
@@ -560,6 +611,7 @@ pub fn read(doc: &Document) -> Contact {
                     let text_of =
                         |k: &str| p.param(k).map(|u| String::from_utf8_lossy(u).into_owned());
                     emails.push(EmailLine {
+                        line,
                         entry: Labeled {
                             value: v,
                             label: labeler.of(p, Field::Email),
@@ -582,6 +634,7 @@ pub fn read(doc: &Document) -> Contact {
                     country: nth(&a, 6).into(),
                 };
                 if !adr.is_empty() {
+                    c.lines.addresses.push(line);
                     c.addresses.push(Labeled {
                         value: adr,
                         label: labeler.of(p, Field::Other),
@@ -592,6 +645,7 @@ pub fn read(doc: &Document) -> Contact {
             "URL" => {
                 let v = p.text().trim().to_string();
                 if !v.is_empty() {
+                    c.lines.urls.push(line);
                     c.urls.push(Labeled {
                         value: v,
                         label: labeler.of(p, Field::Other),
@@ -603,14 +657,18 @@ pub fn read(doc: &Document) -> Contact {
                 if c.birthday.is_none() {
                     c.birthday =
                         PartialDate::parse(&p.text(), p.param("X-APPLE-OMIT-YEAR").is_some());
+                    if c.birthday.is_some() {
+                        c.lines.birthday = Some(line);
+                    }
                 }
             }
             "ANNIVERSARY" | "X-EVOLUTION-ANNIVERSARY" => {
                 if let Some(d) = PartialDate::parse(&p.text(), false) {
+                    c.lines.dates.push(line);
                     c.dates.push(Labeled {
                         value: d,
                         label: Label::known("anniversary"),
-                        preferred: false,
+                        preferred,
                     });
                 }
             }
@@ -618,6 +676,7 @@ pub fn read(doc: &Document) -> Contact {
                 if let Some(d) =
                     PartialDate::parse(&p.text(), p.param("X-APPLE-OMIT-YEAR").is_some())
                 {
+                    c.lines.dates.push(line);
                     c.dates.push(Labeled {
                         value: d,
                         label: labeler.of(p, Field::Other),
@@ -628,6 +687,7 @@ pub fn read(doc: &Document) -> Contact {
             "X-ABRELATEDNAMES" | "RELATED" => {
                 let v = p.text().trim().to_string();
                 if !v.is_empty() {
+                    c.lines.related.push(line);
                     let is_uri = p
                         .param("VALUE")
                         .is_some_and(|x| x.eq_ignore_ascii_case(b"uri"))
@@ -654,13 +714,14 @@ pub fn read(doc: &Document) -> Contact {
                 let v = p.text().trim().to_string();
                 if !v.is_empty() {
                     let who = name.trim_start_matches("X-EVOLUTION-").to_lowercase();
+                    c.lines.related.push(line);
                     c.related.push(Labeled {
                         value: Related {
                             name: v,
                             reference: None,
                         },
                         label: Label::known(&who),
-                        preferred: false,
+                        preferred,
                     });
                 }
             }
@@ -703,6 +764,7 @@ pub fn read(doc: &Document) -> Contact {
             "NOTE" => {
                 let t = p.text();
                 if !t.trim().is_empty() {
+                    c.lines.notes.push(line);
                     if !c.notes.is_empty() {
                         c.notes.push('\n');
                     }
@@ -710,13 +772,19 @@ pub fn read(doc: &Document) -> Contact {
                 }
             }
             "CATEGORIES" => {
+                c.lines.categories.push(line);
                 for cat in p.list() {
                     if !c.categories.iter().any(|x| fold(x) == fold(&cat)) {
                         c.categories.push(cat);
                     }
                 }
             }
-            "PHOTO" if c.photo.is_none() => c.photo = photo_of(p, line),
+            "PHOTO" => {
+                c.lines.photos.push(line);
+                if c.photo.is_none() {
+                    c.photo = photo_of(p, line);
+                }
+            }
             "REV" if c.revision.is_empty() => c.revision = p.text().trim().into(),
             "KIND" => match p.text().trim().to_ascii_lowercase().as_str() {
                 "org" => show_as_company = true,
@@ -748,9 +816,11 @@ pub fn read(doc: &Document) -> Contact {
                 let a = p.components();
                 match nth(&a, 0) {
                     "vnd.android.cursor.item/nickname" => {
+                        c.lines.nicknames.push(line);
                         push_unique(&mut c.nicknames, nth(&a, 1).to_string())
                     }
                     "vnd.android.cursor.item/relation" if !nth(&a, 1).is_empty() => {
+                        c.lines.related.push(line);
                         c.related.push(Labeled {
                             value: Related {
                                 name: nth(&a, 1).to_string(),
@@ -766,17 +836,26 @@ pub fn read(doc: &Document) -> Contact {
                     "vnd.android.cursor.item/contact_event" => {
                         if let Some(d) = PartialDate::parse(nth(&a, 1), false) {
                             match nth(&a, 2) {
-                                "3" if c.birthday.is_none() => c.birthday = Some(d),
-                                "1" => c.dates.push(Labeled {
-                                    value: d,
-                                    label: Label::known("anniversary"),
-                                    preferred: false,
-                                }),
-                                "2" => c.dates.push(Labeled {
-                                    value: d,
-                                    label: Label::known("other"),
-                                    preferred: false,
-                                }),
+                                "3" if c.birthday.is_none() => {
+                                    c.lines.birthday = Some(line);
+                                    c.birthday = Some(d)
+                                }
+                                "1" => {
+                                    c.lines.dates.push(line);
+                                    c.dates.push(Labeled {
+                                        value: d,
+                                        label: Label::known("anniversary"),
+                                        preferred: false,
+                                    })
+                                }
+                                "2" => {
+                                    c.lines.dates.push(line);
+                                    c.dates.push(Labeled {
+                                        value: d,
+                                        label: Label::known("other"),
+                                        preferred: false,
+                                    })
+                                }
                                 _ => {}
                             }
                         }
@@ -814,6 +893,7 @@ pub fn read(doc: &Document) -> Contact {
             });
         }
     } else {
+        c.lines.emails = emails.iter().map(|e| e.line).collect();
         c.emails = emails.into_iter().map(|e| e.entry).collect();
     }
 
@@ -831,7 +911,7 @@ pub fn read(doc: &Document) -> Contact {
     c
 }
 
-fn join_name(n: &NameParts) -> String {
+pub(crate) fn join_name(n: &NameParts) -> String {
     [&n.prefix, &n.given, &n.additional, &n.family, &n.suffix]
         .iter()
         .filter(|s| !s.is_empty())
@@ -921,7 +1001,7 @@ pub fn photo_bytes(doc: &Document, photo: &Photo) -> Option<Vec<u8>> {
     codec::base64(v)
 }
 
-fn percent_decode(v: &[u8]) -> Vec<u8> {
+pub(crate) fn percent_decode(v: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(v.len());
     let mut i = 0;
     while i < v.len() {
