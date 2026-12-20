@@ -3,6 +3,7 @@
 pub mod actions;
 pub mod app;
 pub mod card;
+pub mod decide;
 pub mod fl;
 pub mod focus;
 pub mod guard;
