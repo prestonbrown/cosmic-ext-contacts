@@ -141,7 +141,7 @@ pub fn after_save(outcome: &SaveOutcome, combined: bool) -> Next {
             next(Keep(DraftState::Failed), Stay, Notice::DraftOnly, false)
         }
         SaveOutcome::Interrupted => {
-            next(Keep(DraftState::Saving), Close, Notice::Interrupted, false)
+            next(Keep(DraftState::Saving), Stay, Notice::Interrupted, false)
         }
     }
 }
@@ -191,6 +191,8 @@ pub const DRAFT_MAX_WAIT: Duration = Duration::from_millis(800);
 pub struct DraftTimer {
     first: Option<Instant>,
     last: Option<Instant>,
+    /// A tick that will look at the timer is on its way.
+    queued: bool,
 }
 
 impl DraftTimer {
@@ -214,7 +216,25 @@ impl DraftTimer {
     }
 
     pub fn written(&mut self) {
-        *self = DraftTimer::default();
+        *self = DraftTimer {
+            queued: self.queued,
+            ..DraftTimer::default()
+        };
+    }
+
+    /// When a tick has to be queued for a change that waits and has no tick on its way.
+    pub fn arm(&mut self) -> Option<Instant> {
+        if self.queued {
+            return None;
+        }
+        let due = self.due_at()?;
+        self.queued = true;
+        Some(due)
+    }
+
+    /// The queued tick arrived.
+    pub fn fired(&mut self) {
+        self.queued = false;
     }
 }
 
@@ -507,7 +527,7 @@ mod tests {
             (
                 SaveOutcome::Interrupted,
                 Keep(DraftState::Saving),
-                Close,
+                Stay,
                 Notice::Interrupted,
                 false,
             ),
@@ -734,5 +754,23 @@ mod tests {
             back(DeleteOutcome::Interrupted),
             AfterDelete::Back(Why::Failed)
         );
+    }
+
+    #[test]
+    fn a_waiting_change_gets_exactly_one_tick_until_it_arrives() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut t = DraftTimer::default();
+        assert_eq!(t.arm(), None, "nothing waits");
+        t.changed(t0);
+        assert_eq!(t.arm(), Some(t0 + ms(300)));
+        assert_eq!(t.arm(), None, "a tick is on its way");
+        t.changed(t0 + ms(100));
+        assert_eq!(t.arm(), None);
+        t.written();
+        assert_eq!(t.arm(), None, "the tick on its way still counts after a write");
+        t.fired();
+        t.changed(t0 + ms(5000));
+        assert_eq!(t.arm(), Some(t0 + ms(5300)));
     }
 }

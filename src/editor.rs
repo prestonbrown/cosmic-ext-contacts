@@ -139,6 +139,27 @@ pub struct Session {
     pub photo_preview: Option<cosmic::widget::image::Handle>,
 }
 
+/// The optional fields a form holds a value for.
+fn shown_of(f: &contacts_core::Form) -> HashSet<Opt> {
+    let mut shown = HashSet::new();
+    let mut add = |o: Opt, on: bool| {
+        if on {
+            shown.insert(o);
+        }
+    };
+    add(Opt::Nickname, !f.nicknames.is_empty());
+    add(
+        Opt::Company,
+        !f.organization.name.is_empty() || !f.organization.units.is_empty(),
+    );
+    add(Opt::Title, !f.title.is_empty());
+    add(Opt::Role, !f.role.is_empty());
+    add(Opt::Birthday, f.birthday.is_some());
+    add(Opt::Notes, !f.notes.is_empty());
+    add(Opt::Categories, !f.categories.is_empty());
+    shown
+}
+
 fn kind_slot(k: ListKind) -> usize {
     match k {
         ListKind::Phones => 0,
@@ -157,22 +178,7 @@ fn year_text(d: &PartialDate) -> YearText {
 impl Session {
     fn new(book: &str, uid: &str, is_new: bool, edit: Edit, original_text: String) -> Session {
         let f = &edit.form;
-        let mut shown = HashSet::new();
-        let mut add = |o: Opt, on: bool| {
-            if on {
-                shown.insert(o);
-            }
-        };
-        add(Opt::Nickname, !f.nicknames.is_empty());
-        add(
-            Opt::Company,
-            !f.organization.name.is_empty() || !f.organization.units.is_empty(),
-        );
-        add(Opt::Title, !f.title.is_empty());
-        add(Opt::Role, !f.role.is_empty());
-        add(Opt::Birthday, f.birthday.is_some());
-        add(Opt::Notes, !f.notes.is_empty());
-        add(Opt::Categories, !f.categories.is_empty());
+        let shown = shown_of(f);
         let company = !is_new && f.name == NameParts::default() && !f.organization.name.is_empty();
         let mut s = Session {
             book: book.to_string(),
@@ -240,6 +246,30 @@ impl Session {
         );
         s.timer.changed(Instant::now());
         s
+    }
+
+    /// Chooses the book a new contact is saved in. Returns the book it was in, when that changed.
+    pub fn set_book(&mut self, book: &str, now: Instant) -> Option<String> {
+        if !self.is_new || self.book == book {
+            return None;
+        }
+        self.timer.changed(now);
+        Some(std::mem::replace(&mut self.book, book.to_string()))
+    }
+
+    /// Puts the form on `newer`, the card as it is now, with `form` as merged with it, and shows what the merged form
+    /// holds: the notes, categories and years boxes are rebuilt from it.
+    pub fn rebase(&mut self, newer: &Card, form: contacts_core::Form, reader: &dyn PhotoReader) {
+        let mut e = Edit::begin(newer, reader);
+        e.form = form;
+        self.edit = e;
+        let f = &self.edit.form;
+        self.shown.extend(shown_of(f));
+        self.notes = text_editor::Content::with_text(&f.notes);
+        self.categories = f.categories.join(", ");
+        self.birthday_year = f.birthday.as_ref().map(year_text).unwrap_or_default();
+        self.date_years = f.dates.iter().map(|d| year_text(&d.value)).collect();
+        self.collect_extra_labels();
     }
 
     fn collect_extra_labels(&mut self) {
@@ -519,10 +549,16 @@ impl Session {
     fn remove_opt(&mut self, o: Opt) {
         let f = &mut self.edit.form;
         match o {
-            Opt::Nickname => f.nicknames.clear(),
+            Opt::Nickname => {
+                if !f.nicknames.is_empty() {
+                    f.nicknames.remove(0);
+                }
+            }
             Opt::Company => {
                 f.organization.name.clear();
-                f.organization.units.clear();
+                if !f.organization.units.is_empty() {
+                    f.organization.units.remove(0);
+                }
             }
             Opt::Title => f.title.clear(),
             Opt::Role => f.role.clear(),
@@ -824,5 +860,59 @@ mod tests {
             now(),
         );
         assert_eq!(s.edit.form.notes, "one\ntwo!");
+    }
+
+    const THEIRS: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Ann Placeholder\r\nN:Placeholder;Ann;;;\r\nTEL;TYPE=CELL:555 0100\r\nEMAIL;TYPE=WORK:ann@example.test\r\nNOTE:their note\r\nCATEGORIES:chess,work\r\nBDAY:1990-02-03\r\nX-ABDATE;TYPE=PREF:2001-05-06\r\nEND:VCARD\r\n";
+
+    #[test]
+    fn after_a_merge_the_boxes_show_the_merged_form() {
+        use cosmic::iced::widget::text_editor::{Action, Edit as TEdit, Motion};
+        let mut s = session();
+        s.apply(Op::Text(Text::Given, "Anna".into()), Instant::now());
+        let newer = Card::parse(THEIRS);
+        let merged = s.edit.merge(&newer, &NoPhotos);
+        assert!(merged.is_clean());
+        s.rebase(&newer, merged.form, &NoPhotos);
+        assert_eq!(s.notes.text().trim_end(), "their note");
+        assert_eq!(s.categories, "chess, work");
+        assert_eq!(s.birthday_year, "1990");
+        assert_eq!(s.date_years, ["2001"]);
+        assert!(s.is_shown(Opt::Categories) && s.is_shown(Opt::Birthday));
+        // Typing in the notes keeps their text.
+        s.apply(Op::Notes(Action::Move(Motion::DocumentEnd)), Instant::now());
+        s.apply(Op::Notes(Action::Edit(TEdit::Insert('!'))), Instant::now());
+        assert_eq!(s.edit.form.notes, "their note!");
+        // A year typed into their new dated entry is kept.
+        s.apply(Op::Year(DateOf::Entry(0), "2002".into()), Instant::now());
+        assert_eq!(s.edit.form.dates[0].value.year, Some(2002));
+        assert_eq!(s.date_years, ["2002"]);
+        // A category added to their list does not drop theirs.
+        s.apply(Op::Text(Text::Categories, format!("{}, book club", s.categories)), Instant::now());
+        assert_eq!(s.edit.form.categories, ["chess", "work", "book club"]);
+    }
+
+    #[test]
+    fn removing_the_nickname_field_removes_only_the_one_it_shows() {
+        let text = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u2\r\nFN:Bo Sample\r\nN:Sample;Bo;;;\r\nNICKNAME:Bobby,Bee\r\nORG:Example Co;Sales;East\r\nEND:VCARD\r\n";
+        let mut s = Session::begin("b", &Card::parse(text), text, &NoPhotos);
+        s.apply(Op::RemoveOpt(Opt::Nickname), Instant::now());
+        assert_eq!(s.edit.form.nicknames, ["Bee"]);
+        s.apply(Op::RemoveOpt(Opt::Company), Instant::now());
+        assert_eq!(s.edit.form.organization.name, "");
+        assert_eq!(s.edit.form.organization.units, ["East"]);
+    }
+
+    #[test]
+    fn choosing_another_book_for_a_new_contact_says_where_it_was() {
+        let mut s = Session::create("one");
+        let now = Instant::now();
+        assert_eq!(s.set_book("one", now), None);
+        assert!(!s.timer.pending());
+        assert_eq!(s.set_book("two", now), Some("one".to_string()));
+        assert_eq!(s.book, "two");
+        assert!(s.timer.pending());
+        let mut old = Session::begin("a", &Card::parse(CARD), CARD, &NoPhotos);
+        assert_eq!(old.set_book("b", now), None);
+        assert_eq!(old.book, "a");
     }
 }
