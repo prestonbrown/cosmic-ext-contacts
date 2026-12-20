@@ -365,7 +365,20 @@ impl Session {
         }
     }
 
+    /// A session on a bus the caller chose. The address must be explicit, outside `/run/user`, and either
+    /// inside a marked rig folder or a path that does not exist.
     fn with_config(config: Config, logs: Logs) -> Session {
+        let bus = config.bus_address.clone().expect("an explicit bus address");
+        let path = bus.strip_prefix("unix:path=").expect("a unix path bus");
+        assert!(!path.contains("/run/user/"), "the bus looks like the live one: {bus}");
+        let path = Path::new(path);
+        if path.exists() {
+            let rig_dir = path.parent().and_then(Path::parent).expect("a rig folder");
+            assert!(
+                rig_dir.join(".contacts-rig-scratch").is_file(),
+                "the bus is not inside a marked rig folder: {bus}"
+            );
+        }
         Session {
             handle: eds::start(config),
             model: Model::default(),

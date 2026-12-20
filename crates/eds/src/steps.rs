@@ -155,6 +155,8 @@ pub enum Action<O> {
     /// Remove a card by UID.
     Remove(String),
     Refresh,
+    /// Read the book's `Online` property.
+    Online,
     Done(O),
 }
 
@@ -166,6 +168,7 @@ pub enum Input {
     /// The reply to a write call; `Err` holds a short code.
     Replied(Result<(), String>),
     Refreshed(Refreshed),
+    Online(bool),
 }
 
 /// Every property line of a card, unfolded, with its parameters sorted, and the lines ordered by property
@@ -619,6 +622,7 @@ enum DeletePhase {
     ReadFirst,
     Removing,
     ReadAfter,
+    CheckOnline,
 }
 
 /// Deleting one card the user has seen. Never queued: a remote book is refreshed first and must be
@@ -689,7 +693,14 @@ impl DeleteJob {
                 self.phase = DeletePhase::ReadAfter;
                 Read
             }
+            // A book that went offline in between only queued the removal.
+            (DeletePhase::ReadAfter, Input::Card(Ok(None))) if self.remote => {
+                self.phase = DeletePhase::CheckOnline;
+                Online
+            }
             (DeletePhase::ReadAfter, Input::Card(Ok(None))) => Done(DeleteOutcome::Deleted),
+            (DeletePhase::CheckOnline, Input::Online(true)) => Done(DeleteOutcome::Deleted),
+            (DeletePhase::CheckOnline, Input::Online(false)) => failed("went-offline".into()),
             (DeletePhase::ReadAfter, Input::Card(Ok(Some(_)))) => failed(
                 self.error
                     .clone()
@@ -1516,8 +1527,9 @@ mod tests {
             Action::Remove("u1".into())
         );
         assert_eq!(j.step(Input::Replied(Ok(()))), Action::Read);
+        assert_eq!(j.step(Input::Card(Ok(None))), Action::Online);
         assert_eq!(
-            j.step(Input::Card(Ok(None))),
+            j.step(Input::Online(true)),
             Action::Done(DeleteOutcome::Deleted)
         );
     }
@@ -1530,6 +1542,21 @@ mod tests {
         assert_eq!(
             j.step(found(newer.clone())),
             Action::Done(DeleteOutcome::Changed { newer })
+        );
+    }
+
+    #[test]
+    fn a_removal_made_while_the_book_went_offline_is_not_reported_deleted() {
+        let (mut j, _) = delete(true);
+        j.step(clean());
+        j.step(found(card(Some("v1"), "111")));
+        assert_eq!(j.step(Input::Replied(Ok(()))), Action::Read);
+        assert_eq!(j.step(Input::Card(Ok(None))), Action::Online);
+        assert_eq!(
+            j.step(Input::Online(false)),
+            Action::Done(DeleteOutcome::Failed {
+                reason: "went-offline".into()
+            })
         );
     }
 

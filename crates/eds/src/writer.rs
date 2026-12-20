@@ -23,8 +23,10 @@ use crate::steps::{
 use crate::worker::{Link, Shared, list_sources};
 
 const BOOK_IFACE: &str = "org.gnome.evolution.dataserver.AddressBook";
-/// How long to wait for the trailing signals of a refresh after its call returned.
+/// How long to wait for the end of a refresh while the book is offline.
 const SIGNAL_GRACE: Duration = Duration::from_millis(1500);
+/// How long after the empty `Progress` a late `Error` signal can still arrive.
+const ERROR_GRACE: Duration = Duration::from_millis(200);
 const POLL: Duration = Duration::from_millis(100);
 
 /// The answer of a request that was cut short because the worker stopped.
@@ -127,6 +129,8 @@ impl WriteReq {
         let reason = reason.to_string();
         match self {
             WriteReq::Read { reply, .. } => reply.send(Err(reason)),
+            // Nothing was sent, and a verify has not learned anything: the book is only closed for now.
+            WriteReq::Save(s) if s.verify => s.reply.send(SaveOutcome::Unknown { reason }),
             WriteReq::Save(s) => s.reply.send(SaveOutcome::NotSaved { reason }),
             WriteReq::Delete { reply, .. } => reply.send(DeleteOutcome::Failed { reason }),
             WriteReq::Refresh { reply, .. } => reply.send(Refreshed {
@@ -219,7 +223,17 @@ impl Env {
                 } else {
                     SaveJob::start(s.original, s.edited, s.uid.clone(), remote, s.matcher)
                 };
-                let out = self.drive(&s.book, &s.uid, first, |i| job.step(i)).await;
+                let out = self
+                    .drive(
+                        &s.book,
+                        &s.uid,
+                        first,
+                        |i| job.step(i),
+                        || SaveOutcome::Unknown {
+                            reason: "matcher-panicked".into(),
+                        },
+                    )
+                    .await;
                 self.log.line(&format!(
                     "save finished outcome={} ms={}",
                     save_word(&out),
@@ -235,7 +249,17 @@ impl Env {
             } => {
                 let remote = self.link(&book).is_some_and(|(_, l)| l.remote);
                 let (mut job, first) = DeleteJob::start(seen, uid.clone(), remote);
-                let out = self.drive(&book, &uid, first, |i| job.step(i)).await;
+                let out = self
+                    .drive(
+                        &book,
+                        &uid,
+                        first,
+                        |i| job.step(i),
+                        || DeleteOutcome::Failed {
+                            reason: "panicked".into(),
+                        },
+                    )
+                    .await;
                 self.log.line(&format!(
                     "delete finished ok={} ms={}",
                     matches!(out, DeleteOutcome::Deleted | DeleteOutcome::AlreadyGone),
@@ -253,6 +277,7 @@ impl Env {
         uid: &str,
         mut action: Action<O>,
         mut step: impl FnMut(Input) -> Action<O>,
+        panicked: impl Fn() -> O,
     ) -> O {
         loop {
             let input = match action {
@@ -262,8 +287,13 @@ impl Env {
                 Action::Modify(c) => Input::Replied(self.write(book, CardWrite::Modify(&c)).await),
                 Action::Remove(u) => Input::Replied(self.write(book, CardWrite::Remove(&u)).await),
                 Action::Refresh => Input::Refreshed(self.refresh(book).await),
+                Action::Online => Input::Online(self.online(book).await),
             };
-            action = step(input);
+            // The caller's matcher runs inside `step`; a panic in it must not end the worker.
+            action = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(input))) {
+                Ok(next) => next,
+                Err(_) => return panicked(),
+            };
         }
     }
 
@@ -350,23 +380,26 @@ impl Env {
         )
         .await;
         let returned = r.is_ok();
-        // The progress signals may arrive just after the reply.
-        let grace = Instant::now() + SIGNAL_GRACE;
-        while returned && Instant::now() < grace && !self.watch(book).progress_empty {
+        // `Refresh` returns when the sync is scheduled. The sync ends with an empty `Progress`, which a slow
+        // server sends long after; while the book is offline nothing is coming, so the wait is short.
+        while returned && !self.watch(book).progress_empty {
+            let limit = if self.is_online(book) {
+                self.cfg.write_timeout
+            } else {
+                SIGNAL_GRACE
+            };
+            if t.elapsed() >= limit {
+                break;
+            }
             Timer::after(POLL / 4).await;
         }
-        let watch = self.watch(book);
-        let online = get_property::<bool>(
-            &conn,
-            &link.name,
-            &link.path,
-            BOOK_IFACE,
-            "Online",
-            self.cfg.call_timeout,
-        )
-        .await
-        .unwrap_or(false);
+        // EDS sends `Error` just after the empty `Progress`.
+        if returned && self.watch(book).progress_empty {
+            Timer::after(ERROR_GRACE).await;
+        }
+        let online = self.online(book).await;
         let connection = self.connection_status(&conn, book).await;
+        let watch = self.watch(book);
         let clean = is_clean(returned, watch, online, &connection);
         let rejected = is_rejected(returned, watch, online, &connection);
         self.log.line(&format!(
@@ -381,6 +414,31 @@ impl Env {
             online,
             rejected,
         }
+    }
+
+    /// The book's `Online` property, read fresh.
+    async fn online(&self, book: &str) -> bool {
+        let Some((conn, link)) = self.link(book) else {
+            return false;
+        };
+        get_property::<bool>(
+            &conn,
+            &link.name,
+            &link.path,
+            BOOK_IFACE,
+            "Online",
+            self.cfg.call_timeout,
+        )
+        .await
+        .unwrap_or(false)
+    }
+
+    fn is_online(&self, book: &str) -> bool {
+        self.shared
+            .borrow()
+            .books
+            .get(book)
+            .is_some_and(|e| e.online)
     }
 
     fn watch(&self, book: &str) -> RefreshWatch {
