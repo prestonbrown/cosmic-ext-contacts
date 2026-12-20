@@ -19,16 +19,20 @@
 #       --photos N  the first N of the local cards carry a made-up picture (default 0)
 #       --dav N     cards in the writable CardDAV book (default 12)
 #       --ro N      cards in the read-only CardDAV book (default 3)
+#       --proxy     point the "dav" book at a port nothing listens on yet (RIG_PROXY_PORT in ports.env); the
+#                   test starts a forwarding proxy there that can refuse, delay or cut requests
 #       --no-eds    leave out EDS's bus service files (EDS "not installed"); `ctl install-eds` adds them
 #   test-eds.sh env DIR                the scratch folder's environment as VAR=value lines
 #   test-eds.sh ctl DIR COMMAND        eds-stop (SIGTERM), eds-kill (SIGKILL), factory-kill, install-eds,
 #                                      radicale-stop|radicale-start open|locked, pids
+#   test-eds.sh ctl DIR network up|down  tell EDS the network is up or down (a stand-in portal answers)
 #   test-eds.sh ctl DIR exec PROGRAM ARGS...   run a program in a started rig's environment
 #   test-eds.sh stop DIR               stop every process by pid and delete the scratch folder
 #   test-eds.sh run [start options] -- PROGRAM ARGS...
 #                                      start, run PROGRAM with the private environment, stop.
 #                                      Example: test-eds.sh run -- busctl --user list
-#   test-eds.sh test [cargo test args] the EDS crate's rig tests (each starts its own rig)
+#   test-eds.sh test [cargo test args] the EDS crate's rig tests (each starts its own rig): the read tests one
+#                                      at a time, then the write tests (WRITE_TEST_THREADS, default 6) side by side
 #
 # The scratch folder must be named contacts-rig-* and carry a marker file; every command checks that
 # HOME and every XDG folder are inside it. Missing EDS, D-Bus, Python with gi or Radicale fails with
@@ -128,6 +132,8 @@ GVFS_DISABLE_FUSE=1
 NO_AT_BRIDGE=1
 LANG=C.UTF-8
 EOF
+    # With network control, EDS asks the stand-in portal (rig-network.py) whether the network is up.
+    [ -f "$d/net-state" ] && printf "GIO_USE_PORTALS=1\nGIO_USE_PROXY_RESOLVER=dummy\n"
     [ -f "$d/ports.env" ] && cat "$d/ports.env"
     true
 }
@@ -253,6 +259,16 @@ start_radicale() { # DIR NAME
     die "radicale $n did not start; see $d/radicale-$n/log"
 }
 
+# The stand-in network monitor. `ctl DIR network up|down` changes the answer.
+start_network() {
+    local d=$1
+    nohup setsid env -i PATH="$PATH" HOME="$d/home" XDG_RUNTIME_DIR="$d/run" LANG=C.UTF-8 \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$d/run/bus" \
+        python3 -I "$HERE/rig-network.py" "$d/net-state" >>"$d/network.log" 2>&1 </dev/null &
+    echo $! >"$d/pids/network"
+    sleep 0.3
+}
+
 free_port() { python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 
 # ---------------------------------------------------------------------------------------------
@@ -301,13 +317,14 @@ EOF
 }
 
 cmd_start() {
-    local local_n=12 dav_n=12 ro_n=3 locked_n=1 no_eds=0 photos_n=0
+    local local_n=12 dav_n=12 ro_n=3 locked_n=1 no_eds=0 photos_n=0 proxy=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --local) local_n=$2; shift 2 ;;
             --photos) photos_n=$2; shift 2 ;;
             --dav) dav_n=$2; shift 2 ;;
             --ro) ro_n=$2; shift 2 ;;
+            --proxy) proxy=1; shift ;;
             --no-eds) no_eds=1; shift ;;
             *) die "unknown start option $1" ;;
         esac
@@ -328,6 +345,7 @@ cmd_start() {
     {
         echo "RIG_RADICALE_OPEN_PORT=$(free_port)"
         echo "RIG_RADICALE_LOCKED_PORT=$(free_port)"
+        [ "$proxy" = 1 ] && echo "RIG_PROXY_PORT=$(free_port)"
         echo "RIG_LOCAL_CARDS=$((local_n + 4))"
         echo "RIG_DAV_CARDS=$dav_n"
         echo "RIG_RO_CARDS=$ro_n"
@@ -367,7 +385,9 @@ EOF
     export XDG_CONFIG_HOME=$d/config
     printf '[Data Source]\nDisplayName=Rig account\nEnabled=true\n' >"$d/config/evolution/sources/rig-acct.source"
     printf '[Data Source]\nDisplayName=Locked account\nEnabled=true\n' >"$d/config/evolution/sources/rig-locked-acct.source"
-    source_dav rig-dav "Writable" rig-acct "$open_port" /u/book/ none ""
+    local dav_port=$open_port
+    if [ "$proxy" = 1 ]; then dav_port=$(grep PROXY_PORT "$d/ports.env" | cut -d= -f2); fi
+    source_dav rig-dav "Writable" rig-acct "$dav_port" /u/book/ none ""
     source_dav rig-ro "Read only" rig-acct "$open_port" /u/ro/ none ""
     source_dav rig-locked "Locked" rig-locked-acct "$locked_port" /u/book/ none ""
 
@@ -387,6 +407,8 @@ EOF
     python3 -I "$HERE/rig-cards.py" dav "$d/radicale-open/data/collection-root/u/ro" "$ro_n" rig-ro
     python3 -I "$HERE/rig-cards.py" dav "$d/radicale-locked/data/collection-root/u/book" "$locked_n" rig-locked
 
+    echo up >"$d/net-state"
+
     # The bus, started with the private environment only.
     local args=()
     while IFS= read -r line; do args+=("$line"); done < <(env_lines "$d")
@@ -399,6 +421,7 @@ EOF
 
     start_radicale "$d" open
     start_radicale "$d" locked
+    if [ "$no_eds" = 0 ]; then start_network "$d"; fi
 
     # Seed the local book; this also leaves EDS running (warm).
     if [ "$no_eds" = 0 ]; then
@@ -432,6 +455,7 @@ cmd_ctl() {
         radicale-start) start_radicale "$d" "$2" ;;
         exec) shift; run_in_env "$d" "$@" ;;
         install-eds) write_services "$d" ;;
+        network) echo "$2" >"$d/net-state" ;;
         pids)
             local f
             for f in "$d"/pids/*; do echo "$(basename "$f") $(cat "$f")"; done
@@ -481,7 +505,11 @@ cmd_test() {
     check_tools
     cd "$REPO"
     # cargo and the rigs it starts keep the real HOME; every rig makes its own scratch folder.
-    exec cargo test -p eds --features rig --test rig "$@" -- --test-threads=1
+    # The read tests measure timing and run one at a time; the write tests each have their own EDS
+    # and run side by side.
+    cargo test -p eds --features rig --test rig "$@" -- --test-threads=1
+    cargo test -p eds --features rig --test write_rig "$@" -- --test-threads="${WRITE_TEST_THREADS:-6}"
+    cargo test -p eds --features rig --test write_review "$@" -- --test-threads="${WRITE_TEST_THREADS:-6}"
 }
 
 case "${1:-}" in

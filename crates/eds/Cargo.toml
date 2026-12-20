@@ -20,3 +20,11 @@ futures-lite = "2"
 [[test]]
 name = "rig"
 required-features = ["rig"]
+
+[[test]]
+name = "write_rig"
+required-features = ["rig"]
+
+[[test]]
+name = "write_review"
+required-features = ["rig"]

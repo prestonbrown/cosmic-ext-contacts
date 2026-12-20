@@ -17,6 +17,7 @@ use crate::event::{Book, CardBatch, Event, Status, Unavailable};
 use crate::log::Log;
 use crate::mirror::Mirror;
 use crate::source::{BookSource, RawSource, address_books};
+use crate::steps::{RefreshWatch, is_put_refusal};
 use crate::{Command, Config};
 
 const SOURCES_PREFIX: &str = "org.gnome.evolution.dataserver.Sources";
@@ -37,15 +38,31 @@ const NOTIFY_INITIAL: u32 = 1;
 
 /// The worker's state that outlives one connection: what the caller has been told.
 #[derive(Default)]
-struct Shared {
-    books: HashMap<String, BookEntry>,
+pub(crate) struct Shared {
+    pub(crate) books: HashMap<String, BookEntry>,
     mirrors: HashMap<String, Mirror>,
+    /// The current connection and the registry's name on it, for the write tasks that outlive a session.
+    pub(crate) conn: Option<Connection>,
+    pub(crate) sources_name: String,
+    pub(crate) writers: HashMap<String, Sender<crate::writer::WriteReq>>,
 }
 
-struct BookEntry {
-    src: BookSource,
+/// Where an open book lives on the bus.
+#[derive(Clone)]
+pub(crate) struct Link {
+    pub(crate) name: String,
+    pub(crate) path: String,
+    /// False for the book on this computer.
+    pub(crate) remote: bool,
+}
+
+pub(crate) struct BookEntry {
+    pub(crate) src: BookSource,
+    /// Set while the book is open.
+    pub(crate) link: Option<Link>,
+    pub(crate) watch: RefreshWatch,
+    pub(crate) online: bool,
     writable: bool,
-    online: bool,
     opened: bool,
     loaded: bool,
     failed: bool,
@@ -56,6 +73,8 @@ impl BookEntry {
     fn new(src: BookSource) -> Self {
         BookEntry {
             src,
+            link: None,
+            watch: RefreshWatch::default(),
             writable: false,
             online: true,
             opened: false,
@@ -207,8 +226,12 @@ pub(crate) async fn run(
             },
             async {
                 while let Ok(c) = cmds.recv().await {
-                    if matches!(c, Command::Retry) {
-                        return;
+                    match c {
+                        Command::Retry => return,
+                        Command::Write(req) => {
+                            crate::writer::dispatch(ex, &cfg, &log, &shared, req)
+                        }
+                        Command::Refresh => {}
                     }
                 }
                 future::pending::<()>().await
@@ -242,17 +265,21 @@ async fn connect(cfg: &Config) -> Result<Connection, Failure> {
     Ok(built?)
 }
 
-async fn list_sources(ctx: &Ctx, sources_name: &str) -> Result<Vec<RawSource>, Failure> {
-    let reply = ctx
-        .call(
-            sources_name,
-            SOURCES_PATH,
-            "org.freedesktop.DBus.ObjectManager",
-            "GetManagedObjects",
-            &(),
-            ctx.cfg.call_timeout,
-        )
-        .await?;
+pub(crate) async fn list_sources(
+    conn: &Connection,
+    sources_name: &str,
+    limit: Duration,
+) -> Result<Vec<RawSource>, Failure> {
+    let reply = call(
+        conn,
+        sources_name,
+        SOURCES_PATH,
+        "org.freedesktop.DBus.ObjectManager",
+        "GetManagedObjects",
+        &(),
+        limit,
+    )
+    .await?;
     type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
     let objects: Objects = reply.body().deserialize()?;
     let mut out = Vec::new();
@@ -331,9 +358,17 @@ async fn session(
         return Err(Unavailable::NotInstalled);
     };
     ctx.factory = books_name.into();
+    {
+        let mut sh = shared.borrow_mut();
+        sh.conn = Some(ctx.conn.clone());
+        sh.sources_name = sources_name.clone();
+        for e in sh.books.values_mut() {
+            e.link = None;
+        }
+    }
 
     // The first call starts EDS if it is not running.
-    let raws = match list_sources(&ctx, &sources_name).await {
+    let raws = match list_sources(&ctx.conn, &sources_name, cfg.call_timeout).await {
         Ok(r) => r,
         Err(f) => {
             log.line(&format!("source list failed code={}", f.code()));
@@ -410,7 +445,7 @@ async fn session(
             }
             Tick::Settled => {
                 dirty = None;
-                match list_sources(&ctx, &sources_name).await {
+                match list_sources(&ctx.conn, &sources_name, cfg.call_timeout).await {
                     Ok(raws) => apply_sources(&ctx, ex, &mut tasks, &raws),
                     Err(f) => {
                         log.line(&format!("source list failed code={}", f.code()));
@@ -419,11 +454,14 @@ async fn session(
                 }
             }
             Tick::Command(None) => future::pending::<()>().await,
+            Tick::Command(Some(Command::Write(req))) => {
+                crate::writer::dispatch(ex, cfg, log, shared, req);
+            }
             Tick::Command(Some(c)) => {
                 for t in tasks.values() {
                     let _ = t.cmds.try_send(match c {
                         Command::Refresh => BookCmd::Refresh,
-                        Command::Retry => BookCmd::Retry,
+                        _ => BookCmd::Retry,
                     });
                 }
             }
@@ -498,7 +536,9 @@ async fn book_loop(ctx: Ctx, uid: String, cmds: Receiver<BookCmd>) {
     let mut delay = ctx.cfg.retry_min;
     loop {
         let began = Instant::now();
-        match book_session(&ctx, &uid, &cmds).await {
+        let ended = book_session(&ctx, &uid, &cmds).await;
+        ctx.update(&uid, |e| e.link = None);
+        match ended {
             Ended::Stopped => return,
             Ended::NameLost => {
                 ctx.log.line("book service went away");
@@ -564,6 +604,12 @@ async fn book_session_inner(
         .await?;
     let writable: bool = get_property(&ctx.conn, &name, &path, BOOK_IFACE, "Writable", to).await?;
     let online: bool = get_property(&ctx.conn, &name, &path, BOOK_IFACE, "Online", to).await?;
+    let remote = ctx
+        .shared
+        .borrow()
+        .books
+        .get(uid)
+        .is_some_and(|e| e.src.backend != "local");
     let opened_ms = began.elapsed().as_millis();
 
     let owner = ctx.name_owner(&name).await?;
@@ -579,6 +625,14 @@ async fn book_session_inner(
         .member("PropertiesChanged")?
         .build();
     let mut props = MessageStream::for_match_rule(props_rule, &ctx.conn, None).await?;
+    let error_rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(owner.as_str())?
+        .path(path.as_str())?
+        .interface(BOOK_IFACE)?
+        .member("Error")?
+        .build();
+    let mut book_errors = MessageStream::for_match_rule(error_rule, &ctx.conn, None).await?;
 
     let reply = ctx
         .call(&name, &path, BOOK_IFACE, "GetView", &(MATCH_ALL,), to)
@@ -611,6 +665,11 @@ async fn book_session_inner(
     ctx.update(uid, |e| {
         e.writable = writable;
         e.online = online;
+        e.link = Some(Link {
+            name: name.clone(),
+            path: path.clone(),
+            remote,
+        });
         e.opened = true;
         e.loaded = false;
         e.failed = false;
@@ -626,6 +685,7 @@ async fn book_session_inner(
         Owner,
         Cmd(Option<BookCmd>),
         Props(Option<zbus::Result<Message>>),
+        BookError(Option<zbus::Result<Message>>),
         View(Option<zbus::Result<Message>>),
     }
     loop {
@@ -636,9 +696,12 @@ async fn book_session_inner(
             },
             future::or(
                 async { Got::Cmd(cmds.recv().await.ok()) },
-                future::or(async { Got::Props(props.next().await) }, async {
-                    Got::View(view.next().await)
-                }),
+                future::or(
+                    async { Got::Props(props.next().await) },
+                    future::or(async { Got::BookError(book_errors.next().await) }, async {
+                        Got::View(view.next().await)
+                    }),
+                ),
             ),
         )
         .await;
@@ -679,6 +742,15 @@ async fn book_session_inner(
                     });
                 }
             }
+            Got::BookError(Some(Ok(m))) => {
+                // Only a refused upload (400, 413, 415, 422) means the server was reached and said no to some card.
+                let text = m.body().deserialize::<String>().ok();
+                let rejection = text.as_deref().is_some_and(is_put_refusal);
+                ctx.log
+                    .line(&format!("book error signal http_rejection={rejection}"));
+                ctx.update(uid, |e| e.watch.record_error(text.as_deref()));
+            }
+            Got::BookError(_) => return Ok(Ended::NameLost),
             Got::Props(Some(Err(_))) | Got::View(Some(Err(_))) => return Ok(Ended::NameLost),
             Got::View(Some(Ok(msg))) => {
                 if let Some(code) = handle_view_message(ctx, uid, &msg, &mut cards_seen, began)? {
@@ -729,6 +801,16 @@ fn handle_view_message(
                 .or_default()
                 .remove(uids);
             send_cards(ctx, uid, Vec::new(), Vec::new(), removed);
+        }
+        "Progress" => {
+            let (percent, message): (u32, String) = body.deserialize()?;
+            ctx.log.line(&format!(
+                "view progress percent={percent} message_len={}",
+                message.len()
+            ));
+            if message.is_empty() {
+                ctx.update(uid, |e| e.watch.progress_empty = true);
+            }
         }
         "Complete" => {
             let (error, _): (String, String) = body.deserialize()?;
@@ -865,6 +947,7 @@ mod tests {
             account: "".into(),
             status: "".into(),
             needs_sign_in: false,
+            backend: "local".into(),
         };
         let mut e = BookEntry::new(src);
         assert_eq!(e.status(), Status::Loading);

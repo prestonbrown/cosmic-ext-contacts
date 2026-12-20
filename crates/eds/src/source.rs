@@ -24,6 +24,8 @@ pub struct BookSource {
     pub status: String,
     /// True when the book or one of its parents waits for a new sign-in.
     pub needs_sign_in: bool,
+    /// The backend that serves the book: "local", "carddav", "google" and so on.
+    pub backend: String,
 }
 
 /// A value from a key file section.
@@ -97,6 +99,9 @@ pub fn address_books(sources: &[RawSource]) -> Vec<BookSource> {
             account,
             status: s.status.clone(),
             needs_sign_in,
+            backend: key_value(&s.data, "Address Book", "BackendName")
+                .unwrap_or("")
+                .to_string(),
         });
     }
     out.sort_by(|a, b| a.uid.cmp(&b.uid));
