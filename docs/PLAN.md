@@ -58,7 +58,8 @@ the fail-on-conflict flag; there is no way to pass a flag. Creates go one card a
   `DeletedElsewhere`, `NotSaved { reason }` (nothing written; reason is a short error code),
   `Changed { newer }` (the card changed after editing began, or the server refused the write because it has a
   newer card: nothing of ours was written; merge with `newer`), `Unknown { reason }` (could not read back),
-  `Interrupted`. Every outcome except `Saved` keeps the draft.
+  `DraftOnly { reason }` (EDS's copy was removed and creating the card again left it nowhere: the draft is the
+  only copy), `Interrupted`. Every outcome except `Saved` keeps the draft.
 - `DeleteOutcome`: `Deleted`, `AlreadyGone`, `Changed { newer }`, `Offline`, `Failed { reason }`, `Interrupted`.
-- `steps::{SaveJob, DeleteJob, is_clean, is_rejected, same_card, etag_of}` are public and pure, for tests.
+- `steps::{SaveJob, DeleteJob, is_clean, is_rejected, same_card, etag_of, without_etag}` are public and pure, for tests.
 - Test rigs: `tools/test-eds.sh test` runs the read tests, then the write tests side by side (about 105 s).
