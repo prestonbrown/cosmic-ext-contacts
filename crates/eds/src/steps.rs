@@ -33,6 +33,9 @@ pub enum SaveOutcome {
     Changed { newer: String },
     /// The calls were made but the card could not be read back. Verify again later.
     Unknown { reason: String },
+    /// EDS's copy was removed and creating the card again did not leave it anywhere: the card is in neither
+    /// EDS nor (as far as can be told) on the server, and the draft is the only copy. `reason` is a short code.
+    DraftOnly { reason: String },
     /// The worker stopped first. The edit may or may not have been written; verify at the next start.
     Interrupted,
 }
@@ -61,8 +64,8 @@ pub struct Refreshed {
     /// The design's clean refresh (see [`is_clean`]).
     pub clean: bool,
     pub online: bool,
-    /// Not clean only because the server answered an upload with an HTTP error: the book is online and
-    /// connected, and every error signal was such an answer. The server was reached and said no.
+    /// Not clean only because the server refused uploads (see [`is_put_refusal`]): the book is online and
+    /// connected, and every error signal was such a refusal. It does not say which card.
     pub rejected: bool,
 }
 
@@ -80,7 +83,7 @@ pub struct RefreshWatch {
     pub progress_empty: bool,
     /// How many `Error` signals the book sent.
     pub errors: u32,
-    /// How many of them were a server's HTTP answer ("HTTP error code 400").
+    /// How many of them were a refused upload ([`is_put_refusal`]).
     pub rejections: u32,
 }
 
@@ -90,7 +93,49 @@ pub fn is_clean(returned: bool, watch: RefreshWatch, online: bool, connection: &
     returned && watch.progress_empty && watch.errors == 0 && online && connection == "connected"
 }
 
-/// The refresh was not clean only because the server refused uploads with HTTP answers.
+/// The text of an `Error` signal that says the server refused an upload with 400, 413, 415 or 422: "Failed to
+/// put data: HTTP error code 400". Any other text, in any language, is not a refusal.
+pub fn is_put_refusal(text: &str) -> bool {
+    if !text.contains("Failed to put data") {
+        return false;
+    }
+    let Some((_, tail)) = text.split_once("HTTP error code ") else {
+        return false;
+    };
+    let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok().is_some_and(is_refusal_status)
+}
+
+fn is_refusal_status(status: u16) -> bool {
+    matches!(status, 400 | 413 | 415 | 422)
+}
+
+/// True when the D-Bus error name of a create call carries a refusal status: the call's own answer, whatever
+/// the language. The name ends in `soup_2dsession_2derror_2dquark.Code400`.
+pub fn is_refusal_code(code: &str) -> bool {
+    code.split_once("soup_2dsession_2derror_2dquark.Code")
+        .and_then(|(_, n)| n.parse().ok())
+        .is_some_and(is_refusal_status)
+}
+
+/// True for errors that mean the book or EDS is going away or coming back, where waiting can help.
+pub fn is_transient(code: &str) -> bool {
+    code == "io"
+        || code == "timeout"
+        || [
+            "ServiceUnknown",
+            "NoReply",
+            "Disconnected",
+            "UnknownObject",
+            "UnknownMethod",
+            "UnknownInterface",
+            "NameHasNoOwner",
+        ]
+        .iter()
+        .any(|t| code.contains(t))
+}
+
+/// The refresh was not clean only because the server refused uploads.
 pub fn is_rejected(returned: bool, watch: RefreshWatch, online: bool, connection: &str) -> bool {
     returned
         && watch.progress_empty
@@ -123,7 +168,8 @@ pub enum Input {
     Refreshed(Refreshed),
 }
 
-/// Every property line of a card, unfolded, with its parameters sorted, and the lines sorted. EDS
+/// Every property line of a card, unfolded, with its parameters sorted, and the lines ordered by property
+/// name. Lines of one property keep their order: it is the order of phone numbers or addresses. EDS
 /// reorders parameters between the view and a direct read, so two texts of one card can differ.
 fn canonical(card: &str) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
@@ -153,8 +199,12 @@ fn canonical(card: &str) -> Vec<String> {
             *l = out;
         }
     }
-    lines.sort_unstable();
+    lines.sort_by(|a, b| property_name(a).cmp(property_name(b)));
     lines
+}
+
+fn property_name(line: &str) -> &str {
+    line.split([';', ':']).next().unwrap_or("")
 }
 
 /// True when the two texts are one card, apart from the order of lines and parameters.
@@ -221,7 +271,14 @@ enum Phase {
     ReadBack,
     Settling(String),
     ReadSettled,
-    RemovingCopy(String),
+    /// Removing EDS's queued copy of a new card; holds that copy.
+    RemovingQueued(String),
+    /// Creating the card again while online; holds the queued copy that was removed.
+    Recreating(String),
+    RecreateRefresh(String),
+    RecreateRead(String),
+    CutOffRefresh,
+    CutOffRead,
     ProbeRefresh,
     ProbeRead,
 }
@@ -248,6 +305,8 @@ pub struct SaveJob {
     matcher: Matcher,
     sent_etag: Option<String>,
     error: Option<String>,
+    /// What the last refresh found.
+    refreshed: Refreshed,
     phase: Phase,
 }
 
@@ -277,6 +336,11 @@ impl SaveJob {
             matcher,
             sent_etag,
             error: None,
+            refreshed: Refreshed {
+                clean: false,
+                online: false,
+                rejected: false,
+            },
             phase: if existing {
                 Phase::ReadFirst
             } else {
@@ -313,17 +377,52 @@ impl SaveJob {
         self.original.is_none()
     }
 
+    /// True when the card carries a different ETag than the one sent. A server book's card without any ETag
+    /// is not proof of the server.
+    fn etag_changed(&self, card: &str) -> bool {
+        let etag = etag_of(card);
+        if self.remote && etag.is_none() {
+            return false;
+        }
+        etag != self.sent_etag
+    }
+
     fn verdict(&self, found: Option<&str>) -> Verdict {
         let Some(card) = found else {
             return Verdict::Missing;
         };
-        let changed = etag_of(card) != self.sent_etag;
+        let changed = self.etag_changed(card);
         let present = (self.matcher)(&self.edited, card);
         match (changed, present) {
             (true, true) => Verdict::Saved,
             (true, false) => Verdict::Replaced,
             (false, true) => Verdict::SameWithEdit,
             (false, false) => Verdict::SameWithout,
+        }
+    }
+
+    fn unknown(&self) -> SaveOutcome {
+        SaveOutcome::Unknown {
+            reason: self
+                .error
+                .clone()
+                .unwrap_or_else(|| "not-confirmed".to_string()),
+        }
+    }
+
+    /// The card after it was removed from EDS's queue and created again online.
+    fn after_recreate(&mut self, found: Result<Option<String>, String>) -> Action<SaveOutcome> {
+        use Action::*;
+        match found {
+            Ok(Some(now)) if self.etag_changed(&now) => Done(SaveOutcome::Saved { card: now }),
+            Ok(Some(now)) => Done(SaveOutcome::WaitingToSync { card: now }),
+            Ok(None) => Done(SaveOutcome::DraftOnly {
+                reason: self
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "not-created".to_string()),
+            }),
+            Err(reason) => Done(SaveOutcome::DraftOnly { reason }),
         }
     }
 
@@ -344,6 +443,8 @@ impl SaveJob {
             (Phase::ReadFirst, Input::Card(Ok(Some(now)))) => {
                 if !self.is_original(&now) {
                     Done(SaveOutcome::Changed { newer: now })
+                } else if same_card(&now, &self.edited) {
+                    Done(SaveOutcome::Saved { card: now })
                 } else {
                     self.phase = Phase::Writing;
                     Modify(self.edited.clone())
@@ -357,6 +458,7 @@ impl SaveJob {
             (Phase::ReadBack, Input::Card(Err(reason))) => Done(SaveOutcome::Unknown { reason }),
             (Phase::ReadBack, Input::Card(Ok(found))) => self.read_back(found),
             (Phase::Settling(card), Input::Refreshed(r)) => {
+                self.refreshed = r;
                 if r.settled() {
                     self.phase = Phase::ReadSettled;
                     Read
@@ -366,20 +468,64 @@ impl SaveJob {
             }
             (Phase::ReadSettled, Input::Card(Err(reason))) => Done(SaveOutcome::Unknown { reason }),
             (Phase::ReadSettled, Input::Card(Ok(found))) => self.after_clean_refresh(found),
-            (Phase::RemovingCopy(card), Input::Replied(r)) => Done(SaveOutcome::RefusedByServer {
-                card,
-                local_copy_removed: r.is_ok(),
-            }),
+            (Phase::RemovingQueued(card), Input::Replied(Err(_))) => {
+                Done(SaveOutcome::WaitingToSync { card })
+            }
+            (Phase::RemovingQueued(card), Input::Replied(Ok(()))) => {
+                self.phase = Phase::Recreating(card);
+                Create(self.edited.clone())
+            }
+            (Phase::Recreating(card), Input::Replied(Ok(()))) => {
+                self.error = None;
+                self.phase = Phase::RecreateRead(card);
+                Read
+            }
+            (Phase::Recreating(card), Input::Replied(Err(code))) => {
+                if is_refusal_code(&code) {
+                    Done(SaveOutcome::RefusedByServer {
+                        card,
+                        local_copy_removed: true,
+                    })
+                } else {
+                    self.error = Some(code);
+                    self.phase = Phase::RecreateRefresh(card);
+                    Refresh
+                }
+            }
+            (Phase::RecreateRefresh(card), Input::Refreshed(_)) => {
+                self.phase = Phase::RecreateRead(card);
+                Read
+            }
+            (Phase::RecreateRead(_), Input::Card(found)) => self.after_recreate(found),
+            (Phase::CutOffRefresh, Input::Refreshed(r)) => {
+                self.refreshed = r;
+                self.phase = Phase::CutOffRead;
+                Read
+            }
+            (Phase::CutOffRead, Input::Card(Ok(Some(now)))) => {
+                if self.etag_changed(&now) {
+                    Done(SaveOutcome::Saved { card: now })
+                } else {
+                    Done(SaveOutcome::WaitingToSync { card: now })
+                }
+            }
+            (Phase::CutOffRead, Input::Card(Ok(None))) if self.refreshed.clean => {
+                Done(self.not_saved())
+            }
+            (Phase::CutOffRead, Input::Card(Ok(None))) => Done(self.unknown()),
+            (Phase::CutOffRead, Input::Card(Err(reason))) => Done(SaveOutcome::Unknown { reason }),
             (Phase::ProbeRefresh, Input::Refreshed(r)) => {
                 if r.clean {
                     self.phase = Phase::ProbeRead;
                     Read
+                } else if self.error.as_deref().is_some_and(is_transient) {
+                    Done(self.unknown())
                 } else {
                     Done(self.not_saved())
                 }
             }
             (Phase::ProbeRead, Input::Card(Ok(Some(now)))) => {
-                if etag_of(&now) != self.sent_etag && (self.matcher)(&self.edited, &now) {
+                if self.etag_changed(&now) && (self.matcher)(&self.edited, &now) {
                     Done(SaveOutcome::Saved { card: now })
                 } else if !self.is_original(&now) {
                     Done(SaveOutcome::Changed { newer: now })
@@ -396,6 +542,15 @@ impl SaveJob {
     fn read_back(&mut self, found: Option<String>) -> Action<SaveOutcome> {
         use Action::*;
         match self.verdict(found.as_deref()) {
+            // The call was cut off: the upload may still have happened.
+            Verdict::Missing
+                if self.is_new()
+                    && self.remote
+                    && self.error.as_deref().is_some_and(is_transient) =>
+            {
+                self.phase = Phase::CutOffRefresh;
+                Refresh
+            }
             Verdict::Missing if self.is_new() => Done(self.not_saved()),
             Verdict::Missing => Done(SaveOutcome::DeletedElsewhere),
             Verdict::Saved => Done(SaveOutcome::Saved {
@@ -431,14 +586,27 @@ impl SaveJob {
             Verdict::Replaced => Done(SaveOutcome::ReplacedByNewer {
                 newer: found.unwrap_or_default(),
             }),
-            Verdict::SameWithEdit if self.is_new() => {
+            // Only a queued card that has no ETag is asked about alone. The refusal in the refresh does not say
+            // which card it is about, so the card is removed and created again, and the answer is its own.
+            Verdict::SameWithEdit
+                if self.is_new() && self.refreshed.rejected && !self.refreshed.clean =>
+            {
                 let card = found.unwrap_or_default();
-                self.phase = Phase::RemovingCopy(card);
+                if etag_of(&card).is_some() {
+                    return Done(SaveOutcome::Saved { card });
+                }
+                self.phase = Phase::RemovingQueued(card);
                 Remove(self.uid.clone())
             }
-            Verdict::SameWithEdit => Done(SaveOutcome::RefusedByServer {
+            Verdict::SameWithEdit if self.is_new() => Done(SaveOutcome::WaitingToSync {
+                card: found.unwrap_or_default(),
+            }),
+            Verdict::SameWithEdit if self.refreshed.clean => Done(SaveOutcome::RefusedByServer {
                 card: found.unwrap_or_default(),
                 local_copy_removed: false,
+            }),
+            Verdict::SameWithEdit => Done(SaveOutcome::WaitingToSync {
+                card: found.unwrap_or_default(),
             }),
             Verdict::SameWithout => Done(self.not_saved()),
         }
@@ -844,38 +1012,283 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_new_card_the_server_keeps_refusing_loses_its_local_copy() {
+    const REFUSED_400: &str =
+        "org.gnome.gtk.GDBus.UnmappedGError.Quark._e_2dsoup_2dsession_2derror_2dquark.Code400";
+    const REFUSED_503: &str =
+        "org.gnome.gtk.GDBus.UnmappedGError.Quark._e_2dsoup_2dsession_2derror_2dquark.Code503";
+
+    fn rejected() -> Input {
+        Input::Refreshed(Refreshed {
+            clean: false,
+            online: true,
+            rejected: true,
+        })
+    }
+
+    /// A new card that was queued offline, then a refresh in which the server refused uploads.
+    /// Returns the job at its `Remove` action.
+    fn queued_and_refused() -> (SaveJob, String) {
         let (mut j, _) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
         j.step(Input::Replied(Ok(())));
         let mine = card(None, "222");
         assert_eq!(j.step(found(mine.clone())), Action::Refresh);
-        assert_eq!(j.step(clean()), Action::Read);
+        assert_eq!(j.step(rejected()), Action::Read);
         assert_eq!(j.step(found(mine.clone())), Action::Remove("u1".into()));
+        (j, mine)
+    }
+
+    #[test]
+    fn a_queued_new_card_is_removed_and_created_again_and_the_creates_refusal_is_its_own() {
+        let (mut j, mine) = queued_and_refused();
         assert_eq!(
-            done(j.step(Input::Replied(Ok(())))),
+            j.step(Input::Replied(Ok(()))),
+            Action::Create(card(None, "222"))
+        );
+        assert_eq!(
+            done(j.step(Input::Replied(Err(REFUSED_400.into())))),
             SaveOutcome::RefusedByServer {
-                card: mine.clone(),
+                card: mine,
                 local_copy_removed: true
             }
         );
     }
 
     #[test]
-    fn a_refused_new_card_whose_local_copy_cannot_be_removed_says_so() {
+    fn a_queued_card_the_server_accepts_when_asked_alone_is_saved_though_another_was_refused() {
+        let (mut j, _) = queued_and_refused();
+        j.step(Input::Replied(Ok(())));
+        assert_eq!(j.step(Input::Replied(Ok(()))), Action::Read);
+        let now = card(Some("e1"), "222");
+        assert_eq!(
+            done(j.step(found(now.clone()))),
+            SaveOutcome::Saved { card: now }
+        );
+    }
+
+    #[test]
+    fn a_remove_that_fails_leaves_the_card_waiting() {
+        let (mut j, mine) = queued_and_refused();
+        assert_eq!(
+            done(j.step(Input::Replied(Err("busy".into())))),
+            SaveOutcome::WaitingToSync { card: mine }
+        );
+    }
+
+    #[test]
+    fn a_create_after_the_remove_that_gets_a_temporary_status_is_not_called_refused() {
+        let (mut j, _) = queued_and_refused();
+        j.step(Input::Replied(Ok(())));
+        assert_eq!(
+            j.step(Input::Replied(Err(REFUSED_503.into()))),
+            Action::Refresh
+        );
+        assert_eq!(j.step(unclean()), Action::Read);
+        assert_eq!(
+            done(j.step(Input::Card(Ok(None)))),
+            SaveOutcome::DraftOnly {
+                reason: REFUSED_503.into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_create_after_the_remove_that_was_cut_off_but_reached_the_server_is_saved() {
+        let (mut j, _) = queued_and_refused();
+        j.step(Input::Replied(Ok(())));
+        assert_eq!(
+            j.step(Input::Replied(Err("NoReply".into()))),
+            Action::Refresh
+        );
+        assert_eq!(j.step(clean()), Action::Read);
+        let now = card(Some("e1"), "222");
+        assert_eq!(
+            done(j.step(found(now.clone()))),
+            SaveOutcome::Saved { card: now }
+        );
+    }
+
+    #[test]
+    fn a_create_after_the_remove_that_is_in_neither_place_says_the_draft_is_the_only_copy() {
+        let (mut j, _) = queued_and_refused();
+        j.step(Input::Replied(Ok(())));
+        assert_eq!(j.step(Input::Replied(Ok(()))), Action::Read);
+        assert_eq!(
+            done(j.step(Input::Card(Ok(None)))),
+            SaveOutcome::DraftOnly {
+                reason: "not-created".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_clean_refresh_that_leaves_a_new_card_queued_removes_nothing() {
+        let (mut j, _) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
+        j.step(Input::Replied(Ok(())));
+        let mine = card(None, "222");
+        assert_eq!(j.step(found(mine.clone())), Action::Refresh);
+        assert_eq!(j.step(clean()), Action::Read);
+        assert_eq!(
+            done(j.step(found(mine.clone()))),
+            SaveOutcome::WaitingToSync { card: mine }
+        );
+    }
+
+    #[test]
+    fn a_refresh_with_other_errors_leaves_a_new_card_waiting() {
         let (mut j, _) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
         j.step(Input::Replied(Ok(())));
         let mine = card(None, "222");
         j.step(found(mine.clone()));
-        j.step(clean());
-        j.step(found(mine.clone()));
+        let other_errors = Input::Refreshed(Refreshed {
+            clean: false,
+            online: true,
+            rejected: false,
+        });
         assert_eq!(
-            done(j.step(Input::Replied(Err("busy".into())))),
-            SaveOutcome::RefusedByServer {
-                card: mine,
-                local_copy_removed: false
+            done(j.step(other_errors)),
+            SaveOutcome::WaitingToSync { card: mine }
+        );
+    }
+
+    #[test]
+    fn a_refusal_in_the_refresh_does_not_make_a_changed_card_refused() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Ok(()));
+        let mine = card(Some("v1"), "222");
+        assert_eq!(j.step(found(mine.clone())), Action::Refresh);
+        assert_eq!(j.step(rejected()), Action::Read);
+        assert_eq!(
+            done(j.step(found(mine.clone()))),
+            SaveOutcome::WaitingToSync { card: mine }
+        );
+    }
+
+    #[test]
+    fn saving_a_card_without_a_change_reads_it_and_writes_nothing() {
+        let c = card(Some("v1"), "111");
+        let (mut j, first) =
+            SaveJob::start(Some(c.clone()), c.clone(), "u1".into(), true, strict());
+        assert_eq!(first, Action::Read);
+        assert_eq!(
+            done(j.step(found(c.clone()))),
+            SaveOutcome::Saved { card: c }
+        );
+    }
+
+    #[test]
+    fn a_new_card_cut_off_before_it_arrived_is_unknown_unless_a_clean_refresh_shows_it_missing() {
+        let start = || {
+            let (mut j, _) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
+            j.step(Input::Replied(Err("NoReply".into())));
+            j
+        };
+        let mut j = start();
+        assert_eq!(j.step(Input::Card(Ok(None))), Action::Refresh);
+        assert_eq!(j.step(unclean()), Action::Read);
+        assert_eq!(
+            done(j.step(Input::Card(Ok(None)))),
+            SaveOutcome::Unknown {
+                reason: "NoReply".into()
             }
         );
+        let mut j = start();
+        j.step(Input::Card(Ok(None)));
+        j.step(clean());
+        assert_eq!(
+            done(j.step(Input::Card(Ok(None)))),
+            SaveOutcome::NotSaved {
+                reason: "NoReply".into()
+            }
+        );
+        let mut j = start();
+        j.step(Input::Card(Ok(None)));
+        j.step(unclean());
+        let now = card(Some("e1"), "222");
+        assert_eq!(
+            done(j.step(found(now.clone()))),
+            SaveOutcome::Saved { card: now }
+        );
+    }
+
+    #[test]
+    fn a_changed_card_cut_off_with_an_unclean_probe_is_unknown() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Err("NoReply".into()));
+        assert_eq!(j.step(found(card(Some("v1"), "111"))), Action::Refresh);
+        assert_eq!(
+            done(j.step(unclean())),
+            SaveOutcome::Unknown {
+                reason: "NoReply".into()
+            }
+        );
+    }
+
+    #[test]
+    fn the_probe_after_a_failed_call_needs_a_clean_refresh_not_just_a_refusal() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Err("out-of-sync".into()));
+        assert_eq!(j.step(found(card(Some("v1"), "111"))), Action::Refresh);
+        assert_eq!(
+            done(j.step(rejected())),
+            SaveOutcome::NotSaved {
+                reason: "out-of-sync".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_card_without_an_etag_is_not_saved_on_a_server_book() {
+        let (mut j, _) = modify(true);
+        to_read_back(&mut j, Ok(()));
+        let mine = card(None, "222");
+        assert_eq!(j.step(found(mine)), Action::Refresh);
+    }
+
+    #[test]
+    fn only_refused_uploads_count_as_refusals() {
+        for status in [400, 413, 415, 422] {
+            assert!(is_put_refusal(&format!(
+                "Failed to put data: HTTP error code {status}"
+            )));
+        }
+        for status in [408, 412, 429, 500, 503, 507, 401] {
+            assert!(!is_put_refusal(&format!(
+                "Failed to put data: HTTP error code {status}"
+            )));
+        }
+        assert!(!is_put_refusal(
+            "Failed to get properties: HTTP error code 400"
+        ));
+        assert!(!is_put_refusal("Fehler beim Senden: 400"));
+        assert!(!is_put_refusal("Failed to put data: HTTP error code"));
+    }
+
+    #[test]
+    fn the_status_of_a_create_is_read_from_its_error_name() {
+        let name = |n: u16| {
+            format!(
+                "org.gnome.gtk.GDBus.UnmappedGError.Quark._e_2dsoup_2dsession_2derror_2dquark.Code{n}"
+            )
+        };
+        for n in [400, 413, 415, 422] {
+            assert!(is_refusal_code(&name(n)), "{n}");
+        }
+        for n in [408, 412, 429, 500, 503] {
+            assert!(!is_refusal_code(&name(n)), "{n}");
+        }
+        assert!(!is_refusal_code("NoReply"));
+        assert!(!is_refusal_code(
+            "org.x._e_2dbook_2dclient_2derror_2dquark.Code400"
+        ));
+    }
+
+    #[test]
+    fn a_new_order_of_numbers_is_a_change() {
+        let a = "BEGIN:VCARD\r\nTEL:1\r\nTEL:2\r\nFN:A\r\nEND:VCARD";
+        let b = "BEGIN:VCARD\r\nFN:A\r\nTEL:2\r\nTEL:1\r\nEND:VCARD";
+        let c = "BEGIN:VCARD\r\nFN:A\r\nTEL:1\r\nTEL:2\r\nEND:VCARD";
+        assert!(!same_card(a, b));
+        assert!(same_card(a, c));
     }
 
     #[test]

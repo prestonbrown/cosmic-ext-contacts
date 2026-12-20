@@ -17,7 +17,7 @@ use crate::event::{Book, CardBatch, Event, Status, Unavailable};
 use crate::log::Log;
 use crate::mirror::Mirror;
 use crate::source::{BookSource, RawSource, address_books};
-use crate::steps::RefreshWatch;
+use crate::steps::{RefreshWatch, is_put_refusal};
 use crate::{Command, Config};
 
 const SOURCES_PREFIX: &str = "org.gnome.evolution.dataserver.Sources";
@@ -743,11 +743,11 @@ async fn book_session_inner(
                 }
             }
             Got::BookError(Some(Ok(m))) => {
-                // A server's own HTTP answer to an upload means it was reached and said no.
+                // A refused upload (400, 413, 415, 422) means the server was reached and said no to some card.
                 let rejection = m
                     .body()
                     .deserialize::<String>()
-                    .is_ok_and(|t| t.contains("HTTP error code"));
+                    .is_ok_and(|t| is_put_refusal(&t));
                 ctx.log
                     .line(&format!("book error signal http_rejection={rejection}"));
                 ctx.update(uid, |e| {

@@ -18,7 +18,7 @@ use crate::bus::{CardWrite, Failure, call, get_property, write_call};
 use crate::log::Log;
 use crate::steps::{
     Action, DeleteJob, DeleteOutcome, Input, Matcher, RefreshWatch, Refreshed, SaveJob,
-    SaveOutcome, is_clean, is_rejected,
+    SaveOutcome, is_clean, is_rejected, is_transient,
 };
 use crate::worker::{Link, Shared, list_sources};
 
@@ -185,23 +185,6 @@ async fn writer_loop(env: Env, rx: Receiver<WriteReq>) {
     }
 }
 
-/// True for errors that mean the book or EDS is going away or coming back, where waiting can help.
-fn transient(code: &str) -> bool {
-    code == "io"
-        || code == "timeout"
-        || [
-            "ServiceUnknown",
-            "NoReply",
-            "Disconnected",
-            "UnknownObject",
-            "UnknownMethod",
-            "UnknownInterface",
-            "NameHasNoOwner",
-        ]
-        .iter()
-        .any(|t| code.contains(t))
-}
-
 /// EDS's "no such contact" error: `E_BOOK_CLIENT_ERROR_CONTACT_NOT_FOUND`, code 1 of the book client
 /// quark, which D-Bus carries as an unmapped GError name.
 fn not_found(code: &str) -> bool {
@@ -334,7 +317,7 @@ impl Env {
             if not_found(&failure) {
                 return Ok(None);
             }
-            let waiting = failure == "book-unavailable" || transient(&failure);
+            let waiting = failure == "book-unavailable" || is_transient(&failure);
             if !waiting || Instant::now() >= deadline {
                 self.log.line(&format!("read failed code={failure}"));
                 return Err(failure);
@@ -431,6 +414,7 @@ fn save_word(o: &SaveOutcome) -> &'static str {
         SaveOutcome::ReplacedByNewer { .. } => "replaced",
         SaveOutcome::DeletedElsewhere => "deleted",
         SaveOutcome::NotSaved { .. } => "not-saved",
+        SaveOutcome::DraftOnly { .. } => "draft-only",
         SaveOutcome::Changed { .. } => "changed",
         SaveOutcome::Unknown { .. } => "unknown",
         SaveOutcome::Interrupted => "interrupted",
