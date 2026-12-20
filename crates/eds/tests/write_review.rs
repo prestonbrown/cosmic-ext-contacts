@@ -336,3 +336,14 @@ fn a_panic_in_the_matcher_is_answered_and_later_requests_still_are() {
     let queued = f.s.handle.read_card(DAV, UID);
     assert!(recv(&queued, 30).unwrap().is_some());
 }
+
+/// A server that wants credentials leaves the source awaiting them: no refresh is clean, whatever the signals.
+#[test]
+fn a_refresh_against_a_server_that_wants_credentials_is_never_clean() {
+    let mut f = Fixture::new();
+    f.proxy.set(Mode::RefuseAll(401));
+    let r = recv(&f.s.handle.refresh_book(DAV), 300);
+    assert!(!r.clean && !r.rejected, "{r:?}");
+    f.proxy.set(Mode::Pass);
+    f.s.settle(500);
+}

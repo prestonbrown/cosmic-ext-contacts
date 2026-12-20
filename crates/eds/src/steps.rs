@@ -1281,6 +1281,22 @@ mod tests {
     }
 
     #[test]
+    fn errors_of_a_book_or_service_that_comes_back_are_transient() {
+        for code in [
+            "io",
+            "timeout",
+            "org.freedesktop.DBus.Error.NoReply",
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "org.freedesktop.DBus.Error.UnknownObject",
+        ] {
+            assert!(is_transient(code), "{code}");
+        }
+        for code in ["permission-denied", "out-of-sync", "decode", "busy"] {
+            assert!(!is_transient(code), "{code}");
+        }
+    }
+
+    #[test]
     fn only_refused_uploads_count_as_refusals() {
         for status in [400, 413, 415, 422] {
             assert!(is_put_refusal(&format!(

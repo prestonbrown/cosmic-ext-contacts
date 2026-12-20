@@ -8,6 +8,8 @@ enum Mode {
     Down,
     /// PUT and DELETE get this status and never reach the server.
     RefuseWrites(u16),
+    /// Every request gets this status and never reaches the server.
+    RefuseAll(u16),
     /// PUTs whose path contains the text get this status; everything else passes.
     RefusePath(&'static str, u16),
     /// Every request waits this long first.
@@ -121,6 +123,13 @@ fn forward(
     seen.lock().unwrap().push((method.clone(), path.clone()));
     let is_write = method == "PUT" || method == "DELETE";
     match current {
+        Mode::RefuseAll(status) => {
+            write!(
+                client,
+                "HTTP/1.1 {status} Refused\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )?;
+            return Ok(());
+        }
         Mode::RefuseWrites(status) if is_write => {
             write!(
                 client,
