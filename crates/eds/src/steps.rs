@@ -101,8 +101,9 @@ impl RefreshWatch {
     }
 }
 
-/// The text of an `Error` signal that says the server refused an upload with 400, 413, 415 or 422: "Failed to
-/// put data: HTTP error code 400". Any other text, in any language, is not a refusal.
+/// The text of an `Error` signal that says an upload got 400, 413, 415, 422 or 412: "Failed to put data: HTTP
+/// error code 400". Any other text, in any language, is not one. These start the ask-alone path for a queued
+/// card; only the four refusal statuses of [`is_refusal_code`] make an answer "refused".
 pub fn is_put_refusal(text: &str) -> bool {
     if !text.contains("Failed to put data") {
         return false;
@@ -111,7 +112,11 @@ pub fn is_put_refusal(text: &str) -> bool {
         return false;
     };
     let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
-    digits.parse().ok().is_some_and(is_refusal_status)
+    // 412 is also what a server says when it already has the card. It only starts the ask-alone path.
+    digits
+        .parse()
+        .ok()
+        .is_some_and(|n| is_refusal_status(n) || n == 412)
 }
 
 fn is_refusal_status(status: u16) -> bool {
@@ -425,15 +430,27 @@ impl SaveJob {
     fn after_recreate(&mut self, found: Result<Option<String>, String>) -> Action<SaveOutcome> {
         use Action::*;
         match found {
-            Ok(Some(now)) if self.etag_changed(&now) => Done(SaveOutcome::Saved { card: now }),
-            Ok(Some(now)) => Done(SaveOutcome::WaitingToSync { card: now }),
+            Ok(Some(now)) => Done(self.found_after_cut_off(now)),
+            // A call cut off by a transient error may still arrive; only an answered status leaves the draft
+            // as the only copy.
+            Ok(None) if self.error.as_deref().is_some_and(is_transient) => Done(self.unknown()),
             Ok(None) => Done(SaveOutcome::DraftOnly {
                 reason: self
                     .error
                     .clone()
                     .unwrap_or_else(|| "not-created".to_string()),
             }),
-            Err(reason) => Done(SaveOutcome::DraftOnly { reason }),
+            Err(reason) => Done(SaveOutcome::Unknown { reason }),
+        }
+    }
+
+    /// A new card found after a create whose reply is not trusted: the same verdict as a read-back.
+    fn found_after_cut_off(&self, now: String) -> SaveOutcome {
+        match self.verdict(Some(&now)) {
+            Verdict::Saved => SaveOutcome::Saved { card: now },
+            Verdict::Replaced => SaveOutcome::ReplacedByNewer { newer: now },
+            Verdict::SameWithEdit => SaveOutcome::WaitingToSync { card: now },
+            Verdict::Missing | Verdict::SameWithout => self.unknown(),
         }
     }
 
@@ -513,13 +530,7 @@ impl SaveJob {
                 self.phase = Phase::CutOffRead;
                 Read
             }
-            (Phase::CutOffRead, Input::Card(Ok(Some(now)))) => {
-                if self.etag_changed(&now) {
-                    Done(SaveOutcome::Saved { card: now })
-                } else {
-                    Done(SaveOutcome::WaitingToSync { card: now })
-                }
-            }
+            (Phase::CutOffRead, Input::Card(Ok(Some(now)))) => Done(self.found_after_cut_off(now)),
             // Even after a clean refresh: the request may still be on its way to the server.
             (Phase::CutOffRead, Input::Card(Ok(None))) => Done(self.unknown()),
             (Phase::CutOffRead, Input::Card(Err(reason))) => Done(SaveOutcome::Unknown { reason }),
@@ -1080,6 +1091,86 @@ mod tests {
         );
     }
 
+    /// Drives a queued, refused new card through remove and a create that failed with `code`, up to the read.
+    fn recreated_after(code: &str) -> SaveJob {
+        let (mut j, _) = queued_and_refused();
+        j.step(Input::Replied(Ok(())));
+        assert_eq!(j.step(Input::Replied(Err(code.into()))), Action::Refresh);
+        assert_eq!(j.step(clean()), Action::Read);
+        j
+    }
+
+    #[test]
+    fn a_recreated_card_the_server_stored_with_a_field_missing_is_replaced_not_saved() {
+        let (mut j, _) = queued_and_refused();
+        j.step(Input::Replied(Ok(())));
+        assert_eq!(j.step(Input::Replied(Ok(()))), Action::Read);
+        let dropped = card(Some("e1"), "999");
+        assert_eq!(
+            done(j.step(found(dropped.clone()))),
+            SaveOutcome::ReplacedByNewer { newer: dropped }
+        );
+    }
+
+    #[test]
+    fn a_cut_off_card_the_server_stored_with_a_field_missing_is_replaced_not_saved() {
+        let mut j = {
+            let (mut j, _) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
+            j.step(Input::Replied(Err("NoReply".into())));
+            j.step(Input::Card(Ok(None)));
+            j.step(unclean());
+            j
+        };
+        let dropped = card(Some("e1"), "999");
+        assert_eq!(
+            done(j.step(found(dropped.clone()))),
+            SaveOutcome::ReplacedByNewer { newer: dropped }
+        );
+    }
+
+    #[test]
+    fn a_read_that_fails_after_the_recreate_is_unknown_not_draft_only() {
+        let mut j = recreated_after(REFUSED_503);
+        assert_eq!(
+            done(j.step(Input::Card(Err("gone".into())))),
+            SaveOutcome::Unknown {
+                reason: "gone".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_recreate_cut_off_with_the_card_missing_afterwards_is_unknown() {
+        let mut j = recreated_after("org.freedesktop.DBus.Error.NoReply");
+        assert_eq!(
+            done(j.step(Input::Card(Ok(None)))),
+            SaveOutcome::Unknown {
+                reason: "org.freedesktop.DBus.Error.NoReply".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_refresh_that_refused_with_412_asks_the_card_alone() {
+        let (mut j, _) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
+        j.step(Input::Replied(Ok(())));
+        let mine = card(None, "222");
+        j.step(found(mine.clone()));
+        assert!(is_put_refusal("Failed to put data: HTTP error code 412"));
+        j.step(rejected());
+        assert_eq!(j.step(found(mine)), Action::Remove("u1".into()));
+        j.step(Input::Replied(Ok(())));
+        // The create is answered 412 too; the refresh brings the server's card in and the matcher decides.
+        let code412 = "x._e_2dsoup_2dsession_2derror_2dquark.Code412";
+        assert_eq!(j.step(Input::Replied(Err(code412.into()))), Action::Refresh);
+        assert_eq!(j.step(clean()), Action::Read);
+        let theirs = card(Some("e9"), "222");
+        assert_eq!(
+            done(j.step(found(theirs.clone()))),
+            SaveOutcome::Saved { card: theirs }
+        );
+    }
+
     #[test]
     fn a_remove_that_fails_leaves_the_card_waiting() {
         let (mut j, mine) = queued_and_refused();
@@ -1303,7 +1394,9 @@ mod tests {
                 "Failed to put data: HTTP error code {status}"
             )));
         }
-        for status in [408, 412, 429, 500, 503, 507, 401] {
+        // 412 only starts the ask-alone path; it is not a refusal (see `is_refusal_code`).
+        assert!(is_put_refusal("Failed to put data: HTTP error code 412"));
+        for status in [408, 429, 500, 503, 507, 401] {
             assert!(!is_put_refusal(&format!(
                 "Failed to put data: HTTP error code {status}"
             )));
