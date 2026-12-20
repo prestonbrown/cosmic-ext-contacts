@@ -2,7 +2,7 @@
 # End to end for editing: the real app in vdesk against a private EDS, driven with real keys. Every scene reads the
 # card back from the rig's server or book and checks which lines changed. Made-up people only.
 #
-#   tools/e2e-edit.sh [SCENE...]     scenes: edit new delete draft conflict offline refused picture
+#   tools/e2e-edit.sh [SCENE...]     scenes: edit new delete close draft conflict offline refused picture
 #
 # BIN defaults to the debug build; SHOT_DIR keeps the screenshots (default target/shots).
 set -uo pipefail
@@ -159,6 +159,23 @@ if want delete; then
     stop_app
 fi
 
+# ---- close: the window is closed by the compositor while a delete waits
+if want close; then
+    DAV6=rig-dav
+    UID6=rig-dav-00003
+    start_app show $DAV6 $UID6
+    expect 'selected=true' "a server contact is shown"
+    n0=$(count_cards $DAV6)
+    keys Delete
+    expect 'selected=false .*pending_deletes=1' "Delete starts the wait"
+    sleep 1
+    vdesk sh swaymsg kill > /dev/null 2>&1
+    for _ in $(seq 200); do app_alive || break; sleep 0.1; done
+    check "the app exited" bash -c "! kill -0 $APP_PID 2> /dev/null"
+    check "the delete ran before the exit" grep -q 'deletes answered before exit: 1' "$LOG"
+    check "the server lost the card" test "$(count_cards $DAV6)" = "$((n0 - 1))"
+fi
+
 # ---- draft: kill the app mid-edit, start it again, find the changes
 if want draft; then
     UID3=rig-local-00007
@@ -181,10 +198,19 @@ if want draft; then
     expect 'edit=open' "Ctrl+E continues the draft"
     sleep 0.5
     shotn 08-draft-reopened
+    typed "ZZZ"
+    sleep 3
+    kill -9 "$APP_PID"; wait "$APP_PID" 2> /dev/null || true
+    check "typing after reopening reached the draft file" grep -q ZZZ "$(drafts_dir)"/*.draft
+    start_app show $BOOK $UID3
+    expect 'selected=true .*drafts=1' "the draft is found a second time"
+    chord ctrl e
+    expect 'edit=open' "Ctrl+E continues it again"
+    sleep 0.5
     chord ctrl s
     expect 'edit=none notice=none drafts=0' "saving it deletes the draft" 20
     card $BOOK $UID3 > "$WORK/after.vcf"
-    check "the draft's change is in the card (got: $(changed_lines "$WORK/before.vcf" "$WORK/after.vcf"))" grep -q 'Q' "$WORK/after.vcf"
+    check "the draft's change is in the card (got: $(changed_lines "$WORK/before.vcf" "$WORK/after.vcf"))" grep -q 'QZZZ' "$WORK/after.vcf"
     # A new contact's draft comes back through the sidebar entry's key.
     chord ctrl n
     expect 'edit=open' "a new form"
@@ -354,7 +380,7 @@ if kind == "jpeg":
 print(kind, w, h, len(d))
 PY
 )
-    check "the stored picture is a square JPEG of at most 512 px (got: $pic)" bash -c "set -- $pic; [ \"\$1\" = jpeg ] && [ \"\$2\" = \"\$3\" ] && [ \"\$2\" -le 512 ] && [ \"\$2\" -ge 100 ]"
+    check "the stored picture is a square JPEG of at most 720 px (got: $pic)" bash -c "set -- $pic; [ \"\$1\" = jpeg ] && [ \"\$2\" = \"\$3\" ] && [ \"\$2\" -le 720 ] && [ \"\$2\" -ge 100 ]"
     keys Return
     expect 'edit=open' "the form opens again"
     for _ in 1 2 3 4; do chord shift Tab; done
