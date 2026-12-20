@@ -447,7 +447,7 @@ impl App {
         }
         self.want_big();
         self.want_photos();
-        let verify = self.verify_ready(&out.touched);
+        let verify = self.verify_ready(&out.touched, false);
         if probe::enabled()
             && !self.full_logged
             && std::env::var("CONTACTS_PROBE_EXPECT")
@@ -789,6 +789,12 @@ impl Application for App {
                 .watch_config::<Config>(crate::APP_ID)
                 .map(|u| Message::ConfigChanged(u.config)),
         ];
+        if self.ed.waiting() {
+            subs.push(
+                cosmic::iced::time::every(Duration::from_secs(15))
+                    .map(|_| Message::Edit(EditMsg::VerifyTick)),
+            );
+        }
         if !self.ed.deletes.is_empty() {
             subs.push(
                 cosmic::iced::time::every(Duration::from_millis(500))

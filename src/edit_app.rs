@@ -52,6 +52,8 @@ pub enum EditMsg {
     EnterOnCard,
     Saved(u64, SaveOutcome),
     Verified(Key, SaveOutcome),
+    /// Time to check the saves that wait for their server again.
+    VerifyTick,
     DraftTick,
     DraftsListed(Vec<Draft>),
     /// The sidebar entry, or a card's banner for one draft.
@@ -139,6 +141,13 @@ impl EditHost {
             closing: false,
             tick_running: false,
         }
+    }
+
+    /// Whether a save waits for its server.
+    pub fn waiting(&self) -> bool {
+        self.index
+            .values()
+            .any(|s| matches!(s, DraftState::WaitingToSync))
     }
 
     /// Contacts with changes that are not saved anywhere else.
@@ -248,8 +257,22 @@ impl App {
             Some(s) if s.asking => "asking",
             Some(_) => "open",
         };
+        let notice = match self.ed.session.as_ref().and_then(|s| s.notice.as_ref()) {
+            None => "none",
+            Some(Notice::Saved) => "saved",
+            Some(Notice::Combined) => "combined",
+            Some(Notice::WaitingToSync) => "waiting",
+            Some(Notice::Refused { .. }) => "refused",
+            Some(Notice::Replaced) => "replaced",
+            Some(Notice::DeletedElsewhere) => "deleted",
+            Some(Notice::NotSaved) => "not-saved",
+            Some(Notice::Unconfirmed) => "unconfirmed",
+            Some(Notice::DraftOnly) => "draft-only",
+            Some(Notice::Interrupted) => "interrupted",
+            Some(Notice::Clash) => "clash",
+        };
         format!(
-            "edit={form} drafts={} pending_deletes={}",
+            "edit={form} notice={notice} drafts={} pending_deletes={}",
             self.ed.index.len(),
             if self.ed.deletes.is_empty() { 0 } else { 1 }
         )
@@ -709,11 +732,11 @@ impl App {
                 self.ed.to_verify.push(d);
             }
         }
-        self.verify_ready(&[])
+        self.verify_ready(&[], false)
     }
 
     /// Checks the drafts whose book has loaded, and those whose card changed.
-    pub fn verify_ready(&mut self, touched: &[ContactId]) -> Task<Message> {
+    pub fn verify_ready(&mut self, touched: &[ContactId], all: bool) -> Task<Message> {
         let mut tasks = Vec::new();
         let waiting: Vec<Key> = self
             .ed
@@ -731,8 +754,12 @@ impl App {
         for k in waiting {
             let id = ContactId::new(&k.0, &k.1);
             let is_ready = self.state.book(&k.0).is_some_and(|b| b.loaded);
+            let online = self
+                .state
+                .book(&k.0)
+                .is_some_and(|b| b.book.status == eds::Status::Ready);
             if is_ready
-                && touched.contains(&id)
+                && (touched.contains(&id) || (all && online))
                 && !ready
                     .iter()
                     .any(|d| (d.book_uid.clone(), d.contact_uid.clone()) == k)
@@ -746,6 +773,7 @@ impl App {
             if !self.ed.verifying.insert(key.clone()) {
                 continue;
             }
+            eprintln!("{} edit: checking a save against its book", crate::clock());
             let edit = Edit::reopen(&d);
             let original = text_of(edit.original());
             let is_new = original
@@ -861,6 +889,7 @@ impl App {
             EditMsg::FocusFirst => widget::text_input::focus(self.ed.first_field.clone()),
             EditMsg::Saved(seq, o) => self.on_saved(seq, o),
             EditMsg::Verified(k, o) => self.verified(k, o),
+            EditMsg::VerifyTick => self.verify_ready(&[], true),
             EditMsg::DraftTick => self.draft_tick(),
             EditMsg::DraftsListed(d) => self.drafts_listed(d),
             EditMsg::Reopen(k) => self.reopen(k),
