@@ -887,3 +887,59 @@ fn a_removed_card_is_reported_as_touched_so_its_picture_is_dropped() {
     })]);
     assert_eq!(out.touched, vec![id("p", "a")]);
 }
+
+#[test]
+fn a_hidden_contact_leaves_the_list_and_its_empty_heading_goes_with_it() {
+    let mut s = loaded();
+    s.select(id("p", "a"), false);
+    assert_eq!(
+        names(&s),
+        [
+            "#A",
+            "Ann Placeholder",
+            "#B",
+            "Bea Example",
+            "Boris Sample",
+            "#C",
+            "Carl Mock"
+        ]
+    );
+    s.hide(id("p", "a"));
+    assert_eq!(
+        names(&s),
+        ["#B", "Bea Example", "Boris Sample", "#C", "Carl Mock"]
+    );
+    assert!(s.is_hidden(&id("p", "a")));
+    assert!(s.selected_entry().is_none());
+    s.unhide(&id("p", "a"));
+    assert_eq!(
+        names(&s),
+        [
+            "#A",
+            "Ann Placeholder",
+            "#B",
+            "Bea Example",
+            "Boris Sample",
+            "#C",
+            "Carl Mock"
+        ]
+    );
+    assert!(!s.is_hidden(&id("p", "a")));
+}
+
+#[test]
+fn hiding_one_of_two_contacts_under_a_heading_keeps_the_heading() {
+    let mut s = loaded();
+    s.hide(id("p", "b"));
+    assert_eq!(
+        names(&s),
+        [
+            "#A",
+            "Ann Placeholder",
+            "#B",
+            "Boris Sample",
+            "#C",
+            "Carl Mock"
+        ]
+    );
+}
