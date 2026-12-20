@@ -277,7 +277,10 @@ impl App {
             .collect();
         // The window may be gone already and the process exits when this returns, so the wait cannot be a task.
         let answered = wait_for_all(receivers, CLOSE_WAIT);
-        eprintln!("{} edit: deletes answered before exit: {answered}", crate::clock());
+        eprintln!(
+            "{} edit: deletes answered before exit: {answered}",
+            crate::clock()
+        );
         self.on_edit(EditMsg::Exit)
     }
 }
@@ -286,10 +289,7 @@ impl App {
 const CLOSE_WAIT: Duration = Duration::from_secs(15);
 
 /// Waits until each receiver has an answer or `limit` has passed since the call. Returns how many answered.
-pub fn wait_for_all<T: Send + 'static>(
-    receivers: Vec<eds::Receiver<T>>,
-    limit: Duration,
-) -> usize {
+pub fn wait_for_all<T: Send + 'static>(receivers: Vec<eds::Receiver<T>>, limit: Duration) -> usize {
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let n = receivers.len();
     for r in receivers {
@@ -312,6 +312,17 @@ pub fn wait_for_all<T: Send + 'static>(
     answered
 }
 
+fn delete_name(o: &DeleteOutcome) -> &'static str {
+    match o {
+        DeleteOutcome::Deleted => "deleted",
+        DeleteOutcome::AlreadyGone => "already-gone",
+        DeleteOutcome::Changed { .. } => "changed",
+        DeleteOutcome::Offline => "offline",
+        DeleteOutcome::Failed { .. } => "failed",
+        DeleteOutcome::Interrupted => "interrupted",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,23 +338,21 @@ mod tests {
         });
         t1.send_blocking(1).unwrap();
         let start = std::time::Instant::now();
-        assert_eq!(wait_for_all(vec![r1, r2.clone()], Duration::from_secs(5)), 2);
-        assert!(start.elapsed() >= Duration::from_millis(140), "waited for the slow one");
+        assert_eq!(
+            wait_for_all(vec![r1, r2.clone()], Duration::from_secs(5)),
+            2
+        );
+        assert!(
+            start.elapsed() >= Duration::from_millis(140),
+            "waited for the slow one"
+        );
         late.join().unwrap();
         let start = std::time::Instant::now();
         assert_eq!(wait_for_all(vec![r3], Duration::from_millis(200)), 0);
         let took = start.elapsed();
-        assert!(took >= Duration::from_millis(190) && took < Duration::from_secs(2), "{took:?}");
-    }
-}
-
-fn delete_name(o: &DeleteOutcome) -> &'static str {
-    match o {
-        DeleteOutcome::Deleted => "deleted",
-        DeleteOutcome::AlreadyGone => "already-gone",
-        DeleteOutcome::Changed { .. } => "changed",
-        DeleteOutcome::Offline => "offline",
-        DeleteOutcome::Failed { .. } => "failed",
-        DeleteOutcome::Interrupted => "interrupted",
+        assert!(
+            took >= Duration::from_millis(190) && took < Duration::from_secs(2),
+            "{took:?}"
+        );
     }
 }
