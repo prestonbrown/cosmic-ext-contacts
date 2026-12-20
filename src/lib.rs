@@ -4,6 +4,7 @@ pub mod actions;
 pub mod app;
 pub mod card;
 pub mod decide;
+pub mod draft_io;
 pub mod editor;
 pub mod fl;
 pub mod focus;

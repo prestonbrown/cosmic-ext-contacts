@@ -1,7 +1,7 @@
 //! Everything the window shows, as plain data: books, contacts, scope, search, selection, the list and its scroll
 //! position, and the layout. No widgets and no threads; `app.rs` draws it and feeds it events.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use contacts_core::{Batch, Card, ContactId, Directory, Entry, Heading, Row, Scope, SortOrder};
@@ -91,6 +91,8 @@ pub struct State {
     pub sidebar_open: bool,
     pub config: Config,
     typed: TypeAhead,
+    /// Contacts a delete is waiting on: not listed, not selectable.
+    hidden: HashSet<ContactId>,
     pending_show: Option<ContactId>,
     all_count: usize,
     book_counts: HashMap<String, usize>,
@@ -120,6 +122,7 @@ impl State {
             sidebar_open: layout == Layout::Wide,
             config,
             typed: TypeAhead::default(),
+            hidden: HashSet::new(),
             pending_show: None,
             all_count: 0,
             book_counts: HashMap::new(),
@@ -419,10 +422,14 @@ impl State {
 
     fn build_lines(&self) -> Lines {
         let q = self.query.trim();
-        let items: Vec<Line> = if q.is_empty() {
+        let mut items: Vec<Line> = if q.is_empty() {
             self.dir
                 .rows(self.nav.scope())
                 .into_iter()
+                .filter(|r| match r {
+                    Row::Contact(e) => !self.hidden.contains(e.id()),
+                    Row::Heading(_) => true,
+                })
                 .map(|r| match r {
                     Row::Heading(h) => Line::Heading(h),
                     Row::Contact(e) => Line::Contact(e.id().clone()),
@@ -432,10 +439,33 @@ impl State {
             self.dir
                 .search(q, self.nav.scope())
                 .into_iter()
+                .filter(|h| !self.hidden.contains(h.entry.id()))
                 .map(|h| Line::Contact(h.entry.id().clone()))
                 .collect()
         };
+        if !self.hidden.is_empty() {
+            drop_empty_headings(&mut items);
+        }
         Lines::new(items)
+    }
+
+    /// Hides a contact a delete is waiting on, and clears the selection if it was selected.
+    pub fn hide(&mut self, id: ContactId) -> Option<f32> {
+        if self.selected.as_ref() == Some(&id) {
+            self.selected = None;
+        }
+        self.hidden.insert(id);
+        self.rebuild()
+    }
+
+    /// Lists a contact again, after an undone or refused delete.
+    pub fn unhide(&mut self, id: &ContactId) -> Option<f32> {
+        self.hidden.remove(id);
+        self.rebuild()
+    }
+
+    pub fn is_hidden(&self, id: &ContactId) -> bool {
+        self.hidden.contains(id)
     }
 
     // ---- the user's moves
@@ -753,6 +783,18 @@ impl State {
 }
 
 /// The card of a contact, for code that holds an id.
+/// Headings left with no contact under them after hiding.
+fn drop_empty_headings(items: &mut Vec<Line>) {
+    let mut keep = vec![true; items.len()];
+    for (i, l) in items.iter().enumerate() {
+        if matches!(l, Line::Heading(_)) && !matches!(items.get(i + 1), Some(Line::Contact(_))) {
+            keep[i] = false;
+        }
+    }
+    let mut k = keep.into_iter();
+    items.retain(|_| k.next().unwrap_or(true));
+}
+
 pub fn card_of<'a>(state: &'a State, id: &ContactId) -> Option<&'a Card> {
     state.directory().get(id).map(|e| e.card())
 }
