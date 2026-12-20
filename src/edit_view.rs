@@ -9,9 +9,9 @@ use crate::app::{App, Message};
 use crate::card::month_name;
 use crate::decide::Notice;
 use crate::edit_app::MenuId;
-use std::sync::atomic::{AtomicBool, Ordering};
 use crate::editor::{Add, DateOf, Op, Opt, Part, Session, Text};
 use crate::fl;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The width of the column of captions and label menus.
 const LABEL_W: f32 = 132.0;
@@ -616,7 +616,6 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
         app.state.layout == crate::layout::Layout::Narrow,
         Ordering::Relaxed,
     );
-    use crate::edit_app::EditMsg as E;
     let sp = theme::spacing();
     let f = &s.edit.form;
     let name = crate::names::display_name(
@@ -851,13 +850,13 @@ fn framed_form<'a>(
     s: &'a Session,
     col: cosmic::widget::Column<'a, Message, cosmic::Theme>,
 ) -> Element<'a, Message> {
-    use crate::edit_app::EditMsg as E;
     let sp = theme::spacing();
     let busy = s.saving;
-    let done = button::suggested(fl!("edit-done"))
-        .on_press_maybe((!busy && !s.problem()).then_some(Message::Edit(E::Done)));
+    let done = button::suggested(fl!("edit-done")).on_press_maybe(
+        (!busy && !s.problem()).then_some(Message::Edit(crate::edit_app::EditMsg::Done)),
+    );
     let cancel = button::standard(fl!("edit-cancel"))
-        .on_press_maybe((!busy).then_some(Message::Edit(E::Cancel)));
+        .on_press_maybe((!busy).then_some(Message::Edit(crate::edit_app::EditMsg::Cancel)));
     let title = if s.is_new {
         fl!("edit-title-new")
     } else {

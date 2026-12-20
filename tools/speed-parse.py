@@ -41,7 +41,7 @@ def parse(path, spawn):
         b = [t for t, n, r in marks if n == "phase" and r == name_to]
         return (a[0], b[0]) if a and b else None
 
-    for label, a, b in (("steady", "scroll-steady", "scroll-fling"), ("fling", "scroll-fling", "search-run")):
+    for label, a, b in (("steady", "scroll-steady", "scroll-fling"), ("fling", "scroll-fling", "search-run"), ("typing", "type-run", "done")):
         w = window(a, b)
         if not w:
             out[label] = None
@@ -71,6 +71,10 @@ def parse(path, spawn):
 
     s = latency("search")
     c = latency("select")
+    t = latency("typed")
+    out["typed_n"] = len(t)
+    out["typed_p95_ms"] = pct(t, 95)
+    out["typed_max_ms"] = max(t) if t else None
     out["search_n"] = len(s)
     out["search_p95_ms"] = pct(s, 95)
     out["search_max_ms"] = max(s) if s else None

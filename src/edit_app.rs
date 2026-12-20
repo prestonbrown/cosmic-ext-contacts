@@ -291,7 +291,7 @@ impl App {
 
     // ---- opening
 
-    fn begin_edit(&mut self) -> Task<Message> {
+    pub(crate) fn begin_edit(&mut self) -> Task<Message> {
         if self.ed.session.is_some() {
             return Task::none();
         }

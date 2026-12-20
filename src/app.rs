@@ -259,6 +259,7 @@ pub struct App {
     full_logged: bool,
     search_seq: u64,
     select_seq: u64,
+    typed_seq: u64,
     perf: Option<crate::perf::Script>,
     last_summary: String,
 }
@@ -523,6 +524,19 @@ impl App {
                 self.after_selection();
                 self.scroll_task(y)
             }
+            crate::perf::Step::OpenForm => self.begin_edit(),
+            crate::perf::Step::Type(c) => {
+                let Some(s) = self.ed.session.as_ref() else {
+                    return Task::none();
+                };
+                let text = format!("{}{c}", s.edit.form.name.given);
+                self.typed_seq += 1;
+                probe::mark("typed", &self.typed_seq.to_string());
+                self.on_edit(EditMsg::Op(crate::editor::Op::Text(
+                    crate::editor::Text::Given,
+                    text,
+                )))
+            }
             crate::perf::Step::Exit => cosmic::iced::exit(),
         }
     }
@@ -626,6 +640,7 @@ impl Application for App {
             full_logged: false,
             search_seq: 0,
             select_seq: 0,
+            typed_seq: 0,
             perf: crate::perf::Script::from_env(),
             last_summary: String::new(),
         };
@@ -717,6 +732,7 @@ impl Application for App {
                 probe::Frame {
                     search: self.search_seq,
                     select: self.select_seq,
+                    typed: self.typed_seq,
                 }
                 .into(),
             );

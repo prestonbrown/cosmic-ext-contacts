@@ -15,6 +15,10 @@ pub enum Step {
     Scroll(f32),
     Search(String),
     Select(ContactId),
+    /// Opens the form of the selected contact.
+    OpenForm,
+    /// Types one letter at the end of the first name.
+    Type(char),
     Exit,
 }
 
@@ -25,12 +29,21 @@ enum Phase {
     Fling,
     Search,
     Select,
+    Form,
+    Typing,
     Done,
 }
 
 const SEARCHES: [&str; 24] = [
     "a", "al", "ald", "alde", "alder", "b", "br", "bry", "bryn", "c", "co", "cor", "corin", "d",
     "da", "dar", "dara", "ex", "exa", "exam", "example", "test", "work", "555",
+];
+
+/// What the script types into the first name of the open form.
+const TYPED: [char; 40] = [
+    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's',
+    't', 'u', 'v', 'w', 'x', 'y', 'z', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l',
+    'm', 'n',
 ];
 
 pub struct Script {
@@ -85,6 +98,8 @@ impl Script {
             Phase::Fling => "scroll-fling",
             Phase::Search => "search-run",
             Phase::Select => "select-run",
+            Phase::Form => "form-open",
+            Phase::Typing => "type-run",
             Phase::Done => "done",
             Phase::Waiting => "waiting",
         };
@@ -131,6 +146,25 @@ impl Script {
                 if self.next < self.ids.len() {
                     self.next += 1;
                     return Step::Select(self.ids[self.next - 1].clone());
+                }
+                self.enter(Phase::Form);
+                Step::OpenForm
+            }
+            Phase::Form => {
+                if now.duration_since(self.since) < Duration::from_millis(800) {
+                    return Step::None;
+                }
+                self.enter(Phase::Typing);
+                Step::None
+            }
+            Phase::Typing => {
+                if now.duration_since(self.last_action) < Duration::from_millis(100) {
+                    return Step::None;
+                }
+                self.last_action = now;
+                if self.next < TYPED.len() {
+                    self.next += 1;
+                    return Step::Type(TYPED[self.next - 1]);
                 }
                 self.enter(Phase::Done);
                 probe::mark("rss", &format!("kb={}", probe::rss_kb()));
