@@ -190,3 +190,21 @@ the fail-on-conflict flag; there is no way to pass a flag. Creates go one card a
 - `DeleteOutcome`: `Deleted`, `AlreadyGone`, `Changed { newer }`, `Offline`, `Failed { reason }`, `Interrupted`.
 - `steps::{SaveJob, DeleteJob, is_clean, is_rejected, same_card, etag_of, without_etag}` are public and pure, for tests.
 - Test rigs: `tools/test-eds.sh test` runs the read tests, then the write tests side by side (about 105 s).
+
+## App: editing interface (landed on branch `edit-form`)
+
+New modules: `decide.rs` (pure: save outcomes, merge limit, draft timing, undo history, delete countdown, default
+book; tested row by row against DESIGN.md), `editor.rs` (the `Session`: the form as the window edits it, no widgets),
+`edit_app.rs` (glue: `EditHost` in `App.ed`, `EditMsg`), `edit_ops.rs` (delete queue, undo/redo, closing),
+`edit_view.rs` (form widgets), `draft_io.rs` (draft files, written by one thread), `picture.rs` and `picture_ui.rs`
+(crop, scale, encode). `tools/e2e-edit.sh` drives the whole thing in vdesk against the private rig (scenes `edit new
+delete draft conflict offline refused picture`); `tools/recipe.sh` runs a list of keys and screenshots for looking at
+a state; `tools/rig-proxy.py` is the refusing/offline server for the `offline` and `refused` scenes.
+
+- Drafts live in `$XDG_STATE_HOME/cosmic-ext-contacts/drafts`, mode 0600 in a 0700 folder, written within 1 s of a
+  change on a writer thread, deleted only when the save reads back as saved.
+- The company switch is the window's: the form has no company flag, so the card is a company when it has no name
+  parts and an organization name.
+- Nickname and Department edit the first entry only. Year boxes need four digits.
+- Saves waiting to sync are checked again at start, after each refresh of their book and every 15 s.
+- Not in the app: groups, import, export, My Card, merging duplicates, the applet.
