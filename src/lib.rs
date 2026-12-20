@@ -6,6 +6,7 @@ pub mod card;
 pub mod decide;
 pub mod draft_io;
 pub mod edit_app;
+pub mod edit_host;
 pub mod edit_ops;
 pub mod edit_view;
 pub mod editor;

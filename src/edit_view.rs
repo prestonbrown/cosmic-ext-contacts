@@ -604,6 +604,11 @@ fn notice_banner<'a>(app: &App, s: &Session, name: &str) -> Option<Element<'a, M
             None,
         ),
         Notice::DraftOnly => (fl!("notice-draft-only"), Some(again), None),
+        Notice::Interrupted => (
+            fl!("notice-interrupted"),
+            Some((fl!("edit-check-again"), Message::Edit(E::CheckAgain))),
+            None,
+        ),
         Notice::Clash => (fl!("notice-clash"), None, None),
         _ => return None,
     };

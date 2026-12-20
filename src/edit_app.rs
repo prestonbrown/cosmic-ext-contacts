@@ -1,7 +1,6 @@
 //! Opening, changing, saving and closing an edit: the glue between the form (`editor`), the decisions (`decide`),
 //! the draft files (`draft_io`) and EDS.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,10 +12,11 @@ use eds::SaveOutcome;
 
 use crate::app::{App, Message};
 use crate::decide::{
-    self, DeleteQueue, DraftAction, FormAfter, History, MergeResult, Notice, after_merge,
-    after_save, can_edit, default_book, on_cancel,
+    self, DraftAction, FormAfter, Notice, after_merge, after_save, can_edit, default_book,
+    on_cancel,
 };
-use crate::draft_io::{DraftWriter, Fault, default_dir};
+use crate::draft_io::Fault;
+pub use crate::edit_host::EditHost;
 use crate::editor::{Op, Session};
 use crate::fl;
 use crate::layout::{Pane, Zone};
@@ -115,72 +115,6 @@ pub struct Seen {
     pub name: String,
 }
 
-pub struct EditHost {
-    pub session: Option<Session>,
-    pub writer: DraftWriter,
-    pub dir: std::path::PathBuf,
-    /// The state of every draft file that is known to exist.
-    pub index: HashMap<Key, DraftState>,
-    pub history: History<Step>,
-    pub history_job: Option<HistoryJob>,
-    pub deletes: DeleteQueue<Seen>,
-    pub delete_toast: Option<widget::toaster::ToastId>,
-    pub menu: Option<MenuId>,
-    pub seq: u64,
-    pub first_field: widget::Id,
-    pub clash_first: widget::Id,
-    /// Drafts that still have to be checked against their book.
-    pub to_verify: Vec<Draft>,
-    pub verifying: std::collections::HashSet<Key>,
-    pub closing: bool,
-    pub tick_running: bool,
-}
-
-impl Default for EditHost {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl EditHost {
-    pub fn new() -> EditHost {
-        let dir = default_dir();
-        EditHost {
-            session: None,
-            writer: DraftWriter::start(dir.clone()),
-            dir,
-            index: HashMap::new(),
-            history: History::default(),
-            history_job: None,
-            deletes: DeleteQueue::default(),
-            delete_toast: None,
-            menu: None,
-            seq: 0,
-            first_field: widget::Id::new("edit-first-field"),
-            clash_first: widget::Id::new("edit-clash-first"),
-            to_verify: Vec::new(),
-            verifying: Default::default(),
-            closing: false,
-            tick_running: false,
-        }
-    }
-
-    /// Whether a save waits for its server.
-    pub fn waiting(&self) -> bool {
-        self.index
-            .values()
-            .any(|s| matches!(s, DraftState::WaitingToSync))
-    }
-
-    /// Contacts with changes that are not saved anywhere else.
-    pub fn unsaved(&self) -> usize {
-        self.index
-            .values()
-            .filter(|s| !matches!(s, DraftState::WaitingToSync))
-            .count()
-    }
-}
-
 pub fn read_link(l: &str) -> Option<Vec<u8>> {
     eds::read_photo(l, MAX_FILE).ok()
 }
@@ -245,11 +179,10 @@ impl App {
     }
 
     fn open(&mut self, s: Session) -> Task<Message> {
-        self.ed.session = Some(s);
-        self.ed.menu = None;
+        let due = self.ed.open(s);
         self.state.pane = Pane::Card;
         self.state.zone = Zone::Card;
-        self.focus_first()
+        Task::batch([self.focus_first(), self.tick_task(due)])
     }
 
     /// Called before the selection moves. A form that is saving stops it; any other form closes and keeps its
@@ -382,27 +315,13 @@ impl App {
     // ---- changes and drafts
 
     fn change(&mut self, op: Op) -> Task<Message> {
-        let now = Instant::now();
-        let Some(s) = self.ed.session.as_mut() else {
-            return Task::none();
-        };
-        if s.saving || !s.clashes.is_empty() {
-            return Task::none();
-        }
-        let was_pending = s.timer.pending();
-        s.apply(op, now);
-        if was_pending {
-            return Task::none();
-        }
-        self.draft_timer()
+        let due = self.ed.change(op, Instant::now());
+        self.tick_task(due)
     }
 
-    pub(crate) fn draft_timer_pub(&self) -> Task<Message> {
-        self.draft_timer()
-    }
-
-    fn draft_timer(&self) -> Task<Message> {
-        let Some(due) = self.ed.session.as_ref().and_then(|s| s.timer.due_at()) else {
+    /// A tick for the draft timer, due at `due`.
+    pub(crate) fn tick_task(&self, due: Option<Instant>) -> Task<Message> {
+        let Some(due) = due else {
             return Task::none();
         };
         let wait = due.saturating_duration_since(Instant::now());
@@ -413,45 +332,17 @@ impl App {
     }
 
     fn draft_tick(&mut self) -> Task<Message> {
-        let now = Instant::now();
-        let Some(s) = self.ed.session.as_mut() else {
-            return Task::none();
-        };
-        if !s.timer.due(now) {
-            return self.draft_timer();
-        }
-        self.write_draft(None);
-        Task::none()
+        let due = self.ed.tick(Instant::now());
+        self.tick_task(due)
     }
 
-    /// Writes the open form as a draft, in `state` or as the one it has. A form equal to its card needs none.
+    /// Writes the open form as a draft, in `state` or as the one it has.
     pub fn write_draft(&mut self, state: Option<DraftState>) {
-        let Some(s) = self.ed.session.as_mut() else {
-            return;
-        };
-        s.timer.written();
-        let key = (s.book.clone(), s.uid.clone());
-        if !s.changed() {
-            if self.ed.index.remove(&key).is_some() {
-                self.ed.writer.delete(&key.0, &key.1);
-            }
-            return;
-        }
-        let state = state.unwrap_or_else(|| {
-            self.ed
-                .index
-                .get(&key)
-                .copied()
-                .filter(|s| !matches!(s, DraftState::WaitingToSync))
-                .unwrap_or(DraftState::Editing)
-        });
-        self.ed.writer.write(s.edit.draft(&key.0, &key.1, state));
-        self.ed.index.insert(key, state);
+        self.ed.write_draft(state);
     }
 
     fn drop_draft(&mut self, key: &Key) {
-        self.ed.index.remove(key);
-        self.ed.writer.delete(&key.0, &key.1);
+        self.ed.drop_draft(key);
     }
 
     // ---- leaving
@@ -535,7 +426,7 @@ impl App {
             return;
         };
         let merged = pre.merge_choosing(&newer, &read_link, &s.theirs);
-        rebase(s, &newer, merged.form);
+        s.rebase(&newer, merged.form, &read_link);
         s.clashes.clear();
         s.theirs.clear();
         s.combined = true;
@@ -644,23 +535,9 @@ impl App {
         let Some(s) = self.ed.session.as_mut() else {
             return Task::none();
         };
-        let newer = Card::parse(&newer_text);
-        let merged = s.edit.merge(&newer, &read_link);
-        let result = if merged.is_clean() {
-            MergeResult::Clean
-        } else {
-            MergeResult::Clashes
-        };
-        let next = after_merge(result, s.merges);
-        s.merges += 1;
-        s.premerge = Some(s.edit.clone());
-        s.newer = Some(newer.clone());
-        s.original_text = newer_text;
-        s.newer_text = None;
-        s.clashes = merged.clashes.clone();
-        s.theirs.clear();
-        rebase(s, &newer, merged.form);
-        s.combined = true;
+        let before = s.merges;
+        let result = s.merge_with(newer_text, &read_link);
+        let next = after_merge(result, before);
         s.notice = None;
         match (next.notice, send) {
             (Notice::Combined, true) => self.send_save(),
@@ -882,12 +759,8 @@ impl App {
                 Task::none()
             }
             EditMsg::NewBook(b) => {
-                self.ed.menu = None;
-                if let Some(s) = self.ed.session.as_mut().filter(|s| s.is_new) {
-                    s.book = b;
-                    s.timer.changed(Instant::now());
-                }
-                Task::none()
+                let due = self.ed.set_new_book(&b, Instant::now());
+                self.tick_task(due)
             }
             EditMsg::Review => self.review(),
             EditMsg::SaveAsNew => self.save_as_new(),
@@ -948,13 +821,6 @@ impl App {
             self.cancel()
         })
     }
-}
-
-/// Puts the merged form on the newer card, so the form saves against it.
-fn rebase(s: &mut Session, newer: &Card, form: contacts_core::Form) {
-    let mut e = Edit::begin(newer, &read_link);
-    e.form = form;
-    s.edit = e;
 }
 
 pub fn outcome_name(o: &SaveOutcome) -> &'static str {

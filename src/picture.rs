@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use contacts_core::PhotoEdit;
 use cosmic::widget::image::Handle;
-use image::{DynamicImage, ImageDecoder, GenericImageView, ImageFormat, imageops::FilterType};
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, imageops::FilterType};
 
 /// The side of a saved picture. A smaller picture is kept as it is.
 pub const SAVED_PX: u32 = 720;
@@ -33,7 +33,8 @@ pub enum Msg {
     /// Use the chosen square.
     Use,
     /// The square was cut, shrunk and encoded.
-    Encoded(Option<(Vec<u8>, String)>),
+    /// The number of the job that was asked for, and its picture.
+    Encoded(u64, Option<(Vec<u8>, String)>),
     Cancel,
     Remove,
 }

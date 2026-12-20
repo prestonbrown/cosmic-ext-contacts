@@ -11,7 +11,7 @@ use cosmic::{Element, theme};
 
 use crate::app::{App, CARD_PHOTO, Message};
 use crate::edit_app::EditMsg;
-use crate::editor::{Op, Session};
+use crate::editor::Session;
 use crate::fl;
 use crate::picture::{self, Msg, Pending};
 
@@ -159,6 +159,9 @@ impl App {
             Msg::Decoded(Some(img)) => {
                 let p = Pending::new(img);
                 if p.is_square() {
+                    if self.ed.session.is_none() {
+                        return Task::none();
+                    }
                     return self.encode(p);
                 }
                 if let Some(s) = self.ed.session.as_mut() {
@@ -180,56 +183,52 @@ impl App {
                 let p = p.clone();
                 self.encode(p)
             }
-            Msg::Encoded(None) => {
-                if let Some(s) = self.ed.session.as_mut() {
+            Msg::Encoded(job, None) => {
+                if let Some(s) = self.ed.session.as_mut().filter(|s| s.encoding == Some(job)) {
                     s.picture = None;
+                    s.encoding = None;
+                    return self.toast(fl!("edit-photo-unreadable"), 5);
                 }
-                self.toast(fl!("edit-photo-unreadable"), 5)
+                Task::none()
             }
-            Msg::Encoded(Some((bytes, mime))) => {
-                let Some(s) = self.ed.session.as_mut() else {
-                    return Task::none();
-                };
-                s.picture = None;
+            Msg::Encoded(job, Some((bytes, mime))) => {
                 let preview = picture::handle_of(&bytes);
-                let was_pending = s.timer.pending();
-                s.apply(Op::Photo(picture::replace((bytes, mime))), Instant::now());
-                s.photo_preview = preview;
-                if was_pending {
-                    Task::none()
-                } else {
-                    self.draft_timer_pub()
-                }
+                let due = self.ed.change_photo(
+                    picture::replace((bytes, mime)),
+                    preview,
+                    job,
+                    Instant::now(),
+                );
+                self.tick_task(due)
             }
             Msg::Cancel => {
                 if let Some(s) = self.ed.session.as_mut() {
                     s.picture = None;
+                    s.encoding = None;
                 }
                 Task::none()
             }
             Msg::Remove => {
-                let Some(s) = self.ed.session.as_mut() else {
-                    return Task::none();
-                };
-                let was_pending = s.timer.pending();
-                s.apply(Op::Photo(PhotoEdit::Remove), Instant::now());
-                s.photo_preview = None;
-                if was_pending {
-                    Task::none()
-                } else {
-                    self.draft_timer_pub()
-                }
+                let due = self
+                    .ed
+                    .change_photo(PhotoEdit::Remove, None, 0, Instant::now());
+                self.tick_task(due)
             }
         }
     }
 
-    fn encode(&self, p: Pending) -> Task<Message> {
+    fn encode(&mut self, p: Pending) -> Task<Message> {
+        self.ed.seq += 1;
+        let job = self.ed.seq;
+        if let Some(s) = self.ed.session.as_mut() {
+            s.encoding = Some(job);
+        }
         cosmic::task::future(async move {
             let out = tokio::task::spawn_blocking(move || picture::finish(&p.source, p.position))
                 .await
                 .ok()
                 .flatten();
-            msg(Msg::Encoded(out))
+            msg(Msg::Encoded(job, out))
         })
     }
 }

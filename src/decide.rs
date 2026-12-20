@@ -768,7 +768,11 @@ mod tests {
         t.changed(t0 + ms(100));
         assert_eq!(t.arm(), None);
         t.written();
-        assert_eq!(t.arm(), None, "the tick on its way still counts after a write");
+        assert_eq!(
+            t.arm(),
+            None,
+            "the tick on its way still counts after a write"
+        );
         t.fired();
         t.changed(t0 + ms(5000));
         assert_eq!(t.arm(), Some(t0 + ms(5300)));

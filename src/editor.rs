@@ -10,7 +10,7 @@ use contacts_core::{
 };
 use cosmic::iced::widget::text_editor;
 
-use crate::decide::{DraftTimer, Notice};
+use crate::decide::{DraftTimer, MergeResult, Notice};
 
 /// A single text field of the form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -135,6 +135,8 @@ pub struct Session {
     pub job: u64,
     /// The picture being chosen or cropped.
     pub picture: Option<crate::picture::Pending>,
+    /// The number of the picture being cut and encoded; a result that carries another number is dropped.
+    pub encoding: Option<u64>,
     /// What the new picture looks like, once one was chosen.
     pub photo_preview: Option<cosmic::widget::image::Handle>,
 }
@@ -207,6 +209,7 @@ impl Session {
             newer_text: None,
             job: 0,
             picture: None,
+            encoding: None,
             photo_preview: None,
             edit,
             original_text,
@@ -255,6 +258,28 @@ impl Session {
         }
         self.timer.changed(now);
         Some(std::mem::replace(&mut self.book, book.to_string()))
+    }
+
+    /// Merges the form with `newer_text`, the card as it is now, and puts the form on it. Clashes stay in
+    /// `clashes` with Mine in the form; `premerge` keeps the edit as it was.
+    pub fn merge_with(&mut self, newer_text: String, reader: &dyn PhotoReader) -> MergeResult {
+        let newer = Card::parse(&newer_text);
+        let merged = self.edit.merge(&newer, reader);
+        let result = if merged.is_clean() {
+            MergeResult::Clean
+        } else {
+            MergeResult::Clashes
+        };
+        self.merges += 1;
+        self.premerge = Some(self.edit.clone());
+        self.newer = Some(newer.clone());
+        self.original_text = newer_text;
+        self.newer_text = None;
+        self.clashes = merged.clashes.clone();
+        self.theirs.clear();
+        self.rebase(&newer, merged.form, reader);
+        self.combined = true;
+        result
     }
 
     /// Puts the form on `newer`, the card as it is now, with `form` as merged with it, and shows what the merged form
@@ -887,7 +912,10 @@ mod tests {
         assert_eq!(s.edit.form.dates[0].value.year, Some(2002));
         assert_eq!(s.date_years, ["2002"]);
         // A category added to their list does not drop theirs.
-        s.apply(Op::Text(Text::Categories, format!("{}, book club", s.categories)), Instant::now());
+        s.apply(
+            Op::Text(Text::Categories, format!("{}, book club", s.categories)),
+            Instant::now(),
+        );
         assert_eq!(s.edit.form.categories, ["chess", "work", "book club"]);
     }
 
