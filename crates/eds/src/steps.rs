@@ -600,10 +600,8 @@ impl SaveJob {
             Verdict::SameWithEdit
                 if self.is_new() && self.refreshed.rejected && !self.refreshed.clean =>
             {
+                // Same ETag as the one sent (none) means the card has no ETag line, so it was never uploaded.
                 let card = found.unwrap_or_default();
-                if etag_of(&card).is_some() {
-                    return Done(SaveOutcome::Saved { card });
-                }
                 self.phase = Phase::RemovingQueued(card);
                 Remove(self.uid.clone())
             }
