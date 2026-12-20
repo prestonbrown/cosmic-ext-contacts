@@ -123,6 +123,7 @@ pub enum MenuAction {
     Delete,
     Undo,
     Redo,
+    Unsaved,
 }
 
 impl menu::Action for MenuAction {
@@ -166,6 +167,7 @@ pub fn keybinds() -> HashMap<KeyBind, MenuAction> {
     bind(vec![], named(Named::Delete), MenuAction::Delete);
     bind(vec![Ctrl], ch("z"), MenuAction::Undo);
     bind(vec![Ctrl, Shift], ch("z"), MenuAction::Redo);
+    bind(vec![Ctrl, Shift], ch("d"), MenuAction::Unsaved);
     m
 }
 
@@ -1198,6 +1200,7 @@ impl App {
             MenuAction::Delete => self.on_edit(EditMsg::Delete),
             MenuAction::Undo => self.on_edit(EditMsg::Undo),
             MenuAction::Redo => self.on_edit(EditMsg::Redo),
+            MenuAction::Unsaved => self.on_edit(EditMsg::Reopen(None)),
         }
     }
 

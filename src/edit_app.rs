@@ -47,6 +47,7 @@ pub enum EditMsg {
     CopyElsewhere,
     Clash(Field, bool),
     FocusFirst,
+    FocusClash(widget::Id),
     /// The Enter key reached no widget: open the shown card for editing.
     EnterOnCard,
     Saved(u64, SaveOutcome),
@@ -109,6 +110,7 @@ pub struct EditHost {
     pub add_open: bool,
     pub seq: u64,
     pub first_field: widget::Id,
+    pub clash_first: widget::Id,
     /// Drafts that still have to be checked against their book.
     pub to_verify: Vec<Draft>,
     pub verifying: std::collections::HashSet<Key>,
@@ -131,6 +133,7 @@ impl EditHost {
             add_open: false,
             seq: 0,
             first_field: widget::Id::new("edit-first-field"),
+            clash_first: widget::Id::new("edit-clash-first"),
             to_verify: Vec::new(),
             verifying: Default::default(),
             closing: false,
@@ -170,6 +173,10 @@ pub fn await_save(
 impl App {
     pub fn add_menu_open(&self) -> bool {
         self.ed.add_open
+    }
+
+    pub fn clash_id(&self) -> widget::Id {
+        self.ed.clash_first.clone()
     }
 
     pub fn first_field_id(&self) -> widget::Id {
@@ -622,7 +629,11 @@ impl App {
                 let s = self.ed.session.as_mut().expect("session");
                 s.notice = Some(n);
                 self.write_draft(Some(DraftState::Editing));
-                Task::none()
+                let id = self.ed.clash_first.clone();
+                Task::future(async move {
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    cosmic::Action::App(Message::Edit(EditMsg::FocusClash(id)))
+                })
             }
         }
     }
@@ -846,6 +857,7 @@ impl App {
                 }
                 Task::none()
             }
+            EditMsg::FocusClash(id) => widget::button::focus(id),
             EditMsg::FocusFirst => widget::text_input::focus(self.ed.first_field.clone()),
             EditMsg::Saved(seq, o) => self.on_saved(seq, o),
             EditMsg::Verified(k, o) => self.verified(k, o),

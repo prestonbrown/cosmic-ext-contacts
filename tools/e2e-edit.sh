@@ -159,4 +159,138 @@ if want delete; then
     stop_app
 fi
 
+# ---- draft: kill the app mid-edit, start it again, find the changes
+if want draft; then
+    UID3=rig-local-00007
+    card $BOOK $UID3 > "$WORK/before.vcf"
+    start_app show $BOOK $UID3
+    expect 'selected=true' "a contact is shown"
+    chord ctrl e
+    expect 'edit=open' "the form opens"
+    typed "Q"
+    sleep 1.5
+    kill -9 "$APP_PID"; wait "$APP_PID" 2> /dev/null || true
+    check "the draft survived the crash" test "$(draft_files)" = 1
+    card $BOOK $UID3 > "$WORK/after.vcf"
+    check "the card is untouched" test "$(changed_lines "$WORK/before.vcf" "$WORK/after.vcf")" = ""
+    start_app show $BOOK $UID3
+    expect 'selected=true .*drafts=1' "the draft is found again at the next start"
+    sleep 0.5
+    shotn 07-draft-banner
+    chord ctrl e
+    expect 'edit=open' "Ctrl+E continues the draft"
+    sleep 0.5
+    shotn 08-draft-reopened
+    chord ctrl s
+    expect 'edit=none drafts=0' "saving it deletes the draft" 20
+    card $BOOK $UID3 > "$WORK/after.vcf"
+    check "the draft's change is in the card (got: $(changed_lines "$WORK/before.vcf" "$WORK/after.vcf"))" grep -q 'Q' "$WORK/after.vcf"
+    # A new contact's draft comes back through the sidebar entry's key.
+    chord ctrl n
+    expect 'edit=open' "a new form"
+    typed "Draftling"
+    sleep 1.5
+    kill -9 "$APP_PID"; wait "$APP_PID" 2> /dev/null || true
+    start_app
+    expect 'drafts=1' "the new contact's draft is found again"
+    n0=$(count_cards $BOOK)
+    vdesk sh wtype -M ctrl -M shift -k d -m shift -m ctrl > /dev/null; sleep 0.8
+    expect 'edit=open' "Ctrl+Shift+D opens the unsaved new contact"
+    shotn 09-new-draft
+    chord ctrl s
+    expect 'edit=none drafts=0' "the new contact saves" 20
+    sleep 1
+    check "it is in the book" test "$(count_cards $BOOK)" = "$((n0 + 1))"
+    stop_app
+fi
+
+# ---- conflict: a second client changes the card while the form is open
+if want conflict; then
+    UID4=rig-local-00009
+    card $BOOK $UID4 > "$WORK/before.vcf"
+    start_app show $BOOK $UID4
+    expect 'selected=true' "a contact is shown"
+    chord ctrl e
+    expect 'edit=open' "the form opens"
+    typed "Mix"
+    (cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" exec python3 -I tools/rig-cards.py modify $BOOK $UID4 "Works" "Labs") > /dev/null 2>&1
+    sleep 1.5
+    chord ctrl s
+    expect 'edit=none drafts=0' "a change to another field merges and saves" 25
+    card $BOOK $UID4 > "$WORK/after.vcf"
+    check "both changes are in the card (got: $(changed_lines "$WORK/before.vcf" "$WORK/after.vcf"))" bash -c "grep -q 'Mix' '$WORK/after.vcf' && grep -q 'Labs' '$WORK/after.vcf'"
+    sleep 0.5
+    shotn 10-combined
+    # The same field on both sides: the form shows Mine and Theirs.
+    FAMILY=$(sed -n 's/^N:\([^;]*\);.*/\1/p' "$WORK/after.vcf" | head -1)
+    GIVEN=$(sed -n 's/^N:[^;]*;\([^;]*\).*/\1/p' "$WORK/after.vcf" | head -1)
+    chord ctrl e
+    expect 'edit=open' "the form opens again"
+    typed "One"
+    (cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" exec python3 -I tools/rig-cards.py modify $BOOK $UID4 "N:$FAMILY;$GIVEN" "N:$FAMILY;Theirgiven") > /dev/null 2>&1
+    sleep 1.5
+    chord ctrl s
+    expect 'edit=clash' "the same field on both sides shows the clash" 25
+    sleep 0.5
+    shotn 13-clash
+    check "the draft is kept while clashing" test "$(draft_files)" -ge 1
+    tab 1
+    keys Return
+    sleep 0.4
+    shotn 14-clash-theirs
+    chord ctrl s
+    expect 'edit=none drafts=0' "choosing Theirs and saving writes their value" 25
+    card $BOOK $UID4 > "$WORK/after3.vcf"
+    check "their given name won (got: $(grep '^N:' "$WORK/after3.vcf"))" grep -q "N:$FAMILY;Theirgiven" "$WORK/after3.vcf"
+    stop_app
+fi
+
+# ---- offline: the book is unreachable, the edit waits, then the server gets it
+if want offline; then
+    DAV=rig-dav
+    UID5=rig-dav-00002
+    card $DAV $UID5 > "$WORK/before.vcf"
+    test -s "$WORK/before.vcf" || bad "no dav card $UID5"
+    start_app show $DAV $UID5
+    expect 'selected=true' "a writable server contact is shown"
+    (cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" network down) > /dev/null 2>&1
+    sleep 3
+    chord ctrl e
+    expect 'edit=open' "the form opens"
+    typed "Off"
+    chord ctrl s
+    expect 'edit=none drafts=1' "offline: saved here, the draft stays" 40
+    sleep 0.5
+    shotn 11-waiting
+    (cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" network up) > /dev/null 2>&1
+    expect 'edit=none drafts=0' "back online: the server has it and the draft is gone" 90
+    card $DAV $UID5 > "$WORK/after.vcf"
+    check "the server card holds the edit (got: $(changed_lines "$WORK/before.vcf" "$WORK/after.vcf"))" grep -q 'Off' "$WORK/after.vcf"
+    stop_app
+fi
+
+# ---- refused: the server answers 400 to every write
+if want refused; then
+    DAV=rig-dav
+    UID6=rig-dav-00004
+    card $DAV $UID6 > "$WORK/before.vcf"
+    start_app show $DAV $UID6
+    expect 'selected=true' "a writable server contact is shown"
+    chord ctrl e
+    expect 'edit=open' "the form opens"
+    typed "Ref"
+    echo refuse > "$RIG/proxy-mode"
+    chord ctrl s
+    expect 'edit=open' "a refused save leaves the form open" 90
+    sleep 0.5
+    shotn 12-refused
+    check "the draft is kept" test "$(draft_files)" -ge 1
+    echo pass > "$RIG/proxy-mode"
+    chord ctrl s
+    expect 'edit=none drafts=0' "the same form saves once the server accepts" 90
+    card $DAV $UID6 > "$WORK/after.vcf"
+    check "the server card holds the edit" grep -q 'Ref' "$WORK/after.vcf"
+    stop_app
+fi
+
 [ "$FAILS" = 0 ] && gsay "all $PASS checks passed" || { gsay "$FAILS failed, $PASS passed"; exit 1; }

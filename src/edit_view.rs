@@ -334,7 +334,7 @@ fn clash_name(f: &Field) -> String {
     }
 }
 
-fn clash_panel<'a>(s: &'a Session) -> Option<Element<'a, Message>> {
+fn clash_panel<'a>(app: &'a App, s: &'a Session) -> Option<Element<'a, Message>> {
     if s.clashes.is_empty() {
         return None;
     }
@@ -342,21 +342,33 @@ fn clash_panel<'a>(s: &'a Session) -> Option<Element<'a, Message>> {
     let mut col = column::with_capacity(s.clashes.len() + 1)
         .spacing(sp.space_xs)
         .push(text::body(fl!("clash-intro")));
-    for c in &s.clashes {
+    for (n, c) in s.clashes.iter().enumerate() {
         let theirs = s.theirs.contains(&c.field);
         let pick = |label: String, value: &'a str, is_theirs: bool| {
             let chosen = theirs == is_theirs;
             let f = c.field.clone();
-            button::custom(
+            let b = button::custom(
                 column::with_capacity(2)
                     .push(text::caption(label))
-                    .push(text::body(if value.is_empty() { fl!("clash-empty") } else { value.to_string() })),
+                    .push(text::body(if value.is_empty() {
+                        fl!("clash-empty")
+                    } else {
+                        value.to_string()
+                    })),
             )
-            .class(theme::Button::ListItem([8.0; 4]))
-            .selected(chosen)
+            .class(if chosen {
+                theme::Button::Suggested
+            } else {
+                theme::Button::Standard
+            })
             .padding(sp.space_xs)
             .width(Length::Fill)
-            .on_press(Message::Edit(crate::edit_app::EditMsg::Clash(f, is_theirs)))
+            .on_press(Message::Edit(crate::edit_app::EditMsg::Clash(f, is_theirs)));
+            if n == 0 && !is_theirs {
+                b.id(app.clash_id())
+            } else {
+                b
+            }
         };
         col = col.push(
             column::with_capacity(2)
@@ -439,8 +451,10 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
     if let Some(b) = notice_banner(app, s, &name) {
         col = col.push(b);
     }
-    if let Some(c) = clash_panel(s) {
+    if let Some(c) = clash_panel(app, s) {
+        // The form waits while the clashes are settled.
         col = col.push(c);
+        return framed_form(app, s, col);
     }
 
     // Picture and kind.
@@ -586,6 +600,17 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
     }
     col = col.push(add_menu(app, s));
 
+    framed_form(app, s, col)
+}
+
+/// The header with Cancel and Done above the scrolling form.
+fn framed_form<'a>(
+    app: &'a App,
+    s: &'a Session,
+    col: cosmic::widget::Column<'a, Message, cosmic::Theme>,
+) -> Element<'a, Message> {
+    use crate::edit_app::EditMsg as E;
+    let sp = theme::spacing();
     let busy = s.saving;
     let done = button::suggested(fl!("edit-done"))
         .on_press_maybe((!busy && !s.problem()).then_some(Message::Edit(E::Done)));

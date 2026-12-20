@@ -44,6 +44,7 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
     }
     let file = vec![
         Item::Button(fl!("menu-new"), None, MenuAction::NewContact),
+        Item::Button(fl!("menu-unsaved"), None, MenuAction::Unsaved),
         Item::Divider,
         Item::Button(fl!("menu-close"), None, MenuAction::CloseWindow),
         Item::Button(fl!("menu-quit"), None, MenuAction::Quit),
