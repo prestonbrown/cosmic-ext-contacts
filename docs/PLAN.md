@@ -42,73 +42,95 @@ in `eds` (a separate item); the two crates do not depend on each other.
 
 All of it is re-exported from the crate root.
 
-**The form.** `Form::from_card(&Card)` is what a person edits: `name` (prefix, given, additional, family, suffix),
+**The edit.** All editing goes through `Edit`; the crate root exports no function that takes a form and a card
+separately, so a form cannot be applied to a newer card or read back from a draft's card by mistake.
+- `Edit::begin(&card, &reader)` starts editing a card. `reader` is any `Fn(&str) -> Option<Vec<u8>>` (a `file:` link in,
+  the bytes out; `eds::read_photo` fits behind one) or `&NoPhotos`. Call it when the form opens, while the file behind a
+  linked picture still holds the picture on show: the digest of the picture and, up to `MAX_PICTURE_BYTES` (4 MiB), its
+  bytes are kept. Above the limit only the digest is kept: merging still notices their change, and undo of a change to
+  that picture reports `Field::PhotoUnknown`.
+- `Edit::create()` starts a new contact (a card with nothing but a fresh UID). `Edit::reopen(&draft)` restores an edit.
+- `edit.form` is the public `Form` the interface changes. `edit.original()` is the card as editing began.
+- `edit.card()` is the card to save: the form written into the original. Send it through `repair`.
+- `edit.merge(&theirs, &reader) -> Merged` and `edit.merge_choosing(&theirs, &reader, &HashSet<Field>)` combine the
+  edit with the card as it is now. Use them when a save finds the server's card changed.
+- `edit.missing(&current, &reader) -> Vec<Field>` checks a card read back after the save: empty means saved.
+  `edit.missing_after_merge(&theirs, &merged, &current, &reader)` does the same for an edit saved through `merge`.
+- `edit.draft(book_uid, contact_uid, state) -> Draft` and `edit.undo(&saved, &reader) -> Undo`.
+
+**The form.** `edit.form` is what a person edits: `name` (prefix, given, additional, family, suffix),
 `nicknames`, `organization` (name, units), `title`, `role`, `phones`, `emails`, `addresses`, `urls`, `birthday`
 (`PartialDate`, year optional), `dates`, `related`, `notes`, `categories` and `photo: PhotoEdit` (`Keep`, `Remove`,
 `Replace { bytes, mime }`). Each repeated field is a `Vec<Item<T>>`: `value`, `label: Label`, `preferred`, and
-`origin`, the document line it was read from (None for an entry added in the form; leave it as it is on edited
-entries). Order in the vectors is not meaningful. A blank value is not written; blanking a value removes the entry.
-`Form::default()` plus `new_card` makes a new contact.
+`origin`, the document line it was read from (None for an entry added in the form; leave `origin` and `template` as
+they are on entries read from the card; make added entries with `Item::new`). Order in the vectors is not meaningful.
+A blank value is not written; blanking a value removes the entry. `Form::default()` is not for editing: use
+`Edit::create()` for a new contact.
 
 **Labels.** `label_choices(ListKind) -> &[&str]` lists the built-in labels for a field (`Label::known(name)`); a
 user's own text is `Label::custom(text)`. Custom labels are written as Apple `itemN.X-ABLabel` lines; built-in phone,
 email, address and link labels as TYPE words.
 
-**Writing.** `apply(&Card, &Form) -> Card` writes only what differs from the card's own form; other lines keep their
-bytes, order, folding and line endings. A form equal to the card's gives the same bytes. Values are escaped, folded
-at 75 octets (never inside a UTF-8 character) and encoded for the card's version: 2.1 gets quoted-printable with
-`CHARSET=UTF-8` for non-ASCII or multi-line text, 3.0 and 4.0 plain UTF-8. `new_card(&Form) -> Card` makes a
-vCard 3.0 with a fresh UID.
+**Writing.** `edit.card()` writes only what differs from the card's own form; other lines keep their bytes, order,
+folding and line endings. A form equal to the card's gives the same bytes. Values are escaped, folded at 75 octets
+(never inside a UTF-8 character) and encoded for the card's version: 2.1 gets quoted-printable with `CHARSET=UTF-8` for
+non-ASCII or multi-line text, 3.0 and 4.0 plain UTF-8.
 
-**Merging.** `merge(base: &Card, mine: &Form, theirs: &Card) -> Merged` where `base` is the card editing began from,
-`mine` the form made from it, `theirs` the card now. `Merged { form, clashes }`: `merged.apply(&theirs)` writes the
-result onto *theirs*, so its other lines and its `X-EVOLUTION-WEBDAV-ETAG` survive. `Clash { field: Field, mine,
-theirs }` carries both values as display text; `Merged.form` holds Mine for every clash.
-`merge_choosing(base, mine, theirs, &HashSet<Field>)` takes Theirs for the listed fields (the Mine / Theirs buttons).
-Repeated entries match by value and label, not position. Separate parts combine: given name against family name,
-an entry's label against its value.
+**Merging.** `Merged { form, clashes }`: `merged.apply(&theirs)` writes the result onto *theirs*, so its other lines
+and its `X-EVOLUTION-WEBDAV-ETAG` survive. `Clash { field: Field, mine, theirs }` carries both values as display text;
+`merged.form` holds Mine for every clash. `merge_choosing` takes Theirs for the listed fields (the Mine / Theirs
+buttons). Repeated entries match by value and label, not position. Separate parts combine: given name against family
+name, an entry's label against its value.
 
-**Checking a save.** `edit_missing(original, edited, current) -> Vec<Field>` lists what `edited` changed from
-`original` that `current` does not hold; `edit_present` is true when it is empty. Plain text, names, dates, labels,
-preferred flags, categories and nicknames must match exactly. A phone, email, link or address may come back with other
-punctuation or case and still count, unless the edit itself only changed punctuation: then the card cannot show
-whether the old or the new value is there, and the edit counts as missing. `X-EVOLUTION-*` lines and parameter order
-never matter. For a repeated entry `Field::Entry::base` is the line in `edited`. `original` and `edited` are the
-cards of the edit; `current` must be a card read back after the save.
+**Checking a save.** `missing` lists what the edit changed that `current` does not hold. Plain text, names, dates,
+labels, preferred flags, categories and nicknames must match exactly. A phone, email, link or address may come back
+with other punctuation or case and still count, unless the edit itself only changed punctuation: then the card cannot
+show whether the old or the new value is there, and the edit counts as missing. `X-EVOLUTION-*` lines and parameter
+order never matter. For a repeated entry `Field::Entry::base` is the line in the original. A removed entry counts as
+still there when `current` holds the same value under any label.
 
 **Pictures.** A `file:` link says nothing about the picture: on CardDAV EDS keeps one link while the file behind it
-changes, a local book hands out a new link for the same picture. The caller gives the core a `PhotoReader` (any
-`Fn(&str) -> Option<Vec<u8>>`, a link in, the bytes out; `eds::read_photo` fits behind one) and the core compares
-SHA-256 digests (`Picture::{Absent, Bytes, Link, Unknown}`). Pictures behind links are read by `edit_missing_with`,
-`edit_present_with`, `merge_with`, `merge_choosing_with`, `Undo::with_reader` and `Undo::against_with`; the plain
-forms use no reader, so every `file:` link is unknown. A picture that cannot be read is unknown: `edit_missing_with`
-returns `Field::PhotoUnknown` for it, which is neither held nor lost, so the app can say "can't confirm the photo"
-instead of "not saved" and keep the draft. A lost or foreign picture is `Field::Photo`. In a merge, my picture or
-removal goes through only when theirs holds the base's bytes; theirs holding my bytes already is fine; anything else,
-unknown included, is a `Field::Photo` clash. The base picture is read through the reader unless
-`Pictures::base` carries its digest: the file behind a CardDAV link is overwritten by the save, so the digest is
-taken when editing begins. `Draft::original_picture` stores it, `Undo::with_reader` takes it from `after`, and
-`Pictures { reader, base: Some(&draft.original_picture) }` goes to `merge_with` when a draft is reopened. EDS does
-not re-encode a PNG (probe on the private EDS, local and CardDAV books); a re-encoded picture would read as lost,
-which keeps the draft.
+changes, a local book hands out a new link for the same picture. The core compares SHA-256 digests
+(`Picture::{Absent, Bytes, Link, Unknown}`). `Edit` keeps the digest of the picture the edit began with and merges
+against it, never against the file behind the link as it is now. A picture that cannot be read is unknown:
+`missing` returns `Field::PhotoUnknown` for it, which is neither held nor lost, so the app can say "can't confirm the
+photo" and keep the draft; so does a picture the server turned into an `https:` link. A lost or foreign picture is
+`Field::Photo`. In a merge, my picture or removal goes through only when theirs holds the base's bytes; theirs holding
+my bytes already is fine; anything else, unknown included, is a `Field::Photo` clash. EDS does not re-encode a PNG
+(probe on the private EDS, local and CardDAV books); a re-encoded picture would read as lost, which keeps the draft.
 
 **Before sending.** `repair(&Card) -> Card` is step 3 of Saving: drops `X-EVOLUTION-E164` from phones, writes
-`https\:` as `https:`, writes `data:` photos as `PHOTO;ENCODING=b;TYPE=…`. Unchanged bytes if nothing needs it.
+`https\:` as `https:`, writes `data:` photos as `PHOTO;ENCODING=b;TYPE=...`. Unchanged bytes if nothing needs it.
 
 **Drafts.** `Drafts::new(dir)` with `save(&Draft)`, `load(book, contact)`, `list() -> Listing { drafts, problems }`
-and `delete(book, contact)`. `Draft { book_uid, contact_uid, state: DraftState, original: Option<Vec<u8>>,
-original_picture: Picture, edited }`; `original` is None for a new card (then `Picture::Absent`). One file per card named by a hash, mode 0600 in a 0700 folder, written to a
-temporary name and renamed. A cut-off, damaged or foreign file is an `Err` (or a `problems` entry), never a panic,
-never deleted; `save` over one moves it aside as `*.damaged-*`. `delete` removes only a valid draft of that card.
+and `delete(book, contact)`. A `Draft` comes from `edit.draft(...)` and goes back through `Edit::reopen(&draft)`;
+`book_uid`, `contact_uid` and `state: DraftState` are public, the rest is read-only (`original()`, `edited()`,
+`original_picture()`). It holds the original card, its picture digest and (for a linked picture) bytes, the edited card
+and, for every entry of the edited card, the line of the original it came from, so a reopened draft merges exactly like
+the live form. One file per card named by a hash, mode 0600 in a 0700 folder, written to a temporary name and renamed.
+The file starts with its format version (now 1). A cut-off, damaged or foreign file is an `Err` (or a `problems`
+entry), never a panic, never deleted; `save` over one moves it aside as `*.damaged-*`. A draft in a version this code
+does not know is `DraftError::UnknownVersion`: `save`, `load` and `delete` leave the file exactly as it is and the app
+should tell the person that a newer version holds the draft. `delete` removes only a valid draft of that card.
 
-**Reopening a draft.** `Form::from_draft(&original, &edited)` is the only way to turn a draft back into a form. It
-gives entries the line numbers of `original`, so `merge(&original, &form, &theirs)` behaves exactly like the live
-form did, and it carries the picture change. `Form::from_card(&edited)` does neither and must not be used for this.
-Entries that an edit changed in value and label are paired with their originals by order, so a reopened draft keeps
-their `X-ABADR` lines and unknown parameters. For a new card `original` is `Card::parse("")`.
+**Undo.** `edit.undo(&saved, &reader)` where `saved` is the card read back after the save (read the picture through
+`reader` now, while the file still holds the saved one), then `undo.against(&current, &reader) -> Merged`: the revert as
+a merge against the card as it is now, so it cannot overwrite a later change. A deleted entry comes back with its
+unknown parameters and `X-ABADR` line when it is brought back unchanged. A changed picture comes back from the bytes
+kept when editing began; when there are none the merge has a `Field::PhotoUnknown` clash. Undo assumes the edit was
+saved as `edit.card()`; for one saved through `merge`, build the undo from the merge's own edit.
 
-**Undo.** `Undo::new(&before, &after)` then `undo.against(&current) -> Merged`: the revert as a merge against the
-card as it is now, so it cannot overwrite a later change. A photo is restored only when `before` held embedded data.
+**Tests.** The writing, merging and checking functions that take a form and cards separately (`apply`, `merge*`,
+`edit_missing*`, `edit_present*`, `new_card`, `Form::from_card`, `Form::from_draft`, `Undo::new`, `Pictures`) exist only
+with the `raw` feature, which the crate's own tests turn on. The app must not.
+
+## Known limits
+
+- Hidden parameters can move between entries when two entries hold the same number in different formats and the
+  server reorders them, and when undoing an edit that swapped numbers between entries. The numbers are right; a
+  parameter nobody can see lands on the other entry.
+- ISO-2022-JP text (its escape bytes include `;`) and a Shift_JIS letter whose second byte is a backslash are not read
+  correctly.
 
 ## Decisions
 
@@ -118,16 +140,17 @@ card as it is now, so it cannot overwrite a later change. A photo is restored on
 - A picture edit merges only against a picture whose bytes are provably those of the base (see Pictures).
 - Text in a character set other than UTF-8 is decoded with `encoding_rs` by its label. Valid UTF-8 is read as UTF-8
   whatever the label says; bytes that do not fit the label (a mislabeled UTF-8) are read as Windows-1252, which maps
-  every byte, so no letter is lost. A line that is rewritten is written as UTF-8. Not handled: ISO-2022-JP, whose
+  every byte, so no letter is lost; in text that is mostly valid UTF-8 only the damaged bytes are read that way. A line that is rewritten is written as UTF-8. Not handled: ISO-2022-JP, whose
   escape bytes include `;`, and a Shift_JIS letter whose second byte is a backslash.
 - A phone number a server only reformatted (punctuation) is not an edit by the other side: my edit or deletion wins
   without a clash and my value is written exactly. When both sides reformat the same number, mine wins. A label or
   preferred change keeps theirs' formatting.
 - TYPE lists keep the form the line had. A quoted list (`TYPE="WORK,VOICE"`) is written only in a 4.0 card that
   already had one; EDS does not split a quoted list in a 3.0 card, so `WORK,VOICE` would stop being a work phone. New
-  lines use `TYPE=WORK,VOICE`. A TYPE token that loses nothing is not rewritten.
+  lines use `TYPE=WORK,VOICE`. A TYPE token that loses nothing is not rewritten. A TYPE word with a `:` or `;` in it
+  keeps its quotes, and added words go in a separate `TYPE=` parameter.
 - A value with a `;` on a `tel:` line is written as plain text without `VALUE=uri`, because the `;` would read back
-  as a URI parameter. An extension (`x12`) keeps the URI form.
+  as a URI parameter. An extension (`x12`) keeps the URI form. A value with a backslash or a line break is written as plain text too.
 
 - `Contact::lines` records the document line behind each part of the contact (`Lines`); the form and `apply` use it.
 - Not editable through the form: messaging (IMPP and `X-JABBER`-style), social profiles, mailing-list members, group
