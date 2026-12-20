@@ -57,7 +57,7 @@ fn another_cards_refusal_does_not_remove_a_good_queued_card() {
 #[test]
 fn temporary_server_answers_keep_a_queued_new_card() {
     let mut bad = Vec::new();
-    for status in [503u16, 429, 412, 401] {
+    for status in [503u16, 429, 401] {
         let mut f = Fixture::new();
         let c = card(NEW_UID, "Newly Made");
         f.go_offline();
@@ -226,10 +226,11 @@ fn verify_while_the_book_is_closed_never_says_not_saved() {
     assert!(seen.is_empty(), "{seen:?}");
 }
 
-/// The upload arrived but its answer was lost, so the next upload is answered 412. That is not a refusal:
-/// the card stays queued and is never removed.
+/// The upload arrived but its answer was lost, so every upload is answered 412. The queued copy is removed,
+/// EDS sends no DELETE for a card it never synced, and the server's own card comes in and is judged by the
+/// matcher.
 #[test]
-fn a_card_the_server_already_has_is_not_refused_or_removed() {
+fn a_card_the_server_already_has_ends_saved_and_is_left_alone() {
     let mut f = Fixture::new();
     let c = card(NEW_UID, "Newly Made");
     f.go_offline();
@@ -238,16 +239,36 @@ fn a_card_the_server_already_has_is_not_refused_or_removed() {
         SaveOutcome::WaitingToSync { .. }
     ));
     f.put_on_server(NEW_UID, &c);
+    let before = f.rig.server_card("book", NEW_UID).unwrap();
     f.go_online();
-    for _ in 0..3 {
-        let out = recv(&f.s.handle.verify(save_of(DAV, None, &c)), 200);
-        assert!(matches!(out, SaveOutcome::WaitingToSync { .. }), "{out:?}");
+    let out = f.verify_until_settled(DAV, None, &c);
+    assert!(matches!(out, SaveOutcome::Saved { .. }), "{out:?}");
+    assert_eq!(f.proxy.count("DELETE"), 0, "EDS deleted the server's card");
+    assert_eq!(f.rig.server_card("book", NEW_UID), Some(before));
+}
+
+/// The same, but the server's card has other content: the draft is kept and the server's card is offered.
+#[test]
+fn a_different_card_with_the_same_uid_on_the_server_is_replaced_and_untouched() {
+    let mut f = Fixture::new();
+    let c = card(NEW_UID, "Newly Made");
+    f.go_offline();
+    assert!(matches!(
+        f.save(DAV, None, &c),
+        SaveOutcome::WaitingToSync { .. }
+    ));
+    f.put_on_server(NEW_UID, &card(NEW_UID, "Someone Else"));
+    let before = f.rig.server_card("book", NEW_UID).unwrap();
+    f.go_online();
+    let out = f.verify_until_settled(DAV, None, &c);
+    match &out {
+        SaveOutcome::ReplacedByNewer { newer } => {
+            assert!(newer.contains("Someone Else"), "{newer}")
+        }
+        other => panic!("{other:?}"),
     }
-    assert!(
-        recv(&f.s.handle.read_card(DAV, NEW_UID), 30)
-            .unwrap()
-            .is_some()
-    );
+    assert_eq!(f.proxy.count("DELETE"), 0, "EDS deleted the server's card");
+    assert_eq!(f.rig.server_card("book", NEW_UID), Some(before));
 }
 
 /// What the direct call says: the status is in the D-Bus error name, whatever the language.
