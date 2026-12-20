@@ -275,12 +275,65 @@ impl App {
             .into_iter()
             .map(|p| self.eds.delete(&p.id.book, &p.data.text))
             .collect();
-        cosmic::task::future(async move {
-            for rx in receivers {
-                let _ = tokio::time::timeout(Duration::from_secs(30), rx.recv()).await;
-            }
-            Message::Edit(EditMsg::Exit)
-        })
+        // The window may be gone already and the process exits when this returns, so the wait cannot be a task.
+        let answered = wait_for_all(receivers, CLOSE_WAIT);
+        eprintln!("{} edit: deletes answered before exit: {answered}", crate::clock());
+        self.on_edit(EditMsg::Exit)
+    }
+}
+
+/// How long closing the window waits for the deletes it sent.
+const CLOSE_WAIT: Duration = Duration::from_secs(15);
+
+/// Waits until each receiver has an answer or `limit` has passed since the call. Returns how many answered.
+pub fn wait_for_all<T: Send + 'static>(
+    receivers: Vec<eds::Receiver<T>>,
+    limit: Duration,
+) -> usize {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let n = receivers.len();
+    for r in receivers {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = r.recv_blocking();
+            let _ = tx.send(());
+        });
+    }
+    drop(tx);
+    let deadline = std::time::Instant::now() + limit;
+    let mut answered = 0;
+    while answered < n {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if rx.recv_timeout(left).is_err() {
+            break;
+        }
+        answered += 1;
+    }
+    answered
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiting_returns_when_every_answer_is_in_and_gives_up_at_the_limit() {
+        let (t1, r1) = async_channel::bounded::<u8>(1);
+        let (t2, r2) = async_channel::bounded::<u8>(1);
+        let (_t3, r3) = async_channel::bounded::<u8>(1);
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            t2.send_blocking(2).unwrap();
+        });
+        t1.send_blocking(1).unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(wait_for_all(vec![r1, r2.clone()], Duration::from_secs(5)), 2);
+        assert!(start.elapsed() >= Duration::from_millis(140), "waited for the slow one");
+        late.join().unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(wait_for_all(vec![r3], Duration::from_millis(200)), 0);
+        let took = start.elapsed();
+        assert!(took >= Duration::from_millis(190) && took < Duration::from_secs(2), "{took:?}");
     }
 }
 

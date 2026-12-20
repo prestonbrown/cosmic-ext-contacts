@@ -971,6 +971,7 @@ dependencies = [
 name = "cosmic-ext-contacts"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "contacts-core",
  "eds",
  "futures",
