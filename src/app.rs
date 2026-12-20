@@ -830,8 +830,9 @@ impl Application for App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.update_inner(message);
+        let owed = self.state.take_owed_scroll();
         self.mark_state();
-        task
+        Task::batch([task, self.scroll_task(owed)])
     }
 
     fn dbus_activation(&mut self, msg: cosmic::dbus_activation::Message) -> Task<Message> {

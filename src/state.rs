@@ -82,6 +82,8 @@ pub struct State {
     pub card_gone: bool,
     lines: Lines,
     pub offset: f32,
+    /// The list moved to show a selection and the view has not been told yet.
+    scroll_owed: bool,
     pub view_h: f32,
     pub width: f32,
     pub layout: Layout,
@@ -114,6 +116,7 @@ impl State {
             card_gone: false,
             lines: Lines::default(),
             offset: 0.0,
+            scroll_owed: false,
             view_h: 600.0,
             width,
             layout,
@@ -553,6 +556,7 @@ impl State {
     fn reveal(&mut self, line: usize) -> Option<f32> {
         let y = self.lines.reveal(line, self.offset, self.view_h)?;
         self.offset = y;
+        self.scroll_owed = true;
         Some(y)
     }
 
@@ -623,8 +627,15 @@ impl State {
         Some(y)
     }
 
+    /// Where the view must scroll to because a selection moved the list and nobody has sent that yet. Whoever
+    /// selects may send the position `select` returns; this catches every selection that did not.
+    pub fn take_owed_scroll(&mut self) -> Option<f32> {
+        std::mem::take(&mut self.scroll_owed).then_some(self.offset)
+    }
+
     /// The list scrolled by the user.
     pub fn scrolled(&mut self, offset: f32, view_h: f32) {
+        self.scroll_owed = false;
         self.offset = offset;
         self.view_h = view_h;
     }

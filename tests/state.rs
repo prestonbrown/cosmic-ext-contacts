@@ -943,3 +943,28 @@ fn hiding_one_of_two_contacts_under_a_heading_keeps_the_heading() {
         ]
     );
 }
+
+#[test]
+fn a_selection_that_moved_the_list_owes_the_view_a_scroll_until_it_is_sent() {
+    let mut s = State::new(Config::default(), 1080.0);
+    let mut all = vec![];
+    for i in 0..200 {
+        all.push(card(&format!("u{i:03}"), "Ann", &format!("Fam{i:03}"), ""));
+    }
+    s.apply_events([
+        Event::Available,
+        Event::BookFound(book("p", "Personal", true, Status::Ready)),
+        cards("p", all),
+        Event::FirstLoadFinished { book: "p".into() },
+    ]);
+    s.scrolled(0.0, 400.0);
+    assert_eq!(s.take_owed_scroll(), None);
+    // The returned position is dropped, as a caller that forgets it would.
+    let _ = s.select(id("p", "u150"), true);
+    assert!(s.offset > 1000.0);
+    assert_eq!(s.take_owed_scroll(), Some(s.offset));
+    assert_eq!(s.take_owed_scroll(), None);
+    let _ = s.select(id("p", "u010"), true);
+    s.scrolled(77.0, 400.0);
+    assert_eq!(s.take_owed_scroll(), None);
+}
