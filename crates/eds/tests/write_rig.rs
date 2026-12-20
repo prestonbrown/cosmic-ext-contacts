@@ -241,9 +241,18 @@ fn eds_killed_during_a_save_is_read_back_after_it_returns() {
             assert_eq!(server.as_deref(), Some("written across a restart"));
         }
         // The server had not received the write yet: the draft stays and a later check settles it.
-        SaveOutcome::NotSaved { .. } | SaveOutcome::WaitingToSync { .. } => {}
+        SaveOutcome::NotSaved { .. }
+        | SaveOutcome::WaitingToSync { .. }
+        | SaveOutcome::Unknown { .. } => {}
         other => panic!("{other:?}"),
     }
+    // The read-back waited for EDS to return instead of giving up on the dead connection.
+    let lines = f.s.logs.lines();
+    assert!(
+        !lines.iter().any(|l| l.contains("read failed")),
+        "{}",
+        lines.join("\n")
+    );
     f.s.settle(3000);
     let r = recv(&f.s.handle.refresh_book(DAV), 120);
     assert!(r.clean, "{r:?}");
