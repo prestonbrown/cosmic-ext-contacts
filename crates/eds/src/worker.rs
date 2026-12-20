@@ -743,17 +743,12 @@ async fn book_session_inner(
                 }
             }
             Got::BookError(Some(Ok(m))) => {
-                // A refused upload (400, 413, 415, 422) means the server was reached and said no to some card.
-                let rejection = m
-                    .body()
-                    .deserialize::<String>()
-                    .is_ok_and(|t| is_put_refusal(&t));
+                // Only a refused upload (400, 413, 415, 422) means the server was reached and said no to some card.
+                let text = m.body().deserialize::<String>().ok();
+                let rejection = text.as_deref().is_some_and(is_put_refusal);
                 ctx.log
                     .line(&format!("book error signal http_rejection={rejection}"));
-                ctx.update(uid, |e| {
-                    e.watch.errors += 1;
-                    e.watch.rejections += u32::from(rejection);
-                });
+                ctx.update(uid, |e| e.watch.record_error(text.as_deref()));
             }
             Got::BookError(_) => return Ok(Ended::NameLost),
             Got::Props(Some(Err(_))) | Got::View(Some(Err(_))) => return Ok(Ended::NameLost),

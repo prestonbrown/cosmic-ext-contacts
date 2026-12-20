@@ -509,6 +509,7 @@ cmd_test() {
     # and run side by side.
     cargo test -p eds --features rig --test rig "$@" -- --test-threads=1
     cargo test -p eds --features rig --test write_rig "$@" -- --test-threads="${WRITE_TEST_THREADS:-6}"
+    cargo test -p eds --features rig --test write_review "$@" -- --test-threads="${WRITE_TEST_THREADS:-6}"
 }
 
 case "${1:-}" in

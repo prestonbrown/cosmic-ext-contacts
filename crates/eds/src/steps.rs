@@ -93,6 +93,14 @@ pub fn is_clean(returned: bool, watch: RefreshWatch, online: bool, connection: &
     returned && watch.progress_empty && watch.errors == 0 && online && connection == "connected"
 }
 
+impl RefreshWatch {
+    /// Counts one `Error` signal and whether its text is a refused upload.
+    pub fn record_error(&mut self, text: Option<&str>) {
+        self.errors += 1;
+        self.rejections += u32::from(text.is_some_and(is_put_refusal));
+    }
+}
+
 /// The text of an `Error` signal that says the server refused an upload with 400, 413, 415 or 422: "Failed to
 /// put data: HTTP error code 400". Any other text, in any language, is not a refusal.
 pub fn is_put_refusal(text: &str) -> bool {
@@ -512,9 +520,7 @@ impl SaveJob {
                     Done(SaveOutcome::WaitingToSync { card: now })
                 }
             }
-            (Phase::CutOffRead, Input::Card(Ok(None))) if self.refreshed.clean => {
-                Done(self.not_saved())
-            }
+            // Even after a clean refresh: the request may still be on its way to the server.
             (Phase::CutOffRead, Input::Card(Ok(None))) => Done(self.unknown()),
             (Phase::CutOffRead, Input::Card(Err(reason))) => Done(SaveOutcome::Unknown { reason }),
             (Phase::ProbeRefresh, Input::Refreshed(r)) => {
@@ -1187,7 +1193,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_card_cut_off_before_it_arrived_is_unknown_unless_a_clean_refresh_shows_it_missing() {
+    fn a_new_card_cut_off_before_it_arrived_is_unknown_even_after_a_clean_refresh() {
         let start = || {
             let (mut j, _) = SaveJob::start(None, card(None, "222"), "u1".into(), true, strict());
             j.step(Input::Replied(Err("NoReply".into())));
@@ -1207,7 +1213,7 @@ mod tests {
         j.step(clean());
         assert_eq!(
             done(j.step(Input::Card(Ok(None)))),
-            SaveOutcome::NotSaved {
+            SaveOutcome::Unknown {
                 reason: "NoReply".into()
             }
         );
@@ -1253,6 +1259,27 @@ mod tests {
         to_read_back(&mut j, Ok(()));
         let mine = card(None, "222");
         assert_eq!(j.step(found(mine)), Action::Refresh);
+    }
+
+    #[test]
+    fn an_error_signal_counts_as_a_rejection_only_when_it_is_a_refused_upload() {
+        let mut w = RefreshWatch::default();
+        w.record_error(Some("Failed to put data: HTTP error code 400"));
+        w.record_error(Some("Failed to put data: HTTP error code 503"));
+        w.record_error(Some("Could not connect to the server"));
+        w.record_error(None);
+        assert_eq!((w.errors, w.rejections), (4, 1));
+    }
+
+    #[test]
+    fn a_delete_does_not_go_ahead_after_a_refresh_that_was_only_rejected() {
+        let (mut j, _) = delete(true);
+        assert_eq!(
+            j.step(rejected()),
+            Action::Done(DeleteOutcome::Failed {
+                reason: "not-synced".into()
+            })
+        );
     }
 
     #[test]
