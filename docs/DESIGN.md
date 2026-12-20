@@ -162,15 +162,21 @@ logout or a service restart.
 | Card is missing | Deleted elsewhere, or never created |
 | ETag is the same, edit is not there | Not saved |
 
+`Refresh` returns when the sync is scheduled, not when it ends. The end is the empty `Progress`; the app waits
+for it up to the write timeout while the book is online (1.5 s when it is offline), then 200 ms more for a late
+`Error`, and only then reads the counters, `Online` and the source's status.
+
 A **clean refresh** means all of these: `Refresh` returned, a view sent `Progress` with an empty message, the
 book sent no `Error` signal, `Online` is true, and the source's `ConnectionStatus` is `connected`.
 
-A server that answers an upload with an HTTP error (a 400, say) makes EDS send an `Error` signal with the
-text "Failed to put data: HTTP error code 400" on every refresh, so no refresh is ever clean while a refused card
+A server that refuses an upload makes EDS send an `Error` signal with the text "Failed to put data: HTTP error
+code 400" on every refresh, so no refresh is ever clean while a refused card
 waits. Run 2026-12-19: the book stayed online and `connected`, and the card stayed "Waiting to sync" forever. The
 rule therefore also counts a refresh as settled when `Refresh` returned, `Progress` came with an empty message,
-the book is online and `connected`, and every `Error` signal was such an HTTP answer. A 401 or 403 is not one
-of these: EDS then sets the source to `awaiting-credentials` and the refresh takes about a minute.
+the book is online and `connected`, and every `Error` signal was a refused upload with 400, 413, 415 or 422. Other
+statuses (408, 412, 429, 5xx) are temporary, and 412 is also what a server says when it already has the card, so
+none of them is a refusal. The text is translated, so a refusal in another language is only never recognized,
+and the card keeps waiting. A 401 or 403 is not one of these: EDS then sets the source to `awaiting-credentials` and the refresh takes about a minute.
 
 In 75 cases, three runs each, this rule was wrong in one situation: a server that alters the card it receives
 and still returns an ETag for it. The app then says "saved", and nothing in EDS shows otherwise. Each server
@@ -189,7 +195,7 @@ Calls run off the UI thread with no short timeout. A save that got a 401 took 60
 | Permission denied | The same, plus "Copy to another account" |
 | Saved, not yet sent to the server | The card shows "Waiting to sync". The draft is kept until the server has it |
 | The reply was lost | Read back first. Try again is offered only if the edit is not there |
-| The server keeps refusing a new card | The draft is kept and EDS's copy is removed, because one refused card stops the whole book from syncing. The app compares the server's card with the draft and creates it again under a new UID if they differ |
+| The server keeps refusing a new card | The draft is kept and EDS's copy is removed, because one refused card stops the whole book from syncing. The error signal never says which card: a queued card without an ETag is removed and created again while online, so the answer is its own. Only a 400, 413, 415 or 422 in that create's D-Bus error name means refused. If the create fails another way the outcome is "draft only": the card is in neither place and the draft is the only copy |
 | A queued edit lost to a newer server version | A banner: "Your change to Jamie Sample was replaced." Review opens the Mine and Theirs form. This happens even when the other side changed a different field; the app then redoes the merge from the draft |
 
 Cards with kept drafts carry a marker in the list, and the sidebar shows "Unsaved changes" while there are
@@ -294,6 +300,9 @@ seen on 2026-12-18 in a private EDS with a scratch home, made-up cards and a loc
 
 The CardDAV check uses the `X-EVOLUTION-WEBDAV-ETAG` line in the card we send, so the app must send it back
 unchanged. With the line missing, the save is refused. (Source, run)
+
+- `RemoveContacts` takes only a UID. If EDS pulls a newer version between our read and the remove, that version is
+  deleted. The window is milliseconds and D-Bus has no way to close it.
 
 **Offline**
 - When EDS treats a book as disconnected, saves succeed and wait in its cache. When it thinks it is
