@@ -188,6 +188,32 @@ pub fn etag_of(card: &str) -> Option<String> {
     None
 }
 
+/// The card without its `X-EVOLUTION-WEBDAV-ETAG` line and that line's folded continuation lines.
+pub fn without_etag(card: &str) -> String {
+    let mut out = String::with_capacity(card.len());
+    let mut skipping = false;
+    for raw in card.split_inclusive('\n') {
+        let line = raw.trim_end_matches(['\r', '\n']);
+        if skipping && line.starts_with([' ', '\t']) {
+            continue;
+        }
+        skipping = false;
+        let is_etag = line.split_once(':').is_some_and(|(name, _)| {
+            let name = name.rsplit('.').next().unwrap_or("");
+            name.split(';')
+                .next()
+                .unwrap_or("")
+                .eq_ignore_ascii_case("X-EVOLUTION-WEBDAV-ETAG")
+        });
+        if is_etag {
+            skipping = true;
+        } else {
+            out.push_str(raw);
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Phase {
     ReadFirst,
@@ -235,6 +261,12 @@ impl SaveJob {
         remote: bool,
         matcher: Matcher,
     ) -> (SaveJob, Action<SaveOutcome>) {
+        // A new card never carries an ETag: a server that hashes content would hand the same one back.
+        let edited = if original.is_none() {
+            without_etag(&edited)
+        } else {
+            edited
+        };
         let sent_etag = etag_of(&edited);
         let existing = original.is_some();
         let job = SaveJob {
@@ -913,6 +945,23 @@ mod tests {
         assert!(!same_card(a, &b.replace("+1 555", "+1 556")));
         assert!(!same_card(a, &b.replace("TYPE=CELL", "TYPE=HOME")));
         assert!(same_card("A:1\r\nB:x\r\n y\r\n", "B:xy\r\nA:1"));
+    }
+
+    #[test]
+    fn a_new_card_is_sent_without_its_etag_so_an_equal_one_back_still_counts_as_saved() {
+        let text = "BEGIN:VCARD\r\nUID:u1\r\nX-EVOLUTION-WEBDAV-ETAG:abcd\r\n efgh\r\nFN:A\r\nEND:VCARD\r\n";
+        let bare = "BEGIN:VCARD\r\nUID:u1\r\nFN:A\r\nEND:VCARD\r\n";
+        assert_eq!(without_etag(text), bare);
+        assert_eq!(without_etag(bare), bare);
+        let (mut j, first) = SaveJob::start(None, text.into(), "u1".into(), true, strict());
+        assert_eq!(first, Action::Create(bare.into()));
+        j.step(Input::Replied(Ok(())));
+        // The server computed the same ETag the text carried.
+        let back = text.to_string();
+        assert_eq!(
+            done(j.step(found(back.clone()))),
+            SaveOutcome::Saved { card: back }
+        );
     }
 
     #[test]
