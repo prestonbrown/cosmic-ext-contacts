@@ -173,9 +173,11 @@ A server that refuses an upload makes EDS send an `Error` signal with the text "
 code 400" on every refresh, so no refresh is ever clean while a refused card
 waits. Run 2026-12-19: the book stayed online and `connected`, and the card stayed "Waiting to sync" forever. The
 rule therefore also counts a refresh as settled when `Refresh` returned, `Progress` came with an empty message,
-the book is online and `connected`, and every `Error` signal was a refused upload with 400, 413, 415 or 422. Other
-statuses (408, 412, 429, 5xx) are temporary, and 412 is also what a server says when it already has the card, so
-none of them is a refusal. The text is translated, so a refusal in another language is only never recognized,
+the book is online and `connected`, and every `Error` signal was an upload that got 400, 413, 415, 422 or 412. Only
+the first four are refusals. 412 is also what a server says when it already has the card: it starts the same
+ask-alone step but is never "refused", so the server's card comes in by the refresh after the create and the
+matcher decides (Saved, or Replaced by newer with the draft kept). EDS sends no DELETE for the removed queued
+copy. Other statuses (408, 429, 5xx) are temporary and leave the card waiting. The text is translated, so a refusal in another language is only never recognized,
 and the card keeps waiting. A 401 or 403 is not one of these: EDS then sets the source to `awaiting-credentials` and the refresh takes about a minute.
 
 In 75 cases, three runs each, this rule was wrong in one situation: a server that alters the card it receives
@@ -195,7 +197,7 @@ Calls run off the UI thread with no short timeout. A save that got a 401 took 60
 | Permission denied | The same, plus "Copy to another account" |
 | Saved, not yet sent to the server | The card shows "Waiting to sync". The draft is kept until the server has it |
 | The reply was lost | Read back first. Try again is offered only if the edit is not there |
-| The server keeps refusing a new card | The draft is kept and EDS's copy is removed, because one refused card stops the whole book from syncing. The error signal never says which card: a queued card without an ETag is removed and created again while online, so the answer is its own. Only a 400, 413, 415 or 422 in that create's D-Bus error name means refused. If the create fails another way the outcome is "draft only": the card is in neither place and the draft is the only copy |
+| The server keeps refusing a new card | The draft is kept and EDS's copy is removed, because one refused card stops the whole book from syncing. The error signal never says which card: a queued card without an ETag is removed and created again while online, so the answer is its own. Only a 400, 413, 415 or 422 in that create's D-Bus error name means refused. If the create is answered with another status (503, say) and the card is still missing after a refresh, the outcome is "draft only": the card is in neither place and the draft is the only copy. If the create was cut off, or the card cannot be read, the outcome is "unknown": it may still arrive |
 | A queued edit lost to a newer server version | A banner: "Your change to Jamie Sample was replaced." Review opens the Mine and Theirs form. This happens even when the other side changed a different field; the app then redoes the merge from the draft |
 
 Cards with kept drafts carry a marker in the list, and the sidebar shows "Unsaved changes" while there are
