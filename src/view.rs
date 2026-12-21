@@ -15,7 +15,7 @@ use crate::app::{App, CARD_PHOTO, LIST_W, MenuAction, Message, ROW_PHOTO, SIDEBA
 use crate::card::{ActionKind, Field, FieldKind};
 use crate::edit_app::EditMsg;
 use crate::fl;
-use crate::layout::{self, Layout, Pane, StripSlot, Zone};
+use crate::layout::{self, Layout, Pane, SEPARATOR_H, STRIP_W, StripSlot, Zone};
 use crate::list::{HEAD_H, Line, ROW_H};
 use crate::names::{self, Subtitle};
 use crate::settings::NameOrder;
@@ -373,9 +373,6 @@ fn section_heading<'a>(label: String) -> Element<'a, Message> {
 
 // ---- list
 
-/// Width of the letter strip at the right edge of the list.
-const STRIP_W: f32 = 20.0;
-
 /// The sign-in and service banners that sit above the list.
 fn banners(app: &App) -> Vec<Element<'_, Message>> {
     let st = &app.state;
@@ -606,41 +603,100 @@ fn placeholder(
 
 fn rows(app: &App) -> Element<'_, Message> {
     let st = &app.state;
+    let sp = theme::spacing();
     let lines = st.lines();
     let range = lines.built(st.offset, st.view_h);
+    let selected_line = st.selected().and_then(|id| lines.position(id));
+    let strip = st.query.trim().is_empty() && !lines.is_empty();
     let space = |h: f32| -> Element<'_, Message> { widget::space::vertical().height(h).into() };
     let mut col = column::with_capacity(range.len() + 2).push(space(lines.top(range.start)));
     for i in range.clone() {
         col = col.push(match &lines.items()[i] {
             Line::Heading(h) => heading(*h),
-            Line::Contact(id) => contact_row(app, id),
+            Line::Contact(id) => contact_row(app, id, lines.separator_after(i, selected_line)),
         });
     }
     col = col.push(space(lines.total() - lines.top(range.end)));
-    let list = widget::scrollable(container(col).width(Length::Fill).padding([
-        0,
-        theme::spacing().space_s,
-        0,
-        0,
-    ]))
+    // The scrollbar sits in the right padding; the strip, when shown, takes the room left of it.
+    let right = f32::from(sp.space_s) + if strip { STRIP_W } else { 0.0 };
+    let list = widget::scrollable(
+        container(col)
+            .width(Length::Fill)
+            .padding([0.0, right, 0.0, 0.0]),
+    )
     .id(app.scroll_id.clone())
     .on_scroll(Message::Scrolled)
     .width(Length::Fill)
     .height(Length::Fill);
-    if st.query.trim().is_empty() && !lines.is_empty() {
-        row::with_capacity(2)
-            .push(list)
-            .push(letter_strip(app))
-            .height(Length::Fill)
-            .into()
-    } else {
-        list.into()
+    if lines.is_empty() {
+        return list.into();
+    }
+    let top =
+        lines
+            .heading_of(lines.visible(st.offset, st.view_h).start)
+            .map(|h| {
+                container(container(heading(h)).width(Length::Fill).class(
+                    theme::Container::custom(|t| cosmic::iced::widget::container::Style {
+                        background: Some(cosmic::iced::Background::Color(
+                            t.cosmic().bg_color().into(),
+                        )),
+                        ..Default::default()
+                    }),
+                ))
+                .padding([0.0, f32::from(sp.space_s), 0.0, 0.0])
+                .width(Length::Fill)
+            });
+    let mut layers: Vec<Element<'_, Message>> = vec![list.into()];
+    layers.extend(top.map(Element::from));
+    if strip {
+        layers.push(
+            container(letter_strip(app))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .padding([0.0, f32::from(sp.space_s), 0.0, 0.0])
+                .into(),
+        );
+    }
+    cosmic::iced::widget::stack(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// Secondary text: the text color, dimmed.
+fn muted(t: &cosmic::Theme) -> cosmic::iced::widget::text::Style {
+    let mut c: cosmic::iced::Color = t.cosmic().on_bg_color().into();
+    c.a = 0.65;
+    cosmic::iced::widget::text::Style {
+        color: Some(c),
+        ..Default::default()
+    }
+}
+
+/// The look of a list row's button: the theme's list item, with an accent tint when selected.
+fn row_button(selected: bool) -> theme::Button {
+    use cosmic::widget::button::{Catalog, Style};
+    let base = || theme::Button::ListItem([8.0; 4]);
+    let tint = move |t: &cosmic::Theme, mut s: Style| {
+        if selected {
+            let mut c: cosmic::iced::Color = t.cosmic().accent.base.into();
+            c.a = 0.28;
+            s.background = Some(cosmic::iced::Background::Color(c));
+        }
+        s
+    };
+    theme::Button::Custom {
+        active: Box::new(move |f, t| tint(t, t.active(f, false, &base()))),
+        disabled: Box::new(move |t| t.disabled(&base())),
+        hovered: Box::new(move |f, t| tint(t, t.hovered(f, false, &base()))),
+        pressed: Box::new(move |f, t| tint(t, t.pressed(f, false, &base()))),
     }
 }
 
 fn heading<'a>(h: Heading) -> Element<'a, Message> {
     let sp = theme::spacing();
-    container(text::caption_heading(h.0.to_string()))
+    container(text::caption_heading(h.0.to_string()).class(theme::Text::Custom(muted)))
         .padding([0, sp.space_xs, 0, sp.space_xs])
         .height(Length::Fixed(HEAD_H))
         .align_y(Alignment::End)
@@ -762,7 +818,7 @@ fn name_title<'a>(
         .into()
 }
 
-fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
+fn contact_row<'a>(app: &'a App, id: &ContactId, separator: bool) -> Element<'a, Message> {
     let st = &app.state;
     let sp = theme::spacing();
     let Some(e) = st.directory().get(id) else {
@@ -782,7 +838,12 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
             | contacts_core::NameSource::Phone
             | contacts_core::NameSource::Email
     );
-    let title = name_title(&name, names::bold_range(c, st.config.name_order), weak);
+    let selected = st.selected() == Some(id);
+    let title = name_title(
+        &name,
+        names::row_bold(c, st.config.name_order, selected),
+        weak,
+    );
     let body = row::with_capacity(2)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
@@ -798,9 +859,10 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
             column::with_capacity(2)
                 .width(Length::Fill)
                 .push(title)
-                .push_maybe(
-                    (!sub.is_empty()).then(|| one_line(text::caption(sub)).width(Length::Fill)),
-                ),
+                .push_maybe((!sub.is_empty()).then(|| {
+                    one_line(text::caption(sub).class(theme::Text::Custom(muted)))
+                        .width(Length::Fill)
+                })),
         );
     let marker = app.draft_state(id).map(|s| {
         let (name, tip) = match s {
@@ -820,13 +882,42 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
         .align_y(Alignment::Center)
         .push(body.width(Length::Fill))
         .push_maybe(marker);
-    button::custom(container(body).height(Length::Fill).center_y(Length::Fill))
+    let button = button::custom(container(body).height(Length::Fill).center_y(Length::Fill))
         .padding([0, sp.space_xs])
         .width(Length::Fill)
-        .height(Length::Fixed(ROW_H))
-        .class(theme::Button::ListItem([8.0; 4]))
-        .selected(st.selected() == Some(id))
-        .on_press(Message::Select(id.clone()))
+        .height(Length::Fixed(ROW_H - SEPARATOR_H))
+        .class(row_button(selected))
+        .selected(selected)
+        .on_press(Message::Select(id.clone()));
+    // The line under a row starts at the name, under the picture's right edge.
+    let line: Element<'a, Message> = if separator {
+        container(widget::space::vertical().height(SEPARATOR_H))
+            .width(Length::Fill)
+            .class(theme::Container::custom(|t| {
+                let mut c: cosmic::iced::Color = t.cosmic().on_bg_color().into();
+                c.a = 0.14;
+                cosmic::iced::widget::container::Style {
+                    background: Some(cosmic::iced::Background::Color(c)),
+                    ..Default::default()
+                }
+            }))
+            .into()
+    } else {
+        widget::space::vertical().height(SEPARATOR_H).into()
+    };
+    let inset = f32::from(sp.space_xs) * 2.0 + ROW_PHOTO;
+    column::with_capacity(2)
+        .push(button)
+        .push(
+            row::with_capacity(2)
+                .push(widget::space::horizontal().width(inset))
+                .push(container(line).width(Length::Fill).padding([
+                    0.0,
+                    f32::from(sp.space_xs),
+                    0.0,
+                    0.0,
+                ])),
+        )
         .into()
 }
 

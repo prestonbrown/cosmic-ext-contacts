@@ -27,6 +27,11 @@ impl Layout {
     }
 }
 
+/// Width of the letter strip at the right edge of the list.
+pub const STRIP_W: f32 = 20.0;
+/// Height of the line between two rows; it is part of the row's height.
+pub const SEPARATOR_H: f32 = 1.0;
+
 /// Height of one slot of the letter strip at its smallest.
 pub const STRIP_SLOT_MIN: f32 = 16.0;
 

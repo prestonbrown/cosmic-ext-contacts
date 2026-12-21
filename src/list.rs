@@ -150,6 +150,14 @@ impl Lines {
             })
     }
 
+    /// Whether a separator is drawn under line `i`: between two contact rows, but not next to a heading, the
+    /// selected row (`selected` is its line index) or the end of the list.
+    pub fn separator_after(&self, i: usize, selected: Option<usize>) -> bool {
+        let both_contacts = matches!(self.items.get(i), Some(Line::Contact(_)))
+            && matches!(self.items.get(i + 1), Some(Line::Contact(_)));
+        both_contacts && selected != Some(i) && selected != Some(i + 1)
+    }
+
     /// The next contact line after `from` (or the first one for `None`) in direction `dir` (+1 or -1).
     pub fn step_contact(&self, from: Option<usize>, dir: i32) -> Option<usize> {
         let mut i = match from {
@@ -374,6 +382,24 @@ mod tests {
         assert_eq!(l.heading_position(Heading('Z')), None);
         assert_eq!(l.heading_of(5), Some(Heading('B')));
         assert_eq!(l.heading_of(2), Some(Heading('A')));
+    }
+
+    #[test]
+    fn separators_sit_between_contacts_only() {
+        // Lines: A, 1, 2, B, 3, 4, 5 (indices 0..=6).
+        let l = sample();
+        assert!(!l.separator_after(0, None), "under a heading");
+        assert!(l.separator_after(1, None));
+        assert!(!l.separator_after(2, None), "above a heading");
+        assert!(l.separator_after(4, None));
+        assert!(l.separator_after(5, None));
+        assert!(!l.separator_after(6, None), "last line");
+        assert!(!l.separator_after(7, None), "past the end");
+        // The selected row and the one above it have none.
+        assert!(!l.separator_after(4, Some(4)));
+        assert!(!l.separator_after(4, Some(5)));
+        assert!(l.separator_after(4, Some(6)));
+        assert!(!l.separator_after(5, Some(6)));
     }
 
     #[test]

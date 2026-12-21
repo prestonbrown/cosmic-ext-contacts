@@ -44,6 +44,15 @@ pub fn bold_range(c: &Contact, order: NameOrder) -> Option<Range<usize>> {
     Some(start..start + family.len())
 }
 
+/// What a list row draws bold: the whole name on the selected row, otherwise the family name.
+pub fn row_bold(c: &Contact, order: NameOrder, selected: bool) -> Option<Range<usize>> {
+    if selected {
+        let len = display_name(c, order).len();
+        return (len > 0).then_some(0..len);
+    }
+    bold_range(c, order)
+}
+
 /// One or two letters for a picture-less avatar: the first letters of the first and last words, or the first
 /// letter of a single word.
 pub fn initials(name: &str) -> String {
@@ -277,6 +286,17 @@ mod tests {
             bold(v, NameOrder::FirstLast).as_deref(),
             Some("Placeholder")
         );
+    }
+
+    #[test]
+    fn the_selected_row_is_bold_all_through() {
+        let two = contact("UID:1\r\nFN:Aaron Michalove\r\nN:Michalove;Aaron;;;\r\n");
+        assert_eq!(row_bold(&two, NameOrder::FirstLast, true), Some(0..15));
+        assert_eq!(row_bold(&two, NameOrder::LastFirst, true), Some(0..16));
+        assert_eq!(row_bold(&two, NameOrder::FirstLast, false), Some(6..15));
+        let one = contact("UID:2\r\nFN:Madonna\r\nN:;Madonna;;;\r\n");
+        assert_eq!(row_bold(&one, NameOrder::FirstLast, true), Some(0..7));
+        assert_eq!(row_bold(&one, NameOrder::FirstLast, false), None);
     }
 
     #[test]
