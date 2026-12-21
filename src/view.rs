@@ -15,7 +15,7 @@ use crate::app::{App, CARD_PHOTO, LIST_W, MenuAction, Message, ROW_PHOTO, SIDEBA
 use crate::card::{ActionKind, Field, FieldKind};
 use crate::edit_app::EditMsg;
 use crate::fl;
-use crate::layout::{Layout, Pane, Zone};
+use crate::layout::{self, Layout, Pane, SEPARATOR_H, STRIP_W, StripSlot, Zone};
 use crate::list::{HEAD_H, Line, ROW_H};
 use crate::names::{self, Subtitle};
 use crate::settings::NameOrder;
@@ -603,45 +603,101 @@ fn placeholder(
 
 fn rows(app: &App) -> Element<'_, Message> {
     let st = &app.state;
+    let sp = theme::spacing();
     let lines = st.lines();
     let range = lines.built(st.offset, st.view_h);
+    let selected_line = st.selected().and_then(|id| lines.position(id));
+    let strip = st.query.trim().is_empty() && !lines.is_empty();
     let space = |h: f32| -> Element<'_, Message> { widget::space::vertical().height(h).into() };
     let mut col = column::with_capacity(range.len() + 2).push(space(lines.top(range.start)));
     for i in range.clone() {
         col = col.push(match &lines.items()[i] {
             Line::Heading(h) => heading(*h),
-            Line::Contact(id) => contact_row(app, id),
+            Line::Contact(id) => contact_row(app, id, lines.separator_after(i, selected_line)),
         });
     }
     col = col.push(space(lines.total() - lines.top(range.end)));
-    let list = widget::scrollable(container(col).width(Length::Fill).padding([
-        0,
-        theme::spacing().space_s,
-        0,
-        0,
-    ]))
+    // The scrollbar sits in the right padding; the strip, when shown, takes the room left of it.
+    let right = f32::from(sp.space_s) + if strip { STRIP_W } else { 0.0 };
+    let list = widget::scrollable(
+        container(col)
+            .width(Length::Fill)
+            .padding([0.0, right, 0.0, 0.0]),
+    )
     .id(app.scroll_id.clone())
     .on_scroll(Message::Scrolled)
     .width(Length::Fill)
     .height(Length::Fill);
-    let strip = if st.query.trim().is_empty() {
-        letter_strip(app)
-    } else {
-        None
+    if lines.is_empty() {
+        return list.into();
+    }
+    let top = lines.pinned_heading(st.offset, st.view_h).map(|h| {
+        container(
+            container(heading(h))
+                .width(Length::Fill)
+                .class(theme::Container::custom(|t| {
+                    cosmic::iced::widget::container::Style {
+                        background: Some(cosmic::iced::Background::Color(
+                            t.cosmic().bg_color().into(),
+                        )),
+                        ..Default::default()
+                    }
+                })),
+        )
+        .padding([0.0, f32::from(sp.space_s), 0.0, 0.0])
+        .width(Length::Fill)
+    });
+    let mut layers: Vec<Element<'_, Message>> = vec![list.into()];
+    layers.extend(top.map(Element::from));
+    if strip {
+        layers.push(
+            container(letter_strip(app))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .padding([0.0, f32::from(sp.space_s), 0.0, 0.0])
+                .into(),
+        );
+    }
+    cosmic::iced::widget::stack(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// Secondary text: the text color, dimmed.
+fn muted(t: &cosmic::Theme) -> cosmic::iced::widget::text::Style {
+    let mut c: cosmic::iced::Color = t.cosmic().on_bg_color().into();
+    c.a = 0.65;
+    cosmic::iced::widget::text::Style {
+        color: Some(c),
+        ..Default::default()
+    }
+}
+
+/// The look of a list row's button: the theme's list item, with an accent tint when selected.
+fn row_button(selected: bool) -> theme::Button {
+    use cosmic::widget::button::{Catalog, Style};
+    let base = || theme::Button::ListItem([8.0; 4]);
+    let tint = move |t: &cosmic::Theme, mut s: Style| {
+        if selected {
+            let mut c: cosmic::iced::Color = t.cosmic().accent.base.into();
+            c.a = 0.28;
+            s.background = Some(cosmic::iced::Background::Color(c));
+        }
+        s
     };
-    match strip {
-        Some(s) => row::with_capacity(2)
-            .push(list)
-            .push(s)
-            .height(Length::Fill)
-            .into(),
-        None => list.into(),
+    theme::Button::Custom {
+        active: Box::new(move |f, t| tint(t, t.active(f, false, &base()))),
+        disabled: Box::new(move |t| t.disabled(&base())),
+        hovered: Box::new(move |f, t| tint(t, t.hovered(f, false, &base()))),
+        pressed: Box::new(move |f, t| tint(t, t.pressed(f, false, &base()))),
     }
 }
 
 fn heading<'a>(h: Heading) -> Element<'a, Message> {
     let sp = theme::spacing();
-    container(text::caption_heading(h.0.to_string()))
+    container(text::caption_heading(h.0.to_string()).class(theme::Text::Custom(muted)))
         .padding([0, sp.space_xs, 0, sp.space_xs])
         .height(Length::Fixed(HEAD_H))
         .align_y(Alignment::End)
@@ -649,28 +705,31 @@ fn heading<'a>(h: Heading) -> Element<'a, Message> {
         .into()
 }
 
-fn letter_strip(app: &App) -> Option<Element<'_, Message>> {
-    let heads = names::strip_entries(&app.state.lines().headings());
-    if heads.len() < 2 {
-        return None;
-    }
-    // About 16 px a letter; thin the strip evenly when they do not all fit.
-    let room = ((app.state.view_h / 16.0) as usize).max(4);
-    let step = heads.len().div_ceil(room).max(1);
-    let mut col = column::with_capacity(room)
+fn letter_strip(app: &App) -> Element<'_, Message> {
+    let present = app.state.lines().headings();
+    let entries = names::strip_entries(&present);
+    let mut col = column::with_capacity(entries.len())
         .align_x(Alignment::Center)
-        .width(Length::Fixed(18.0));
-    for (letter, h) in heads.into_iter().step_by(step) {
-        col = col.push(
-            mouse_area(
-                container(text::caption(letter.to_string()))
-                    .height(Length::Fixed(16.0))
-                    .center_x(18),
-            )
-            .on_press(Message::Letter(h)),
-        );
+        .width(Length::Fixed(STRIP_W))
+        .height(Length::Fill);
+    for slot in layout::strip_slots(entries.len(), app.state.view_h) {
+        let (label, target) = match slot {
+            StripSlot::Letter(i) => (
+                entries[i].0.to_string(),
+                names::jump_target(&entries, &present, i),
+            ),
+            StripSlot::Dot => ("\u{b7}".to_string(), None),
+        };
+        let cell = container(text::caption(label))
+            .width(Length::Fill)
+            .height(Length::FillPortion(1))
+            .center(Length::Fill);
+        col = col.push(match target {
+            Some(h) => mouse_area(cell).on_press(Message::Letter(h)).into(),
+            None => Element::from(cell),
+        });
     }
-    Some(container(col).center_y(Length::Fill).into())
+    col.into()
 }
 
 pub(crate) fn avatar<'a>(
@@ -719,7 +778,48 @@ pub(crate) fn avatar<'a>(
         .into()
 }
 
-fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
+/// The name line of a row, with the byte range `bold` drawn bold.
+fn name_title<'a>(
+    name: &str,
+    bold: Option<std::ops::Range<usize>>,
+    weak: bool,
+) -> Element<'a, Message> {
+    let Some(r) = bold else {
+        let t = one_line(text::body(name.to_string())).width(Length::Fill);
+        return if weak {
+            t.class(theme::Text::Default).into()
+        } else {
+            t.into()
+        };
+    };
+    let part = |s: &str,
+                bold: bool|
+     -> cosmic::iced::widget::text::Span<'a, Message, cosmic::iced::Font> {
+        let sp = cosmic::iced::widget::span(s.to_string());
+        if bold {
+            sp.font(cosmic::font::bold())
+        } else {
+            sp
+        }
+    };
+    let spans = vec![
+        part(&name[..r.start], false),
+        part(&name[r.clone()], true),
+        part(&name[r.end..], false),
+    ];
+    cosmic::iced::widget::rich_text(spans)
+        .size(14.0)
+        .line_height(cosmic::iced::widget::text::LineHeight::Absolute(
+            21.0.into(),
+        ))
+        .font(cosmic::font::default())
+        .wrapping(Wrapping::None)
+        .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
+        .width(Length::Fill)
+        .into()
+}
+
+fn contact_row<'a>(app: &'a App, id: &ContactId, separator: bool) -> Element<'a, Message> {
     let st = &app.state;
     let sp = theme::spacing();
     let Some(e) = st.directory().get(id) else {
@@ -739,12 +839,12 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
             | contacts_core::NameSource::Phone
             | contacts_core::NameSource::Email
     );
-    let title = one_line(text::body(name.clone())).width(Length::Fill);
-    let title: Element<'_, Message> = if weak {
-        title.class(theme::Text::Default).into()
-    } else {
-        title.into()
-    };
+    let selected = st.selected() == Some(id);
+    let title = name_title(
+        &name,
+        names::row_bold(c, st.config.name_order, selected),
+        weak,
+    );
     let body = row::with_capacity(2)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
@@ -760,9 +860,10 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
             column::with_capacity(2)
                 .width(Length::Fill)
                 .push(title)
-                .push_maybe(
-                    (!sub.is_empty()).then(|| one_line(text::caption(sub)).width(Length::Fill)),
-                ),
+                .push_maybe((!sub.is_empty()).then(|| {
+                    one_line(text::caption(sub).class(theme::Text::Custom(muted)))
+                        .width(Length::Fill)
+                })),
         );
     let marker = app.draft_state(id).map(|s| {
         let (name, tip) = match s {
@@ -782,13 +883,42 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
         .align_y(Alignment::Center)
         .push(body.width(Length::Fill))
         .push_maybe(marker);
-    button::custom(container(body).height(Length::Fill).center_y(Length::Fill))
+    let button = button::custom(container(body).height(Length::Fill).center_y(Length::Fill))
         .padding([0, sp.space_xs])
         .width(Length::Fill)
-        .height(Length::Fixed(ROW_H))
-        .class(theme::Button::ListItem([8.0; 4]))
-        .selected(st.selected() == Some(id))
-        .on_press(Message::Select(id.clone()))
+        .height(Length::Fixed(ROW_H - SEPARATOR_H))
+        .class(row_button(selected))
+        .selected(selected)
+        .on_press(Message::Select(id.clone()));
+    // The line under a row starts at the name, under the picture's right edge.
+    let line: Element<'a, Message> = if separator {
+        container(widget::space::vertical().height(SEPARATOR_H))
+            .width(Length::Fill)
+            .class(theme::Container::custom(|t| {
+                let mut c: cosmic::iced::Color = t.cosmic().on_bg_color().into();
+                c.a = 0.14;
+                cosmic::iced::widget::container::Style {
+                    background: Some(cosmic::iced::Background::Color(c)),
+                    ..Default::default()
+                }
+            }))
+            .into()
+    } else {
+        widget::space::vertical().height(SEPARATOR_H).into()
+    };
+    let inset = f32::from(sp.space_xs) * 2.0 + ROW_PHOTO;
+    column::with_capacity(2)
+        .push(button)
+        .push(
+            row::with_capacity(2)
+                .push(widget::space::horizontal().width(inset))
+                .push(container(line).width(Length::Fill).padding([
+                    0.0,
+                    f32::from(sp.space_xs),
+                    0.0,
+                    0.0,
+                ])),
+        )
         .into()
 }
 
