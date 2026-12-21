@@ -12,6 +12,7 @@ pub mod edit_view;
 pub mod editor;
 pub mod fl;
 pub mod focus;
+pub mod form_row;
 pub mod guard;
 pub mod layout;
 pub mod list;
@@ -22,6 +23,8 @@ pub mod picture;
 pub mod picture_ui;
 pub mod probe;
 pub mod settings;
+pub mod share;
+pub mod share_app;
 pub mod state;
 pub mod view;
 

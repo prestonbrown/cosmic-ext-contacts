@@ -15,7 +15,8 @@ use crate::app::{App, CARD_PHOTO, LIST_W, MenuAction, Message, ROW_PHOTO, SIDEBA
 use crate::card::{ActionKind, Field, FieldKind};
 use crate::edit_app::EditMsg;
 use crate::fl;
-use crate::layout::{Layout, Pane, Zone};
+use crate::form_row::{caption, field, notes_text, top_text};
+use crate::layout::{self, Layout, Pane, SEPARATOR_H, STRIP_W, Slot, StripSlot, TILE_GAP, Zone};
 use crate::list::{HEAD_H, Line, ROW_H};
 use crate::names::{self, Subtitle};
 use crate::settings::NameOrder;
@@ -42,9 +43,19 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
                 .into(),
         );
     }
+    // Copy and Export share the saved card, so they need a selected contact.
+    let has_card = st.selected_entry().is_some();
+    let share = |label: String, action: MenuAction| {
+        if has_card {
+            Item::Button(label, None, action)
+        } else {
+            Item::ButtonDisabled(label, None, action)
+        }
+    };
     let file = vec![
         Item::Button(fl!("menu-new"), None, MenuAction::NewContact),
         Item::Button(fl!("menu-unsaved"), None, MenuAction::Unsaved),
+        share(fl!("menu-export"), MenuAction::Export),
         Item::Divider,
         Item::Button(fl!("menu-close"), None, MenuAction::CloseWindow),
         Item::Button(fl!("menu-quit"), None, MenuAction::Quit),
@@ -53,6 +64,7 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         Item::Button(fl!("menu-edit"), None, MenuAction::Edit),
         Item::Button(fl!("menu-save"), None, MenuAction::Save),
         Item::Button(fl!("menu-delete"), None, MenuAction::Delete),
+        share(fl!("menu-copy-vcard"), MenuAction::CopyVcard),
         Item::Divider,
         Item::Button(fl!("menu-undo"), None, MenuAction::Undo),
         Item::Button(fl!("menu-redo"), None, MenuAction::Redo),
@@ -603,45 +615,100 @@ fn placeholder(
 
 fn rows(app: &App) -> Element<'_, Message> {
     let st = &app.state;
+    let sp = theme::spacing();
     let lines = st.lines();
     let range = lines.built(st.offset, st.view_h);
+    let selected_line = st.selected().and_then(|id| lines.position(id));
+    let strip = st.query.trim().is_empty() && !lines.is_empty();
     let space = |h: f32| -> Element<'_, Message> { widget::space::vertical().height(h).into() };
     let mut col = column::with_capacity(range.len() + 2).push(space(lines.top(range.start)));
     for i in range.clone() {
         col = col.push(match &lines.items()[i] {
             Line::Heading(h) => heading(*h),
-            Line::Contact(id) => contact_row(app, id),
+            Line::Contact(id) => contact_row(app, id, lines.separator_after(i, selected_line)),
         });
     }
     col = col.push(space(lines.total() - lines.top(range.end)));
-    let list = widget::scrollable(container(col).width(Length::Fill).padding([
-        0,
-        theme::spacing().space_s,
-        0,
-        0,
-    ]))
+    // The scrollbar sits in the right padding; the strip, when shown, takes the room left of it.
+    let right = f32::from(sp.space_s) + if strip { STRIP_W } else { 0.0 };
+    let list = widget::scrollable(
+        container(col)
+            .width(Length::Fill)
+            .padding([0.0, right, 0.0, 0.0]),
+    )
     .id(app.scroll_id.clone())
     .on_scroll(Message::Scrolled)
     .width(Length::Fill)
     .height(Length::Fill);
-    let strip = if st.query.trim().is_empty() {
-        letter_strip(app)
-    } else {
-        None
+    if lines.is_empty() {
+        return list.into();
+    }
+    let top = lines.pinned_heading(st.offset, st.view_h).map(|h| {
+        container(
+            container(heading(h))
+                .width(Length::Fill)
+                .class(theme::Container::custom(|t| {
+                    cosmic::iced::widget::container::Style {
+                        background: Some(cosmic::iced::Background::Color(
+                            t.cosmic().bg_color().into(),
+                        )),
+                        ..Default::default()
+                    }
+                })),
+        )
+        .padding([0.0, f32::from(sp.space_s), 0.0, 0.0])
+        .width(Length::Fill)
+    });
+    let mut layers: Vec<Element<'_, Message>> = vec![list.into()];
+    layers.extend(top.map(Element::from));
+    if strip {
+        layers.push(
+            container(letter_strip(app))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::End)
+                .padding([0.0, f32::from(sp.space_s), 0.0, 0.0])
+                .into(),
+        );
+    }
+    cosmic::iced::widget::stack(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// Secondary text: the theme's mid-neutral.
+fn muted(t: &cosmic::Theme) -> cosmic::iced::widget::text::Style {
+    cosmic::iced::widget::text::Style {
+        color: Some(t.cosmic().palette.neutral_8.into()),
+        ..Default::default()
+    }
+}
+
+/// The look of a list row's button: the theme's list item, with an accent tint when selected.
+fn row_button(selected: bool) -> theme::Button {
+    use cosmic::widget::button::{Catalog, Style};
+    let base = || theme::Button::ListItem([8.0; 4]);
+    let tint = move |t: &cosmic::Theme, mut s: Style| {
+        if selected {
+            // The accent over the list, as strong as the theme's own translucent overlays.
+            let mut c: cosmic::iced::Color = t.cosmic().accent.base.into();
+            c.a = t.cosmic().small_widget_divider().alpha;
+            s.background = Some(cosmic::iced::Background::Color(c));
+        }
+        s
     };
-    match strip {
-        Some(s) => row::with_capacity(2)
-            .push(list)
-            .push(s)
-            .height(Length::Fill)
-            .into(),
-        None => list.into(),
+    theme::Button::Custom {
+        active: Box::new(move |f, t| tint(t, t.active(f, false, &base()))),
+        disabled: Box::new(move |t| t.disabled(&base())),
+        hovered: Box::new(move |f, t| tint(t, t.hovered(f, false, &base()))),
+        pressed: Box::new(move |f, t| tint(t, t.pressed(f, false, &base()))),
     }
 }
 
 fn heading<'a>(h: Heading) -> Element<'a, Message> {
     let sp = theme::spacing();
-    container(text::caption_heading(h.0.to_string()))
+    container(text::caption_heading(h.0.to_string()).class(theme::Text::Custom(muted)))
         .padding([0, sp.space_xs, 0, sp.space_xs])
         .height(Length::Fixed(HEAD_H))
         .align_y(Alignment::End)
@@ -649,28 +716,31 @@ fn heading<'a>(h: Heading) -> Element<'a, Message> {
         .into()
 }
 
-fn letter_strip(app: &App) -> Option<Element<'_, Message>> {
-    let heads = names::strip_entries(&app.state.lines().headings());
-    if heads.len() < 2 {
-        return None;
-    }
-    // About 16 px a letter; thin the strip evenly when they do not all fit.
-    let room = ((app.state.view_h / 16.0) as usize).max(4);
-    let step = heads.len().div_ceil(room).max(1);
-    let mut col = column::with_capacity(room)
+fn letter_strip(app: &App) -> Element<'_, Message> {
+    let present = app.state.lines().headings();
+    let entries = names::strip_entries(&present);
+    let mut col = column::with_capacity(entries.len())
         .align_x(Alignment::Center)
-        .width(Length::Fixed(18.0));
-    for (letter, h) in heads.into_iter().step_by(step) {
-        col = col.push(
-            mouse_area(
-                container(text::caption(letter.to_string()))
-                    .height(Length::Fixed(16.0))
-                    .center_x(18),
-            )
-            .on_press(Message::Letter(h)),
-        );
+        .width(Length::Fixed(STRIP_W))
+        .height(Length::Fill);
+    for slot in layout::strip_slots(entries.len(), app.state.view_h) {
+        let (label, target) = match slot {
+            StripSlot::Letter(i) => (
+                entries[i].0.to_string(),
+                names::jump_target(&entries, &present, i),
+            ),
+            StripSlot::Dot => ("\u{b7}".to_string(), None),
+        };
+        let cell = container(text::caption(label))
+            .width(Length::Fill)
+            .height(Length::FillPortion(1))
+            .center(Length::Fill);
+        col = col.push(match target {
+            Some(h) => mouse_area(cell).on_press(Message::Letter(h)).into(),
+            None => Element::from(cell),
+        });
     }
-    Some(container(col).center_y(Length::Fill).into())
+    col.into()
 }
 
 pub(crate) fn avatar<'a>(
@@ -719,7 +789,48 @@ pub(crate) fn avatar<'a>(
         .into()
 }
 
-fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
+/// The name line of a row, with the byte range `bold` drawn bold.
+fn name_title<'a>(
+    name: &str,
+    bold: Option<std::ops::Range<usize>>,
+    weak: bool,
+) -> Element<'a, Message> {
+    let Some(r) = bold else {
+        let t = one_line(text::body(name.to_string())).width(Length::Fill);
+        return if weak {
+            t.class(theme::Text::Default).into()
+        } else {
+            t.into()
+        };
+    };
+    let part = |s: &str,
+                bold: bool|
+     -> cosmic::iced::widget::text::Span<'a, Message, cosmic::iced::Font> {
+        let sp = cosmic::iced::widget::span(s.to_string());
+        if bold {
+            sp.font(cosmic::font::bold())
+        } else {
+            sp
+        }
+    };
+    let spans = vec![
+        part(&name[..r.start], false),
+        part(&name[r.clone()], true),
+        part(&name[r.end..], false),
+    ];
+    cosmic::iced::widget::rich_text(spans)
+        .size(14.0)
+        .line_height(cosmic::iced::widget::text::LineHeight::Absolute(
+            21.0.into(),
+        ))
+        .font(cosmic::font::default())
+        .wrapping(Wrapping::None)
+        .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
+        .width(Length::Fill)
+        .into()
+}
+
+fn contact_row<'a>(app: &'a App, id: &ContactId, separator: bool) -> Element<'a, Message> {
     let st = &app.state;
     let sp = theme::spacing();
     let Some(e) = st.directory().get(id) else {
@@ -739,12 +850,12 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
             | contacts_core::NameSource::Phone
             | contacts_core::NameSource::Email
     );
-    let title = one_line(text::body(name.clone())).width(Length::Fill);
-    let title: Element<'_, Message> = if weak {
-        title.class(theme::Text::Default).into()
-    } else {
-        title.into()
-    };
+    let selected = st.selected() == Some(id);
+    let title = name_title(
+        &name,
+        names::row_bold(c, st.config.name_order, selected),
+        weak,
+    );
     let body = row::with_capacity(2)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
@@ -760,9 +871,10 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
             column::with_capacity(2)
                 .width(Length::Fill)
                 .push(title)
-                .push_maybe(
-                    (!sub.is_empty()).then(|| one_line(text::caption(sub)).width(Length::Fill)),
-                ),
+                .push_maybe((!sub.is_empty()).then(|| {
+                    one_line(text::caption(sub).class(theme::Text::Custom(muted)))
+                        .width(Length::Fill)
+                })),
         );
     let marker = app.draft_state(id).map(|s| {
         let (name, tip) = match s {
@@ -782,13 +894,42 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
         .align_y(Alignment::Center)
         .push(body.width(Length::Fill))
         .push_maybe(marker);
-    button::custom(container(body).height(Length::Fill).center_y(Length::Fill))
+    let button = button::custom(container(body).height(Length::Fill).center_y(Length::Fill))
         .padding([0, sp.space_xs])
         .width(Length::Fill)
-        .height(Length::Fixed(ROW_H))
-        .class(theme::Button::ListItem([8.0; 4]))
-        .selected(st.selected() == Some(id))
-        .on_press(Message::Select(id.clone()))
+        .height(Length::Fixed(ROW_H - SEPARATOR_H))
+        .class(row_button(selected))
+        .selected(selected)
+        .on_press(Message::Select(id.clone()));
+    // The line under a row starts at the name, under the picture's right edge.
+    let line: Element<'a, Message> = if separator {
+        container(widget::space::vertical().height(SEPARATOR_H))
+            .width(Length::Fill)
+            .class(theme::Container::custom(|t| {
+                cosmic::iced::widget::container::Style {
+                    background: Some(cosmic::iced::Background::Color(
+                        t.cosmic().bg_divider().into(),
+                    )),
+                    ..Default::default()
+                }
+            }))
+            .into()
+    } else {
+        widget::space::vertical().height(SEPARATOR_H).into()
+    };
+    let inset = f32::from(sp.space_xs) * 2.0 + ROW_PHOTO;
+    column::with_capacity(2)
+        .push(button)
+        .push(
+            row::with_capacity(2)
+                .push(widget::space::horizontal().width(inset))
+                .push(container(line).width(Length::Fill).padding([
+                    0.0,
+                    f32::from(sp.space_xs),
+                    0.0,
+                    0.0,
+                ])),
+        )
         .into()
 }
 
@@ -813,7 +954,7 @@ fn card_pane(app: &App) -> Element<'_, Message> {
     };
     let id = st.selected().cloned().expect("a card has a selection");
     let mut col = column::with_capacity(12)
-        .spacing(sp.space_m)
+        .spacing(TILE_GAP)
         .width(Length::Fill)
         .max_width(620);
 
@@ -856,32 +997,28 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         }
         None => {}
     }
+    let mut buttons: Vec<Element<'_, Message>> = Vec::new();
     if !view.read_only && !matches!(view.kind, Kind::MailingList | Kind::AppleGroup) {
-        col = col.push(
-            row::with_capacity(3)
-                .spacing(sp.space_xs)
-                .push(widget::space::horizontal().width(Length::Fill))
-                .push(
-                    button::standard(fl!("edit-button"))
-                        .leading_icon(icon::from_name("document-edit-symbolic").size(16))
-                        .on_press(Message::Edit(EditMsg::Begin)),
-                )
-                .push(
-                    button::standard(fl!("delete-button"))
-                        .leading_icon(icon::from_name("edit-delete-symbolic").size(16))
-                        .on_press(Message::Edit(EditMsg::Delete)),
-                ),
+        buttons.push(
+            button::standard(fl!("edit-button"))
+                .leading_icon(icon::from_name("document-edit-symbolic").size(16))
+                .on_press(Message::Edit(EditMsg::Begin))
+                .into(),
+        );
+        buttons.push(
+            button::standard(fl!("delete-button"))
+                .leading_icon(icon::from_name("edit-delete-symbolic").size(16))
+                .on_press(Message::Edit(EditMsg::Delete))
+                .into(),
         );
     }
-    let name_size = text::title3(view.name.clone());
     let mut head = column::with_capacity(3)
         .spacing(sp.space_xxxs)
-        .push(name_size);
-    if !view.nickname.is_empty() {
-        head = head.push(text::body(format!("\u{201c}{}\u{201d}", view.nickname)));
-    }
-    if !view.subtitle.is_empty() {
-        head = head.push(text::body(view.subtitle.clone()));
+        .align_x(Alignment::Center)
+        .width(Length::Fill)
+        .push(text::title3(view.name.clone()).align_x(Alignment::Center));
+    if !view.department.is_empty() {
+        head = head.push(text::body(view.department.clone()));
     }
     match view.kind {
         Kind::MailingList => head = head.push(text::caption(fl!("subtitle-list"))),
@@ -889,49 +1026,55 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         _ => {}
     }
     let photo = avatar(app, &id, &view.initials, view.kind, CARD_PHOTO, true);
-    col = col.push(if st.layout == Layout::Narrow {
-        // Beside the photo a long name has too little width left.
-        Element::from(
+
+    let mut actions = row::with_capacity(view.actions.len()).spacing(sp.space_s);
+    for (kind, launch) in &view.actions {
+        let (label, icon_name) = match kind {
+            ActionKind::Mail => (fl!("action-mail"), "mail-send-symbolic"),
+            ActionKind::Call => (fl!("action-call"), "call-start-symbolic"),
+            ActionKind::Message => (fl!("action-message"), "mail-message-new-symbolic"),
+            ActionKind::Map => (fl!("action-map"), "mark-location-symbolic"),
+            ActionKind::Web => (fl!("action-web"), "web-browser-symbolic"),
+        };
+        actions = actions.push(round_button(icon_name, label, launch.clone()));
+    }
+    // The name and the round buttons are centered in the room under the picture that the form's name inputs take.
+    let room = crate::layout::HEADER_H - CARD_PHOTO - sp.space_xs as f32;
+    col = col.push(crate::form_row::header(
+        photo,
+        container(
             column::with_capacity(2)
                 .spacing(sp.space_s)
-                .push(photo)
-                .push(head),
+                .align_x(Alignment::Center)
+                .width(Length::Fill)
+                .push(head)
+                .push_maybe((!view.actions.is_empty()).then_some(actions)),
         )
-    } else {
-        row::with_capacity(2)
-            .spacing(sp.space_s)
-            .align_y(Alignment::Center)
-            .push(photo)
-            .push(head)
-            .into()
-    });
+        .width(Length::Fill)
+        .center_y(Length::Fixed(room))
+        .into(),
+    ));
 
-    if !view.actions.is_empty() {
-        let mut buttons: Vec<Element<'_, Message>> = Vec::new();
-        for (kind, launch) in &view.actions {
-            let (label, icon_name) = match kind {
-                ActionKind::Mail => (fl!("action-mail"), "mail-send-symbolic"),
-                ActionKind::Call => (fl!("action-call"), "call-start-symbolic"),
-                ActionKind::Message => (fl!("action-message"), "mail-message-new-symbolic"),
-                ActionKind::Map => (fl!("action-map"), "mark-location-symbolic"),
-                ActionKind::Web => (fl!("action-web"), "web-browser-symbolic"),
-            };
-            buttons.push(
-                button::standard(label)
-                    .leading_icon(icon::from_name(icon_name).size(16))
-                    .on_press(Message::Launch(launch.clone()))
-                    .into(),
-            );
-        }
-        col = col.push(widget::flex_row(buttons).spacing(sp.space_xs));
+    for (i, f) in view.work.iter().chain(view.fields.iter()).enumerate() {
+        col = col.push(field_row(app, i, f));
     }
-
-    if !view.fields.is_empty() {
-        let mut list = widget::list_column();
-        for (i, f) in view.fields.iter().enumerate() {
-            list = list.add(field_row(app, i, f));
-        }
-        col = col.push(list);
+    if !view.groups.is_empty() {
+        col = col.push(field(
+            Slot::Line,
+            caption(fl!("add-categories")),
+            top_text(text::body(view.groups.join(", "))),
+            None,
+            None,
+        ));
+    }
+    if !view.notes.is_empty() {
+        col = col.push(field(
+            Slot::Notes,
+            caption(fl!("add-notes")),
+            notes_text(widget::selectable_text(view.notes.clone())),
+            None,
+            None,
+        ));
     }
     if !view.members.is_empty() {
         let mut list = widget::list_column();
@@ -955,18 +1098,6 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         }
         col = col.push(section(fl!("section-members"), list.into()));
     }
-    if !view.groups.is_empty() {
-        col = col.push(section(
-            fl!("section-groups"),
-            text::body(view.groups.join(", ")).into(),
-        ));
-    }
-    if !view.notes.is_empty() {
-        col = col.push(section(
-            fl!("section-notes"),
-            widget::selectable_text(view.notes.clone()).into(),
-        ));
-    }
     if let Some(book) = &view.book_name {
         let mut r = row::with_capacity(2)
             .spacing(sp.space_xxs)
@@ -977,15 +1108,7 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         r = r.push(text::caption(fl!("saved-in", book = book.clone())));
         col = col.push(r);
     }
-    container(
-        widget::scrollable(
-            container(col).padding([sp.space_s, sp.space_m, sp.space_m, sp.space_m]),
-        )
-        .id(app.card_scroll_id.clone()),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    crate::form_row::pane(None, buttons, col.into(), app.card_scroll_id.clone())
 }
 
 fn section<'a>(title: String, body: Element<'a, Message>) -> Element<'a, Message> {
@@ -1007,45 +1130,83 @@ fn default_label(kind: FieldKind) -> String {
         FieldKind::Social => fl!("label-profile"),
         FieldKind::Date => fl!("label-date"),
         FieldKind::Related => fl!("label-related"),
+        FieldKind::Nickname => fl!("add-nickname"),
+        FieldKind::Company => fl!("add-company"),
+        FieldKind::Title => fl!("add-title"),
+        FieldKind::Role => fl!("add-role"),
+    }
+}
+
+/// The label of a card row, written as the form's label menu writes it.
+pub(crate) fn label_of(f: &Field) -> String {
+    crate::edit_view::label_title(&if f.label.is_empty() {
+        default_label(f.kind)
+    } else {
+        f.label.clone()
+    })
+}
+
+/// A round icon button with a tooltip.
+fn round_button<'a>(
+    icon_name: &str,
+    label: String,
+    launch: crate::actions::Launch,
+) -> Element<'a, Message> {
+    button::icon(icon::from_name(icon_name.to_string()).size(20))
+        .padding(10)
+        .class(theme::Button::Standard)
+        .tooltip(label)
+        .on_press(Message::Launch(launch))
+        .into()
+}
+
+/// The icon and tooltip of the button at the right edge of a tile whose value opens something.
+fn action_of(f: &Field) -> Option<(&'static str, String)> {
+    if matches!(f.click, None | Some(crate::actions::Launch::Copy(_))) {
+        return None;
+    }
+    match f.kind {
+        FieldKind::Phone => Some(("call-start-symbolic", fl!("action-call"))),
+        FieldKind::Email => Some(("mail-send-symbolic", fl!("action-mail"))),
+        FieldKind::Address => Some(("mark-location-symbolic", fl!("action-map"))),
+        FieldKind::Url | FieldKind::Social => Some(("web-browser-symbolic", fl!("action-web"))),
+        _ => None,
     }
 }
 
 fn field_row<'a>(app: &App, i: usize, f: &Field) -> Element<'a, Message> {
-    let sp = theme::spacing();
-    let label = if f.label.is_empty() {
-        default_label(f.kind)
-    } else {
-        f.label.clone()
+    let text_of = |s: String| text::body(s).wrapping(Wrapping::WordOrGlyph);
+    let value: Element<'a, Message> = match &f.click {
+        Some(l) if !matches!(l, crate::actions::Launch::Copy(_)) || f.kind != FieldKind::Date => {
+            button::custom(text_of(f.text.clone()))
+                .padding(0)
+                .class(theme::Button::Link)
+                .on_press(Message::Launch(l.clone()))
+                .into()
+        }
+        _ => text_of(f.text.clone()).into(),
     };
-    let value = column::with_capacity(2)
-        .spacing(sp.space_xxxs)
-        .push(text::caption(label))
-        .push(match &f.click {
-            Some(l)
-                if !matches!(l, crate::actions::Launch::Copy(_)) || f.kind != FieldKind::Date =>
-            {
-                let b = button::custom(text::body(f.text.clone()).wrapping(Wrapping::WordOrGlyph))
-                    .padding(0)
-                    .class(theme::Button::Link)
-                    .on_press(Message::Launch(l.clone()));
-                Element::from(b)
-            }
-            _ => text::body(f.text.clone()).into(),
-        });
     let shown = app.hovered() == Some(i);
-    let copy = button::icon(icon::from_name("edit-copy-symbolic").size(16))
-        .tooltip(fl!("copy"))
-        .on_press(Message::Launch(crate::actions::copy(&f.raw)))
-        .class(copy_class(shown));
-    let r = row::with_capacity(2)
-        .align_y(Alignment::Center)
-        .spacing(sp.space_xs)
-        .push(container(value).width(Length::Fill))
-        .push_maybe(f.copyable.then_some(copy));
-    mouse_area(r)
-        .on_enter(Message::Hover(Some(i)))
-        .on_exit(Message::Hover(None))
-        .into()
+    let copy = f.copyable.then(|| -> Element<'a, Message> {
+        button::icon(icon::from_name("edit-copy-symbolic").size(16))
+            .tooltip(fl!("copy"))
+            .on_press(Message::Launch(crate::actions::copy(&f.raw)))
+            .class(copy_class(shown))
+            .into()
+    });
+    let action = action_of(f)
+        .zip(f.click.clone())
+        .map(|((name, label), l)| round_button(name, label, l));
+    mouse_area(field(
+        f.slot,
+        caption(label_of(f)),
+        top_text(value),
+        copy,
+        action,
+    ))
+    .on_enter(Message::Hover(Some(i)))
+    .on_exit(Message::Hover(None))
+    .into()
 }
 
 /// The copy button shows while its row is hovered or the button has keyboard focus.

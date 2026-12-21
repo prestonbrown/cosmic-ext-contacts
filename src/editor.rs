@@ -181,7 +181,7 @@ impl Session {
     fn new(book: &str, uid: &str, is_new: bool, edit: Edit, original_text: String) -> Session {
         let f = &edit.form;
         let shown = shown_of(f);
-        let company = !is_new && f.name == NameParts::default() && !f.organization.name.is_empty();
+        let company = !is_new && crate::card::is_company(&f.name, &f.organization);
         let mut s = Session {
             book: book.to_string(),
             uid: uid.to_string(),

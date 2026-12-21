@@ -54,6 +54,33 @@ pub(crate) fn sniff_mime(bytes: &[u8]) -> &'static str {
     }
 }
 
+/// A property line that holds `bytes` inline, ending in CRLF and folded at 75 columns: a `data:` URI for vCard 4.0,
+/// `ENCODING=b` for older versions. `name` is `PHOTO` or `LOGO`.
+pub fn inline_picture_line(name: &str, bytes: &[u8], v4: bool) -> Vec<u8> {
+    let mime = sniff_mime(bytes);
+    let data = crate::codec::base64_encode(bytes);
+    let head = if v4 {
+        format!("{name}:data:{mime};base64,")
+    } else {
+        let kind = mime.trim_start_matches("image/").to_ascii_uppercase();
+        format!("{name};ENCODING=b;TYPE={kind}:")
+    };
+    let text = format!("{head}{data}");
+    let mut out = Vec::with_capacity(text.len() + text.len() / 74 * 3 + 2);
+    let (mut col, mut first) = (0, true);
+    for c in text.bytes() {
+        if col == if first { 75 } else { 74 } {
+            out.extend_from_slice(b"\r\n ");
+            col = 0;
+            first = false;
+        }
+        out.push(c);
+        col += 1;
+    }
+    out.extend_from_slice(b"\r\n");
+    out
+}
+
 /// The picture of a card, reduced to what can be compared.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Picture {
