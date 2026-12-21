@@ -57,23 +57,27 @@ pub fn editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
     } else {
         fl!("edit-photo-choose")
     };
-    column::with_capacity(3)
+    column::with_capacity(2)
         .spacing(sp.space_xxs)
-        .align_x(Alignment::Start)
-        .width(Length::Fixed(crate::layout::PHOTO_COL_W))
+        .align_x(Alignment::Center)
+        .width(Length::Fill)
         .push(pic)
         .push(
-            button::text(label)
-                .on_press(msg(Msg::Choose))
-                .height(Length::Fixed(24.0))
-                .class(theme::Button::Link),
+            row::with_capacity(2)
+                .spacing(sp.space_m)
+                .push(
+                    button::text(label)
+                        .on_press(msg(Msg::Choose))
+                        .height(Length::Fixed(24.0))
+                        .class(theme::Button::Link),
+                )
+                .push_maybe(has.then(|| {
+                    button::text(fl!("edit-photo-remove"))
+                        .on_press(msg(Msg::Remove))
+                        .height(Length::Fixed(24.0))
+                        .class(theme::Button::Link)
+                })),
         )
-        .push_maybe(has.then(|| {
-            button::text(fl!("edit-photo-remove"))
-                .on_press(msg(Msg::Remove))
-                .height(Length::Fixed(24.0))
-                .class(theme::Button::Link)
-        }))
         .into()
 }
 

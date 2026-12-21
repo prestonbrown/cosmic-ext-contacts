@@ -11,8 +11,8 @@ use crate::decide::Notice;
 use crate::edit_app::MenuId;
 use crate::editor::{Add, DateOf, Op, Opt, Part, Session, Text};
 use crate::fl;
-use crate::form_row::{caption, field, label_w, set_narrow};
-use crate::layout::{FIELD_GAP, Slot};
+use crate::form_row::{caption, field};
+use crate::layout::{LABEL_H, Slot, TILE_GAP};
 
 /// The widest the form grows.
 const FORM_W: f32 = 620.0;
@@ -83,20 +83,34 @@ fn choice<'a>(
     shown: String,
     options: Vec<String>,
     width: Length,
+    small: bool,
     pick: impl Fn(usize) -> Message,
 ) -> Element<'a, Message> {
     let sp = theme::spacing();
     let open = app.ed.menu == Some(id);
+    // A small menu takes the place of a tile's label: no taller than the caption it stands for.
     let toggle = button::custom(
         row::with_capacity(2)
             .spacing(sp.space_xxs)
             .align_y(Alignment::Center)
-            .push(text::body(shown).width(Length::Fill))
-            .push(icon::from_name("pan-down-symbolic").size(16)),
+            .push(if small {
+                Element::from(text::caption(shown))
+            } else {
+                text::body(shown).width(Length::Fill).into()
+            })
+            .push(icon::from_name("pan-down-symbolic").size(if small { 12 } else { 16 })),
     )
-    .padding([sp.space_xxs, sp.space_xs])
+    .padding(if small {
+        [0, 0]
+    } else {
+        [sp.space_xxs, sp.space_xs]
+    })
     .width(width)
-    .class(theme::Button::Standard)
+    .class(if small {
+        theme::Button::Text
+    } else {
+        theme::Button::Standard
+    })
     .on_press(Message::Edit(crate::edit_app::EditMsg::Menu(
         (!open).then_some(id),
     )));
@@ -120,50 +134,59 @@ fn choice<'a>(
     p.into()
 }
 
-/// The label of one entry: a menu in the label column. A custom label is typed in a box with the menu's arrow
-/// beside it, in the same room.
+/// The label of one entry: a small menu where a tile has its caption.
 fn label_menu<'a>(
     app: &App,
     s: &Session,
     kind: ListKind,
     i: usize,
-    label: &'a contacts_core::Label,
+    label: &contacts_core::Label,
 ) -> Element<'a, Message> {
-    let sp = theme::spacing();
     let mut names: Vec<String> = s.menu_labels(kind).iter().map(|n| label_title(n)).collect();
     names.push(fl!("edit-custom"));
-    let pick = move |p| op(Op::Label(kind, i, p));
-    let id = MenuId::Label(kind, i);
-    if label.custom {
-        let arrow = narrow_arrow();
-        return row::with_capacity(2)
-            .spacing(sp.space_xxs)
-            .align_y(Alignment::Center)
-            .width(Length::Fixed(label_w()))
-            .push(input(fl!("edit-custom-label"), &label.name, move |s| {
-                Op::CustomLabel(kind, i, s)
-            }))
-            .push(choice(
-                app,
-                id,
-                String::new(),
-                names,
-                Length::Fixed(arrow),
-                pick,
-            ))
-            .into();
-    }
-    let shown = if label.name.is_empty() {
+    let shown = if label.custom {
+        fl!("edit-custom")
+    } else if label.name.is_empty() {
         fl!("edit-no-label")
     } else {
         label_title(&label.name)
     };
-    choice(app, id, shown, names, Length::Fixed(label_w()), pick)
+    let menu = choice(
+        app,
+        MenuId::Label(kind, i),
+        shown,
+        names,
+        Length::Shrink,
+        true,
+        move |p| op(Op::Label(kind, i, p)),
+    );
+    container(menu)
+        .height(Length::Fixed(LABEL_H))
+        .align_y(Alignment::Center)
+        .into()
 }
 
-/// The width of the menu arrow beside a custom label.
-fn narrow_arrow() -> f32 {
-    36.0
+/// The value of an entry. A custom label is typed in a box before it, on the line of the value.
+fn with_custom<'a>(
+    label: &'a contacts_core::Label,
+    kind: ListKind,
+    i: usize,
+    value: Element<'a, Message>,
+) -> Element<'a, Message> {
+    if !label.custom {
+        return value;
+    }
+    let sp = theme::spacing();
+    row::with_capacity(2)
+        .spacing(sp.space_xs)
+        .push(
+            input(fl!("edit-custom-label"), &label.name, move |s| {
+                Op::CustomLabel(kind, i, s)
+            })
+            .width(Length::FillPortion(2)),
+        )
+        .push(container(value).width(Length::FillPortion(3)))
+        .into()
 }
 
 fn preferred_button<'a>(kind: ListKind, i: usize, on: bool) -> Element<'a, Message> {
@@ -189,7 +212,12 @@ fn entry_row<'a>(
     field(
         Slot::Line,
         label_menu(app, s, kind, i, &item.label),
-        input(placeholder, &item.value, move |v| Op::Value(kind, i, v)).into(),
+        with_custom(
+            &item.label,
+            kind,
+            i,
+            input(placeholder, &item.value, move |v| Op::Value(kind, i, v)).into(),
+        ),
         Some(preferred_button(kind, i, item.preferred)),
         Some(remove_button(op(Op::Remove(kind, i)))),
     )
@@ -204,9 +232,15 @@ fn address_row<'a>(
     let sp = theme::spacing();
     let a = &item.value;
     let line = |ph: String, v: &'a str, p: Part| input(ph, v, move |x| Op::Addr(i, p, x));
+    let street = with_custom(
+        &item.label,
+        ListKind::Addresses,
+        i,
+        line(fl!("edit-street"), &a.street, Part::Street).into(),
+    );
     let mut col = column::with_capacity(6)
         .spacing(crate::layout::LINE_GAP)
-        .push(line(fl!("edit-street"), &a.street, Part::Street))
+        .push(street)
         .push(line(fl!("edit-street-2"), &a.extended, Part::Extended));
     if !a.po_box.is_empty() {
         col = col.push(line(fl!("edit-po-box"), &a.po_box, Part::PoBox));
@@ -260,6 +294,7 @@ fn date_controls<'a>(
             month_name(d.month),
             months,
             Length::Fixed(96.0),
+            false,
             move |m| op(Op::Month(of, m)),
         ))
         .push(choice(
@@ -268,6 +303,7 @@ fn date_controls<'a>(
             d.day.to_string(),
             days,
             Length::Fixed(52.0),
+            false,
             move |x| op(Op::Day(of, x)),
         ))
         .push(y)
@@ -283,10 +319,15 @@ fn related_row<'a>(
     field(
         Slot::Line,
         label_menu(app, s, ListKind::Related, i, &item.label),
-        input(fl!("edit-related-name"), &item.value.name, move |v| {
-            Op::Value(ListKind::Related, i, v)
-        })
-        .into(),
+        with_custom(
+            &item.label,
+            ListKind::Related,
+            i,
+            input(fl!("edit-related-name"), &item.value.name, move |v| {
+                Op::Value(ListKind::Related, i, v)
+            })
+            .into(),
+        ),
         None,
         Some(remove_button(op(Op::Remove(ListKind::Related, i)))),
     )
@@ -302,7 +343,12 @@ fn date_row<'a>(
     field(
         Slot::Line,
         label_menu(app, s, ListKind::Dates, i, &item.label),
-        date_controls(app, &item.value, year, DateOf::Entry(i)),
+        with_custom(
+            &item.label,
+            ListKind::Dates,
+            i,
+            date_controls(app, &item.value, year, DateOf::Entry(i)),
+        ),
         None,
         Some(remove_button(op(Op::Remove(ListKind::Dates, i)))),
     )
@@ -567,8 +613,8 @@ fn kind_button<'a>(s: &Session, label: String, company: bool) -> Element<'a, Mes
         .into()
 }
 
-/// The name inputs beside the picture of the wide form, and the Person and Company buttons under them.
-fn names_beside_picture<'a>(s: &'a Session, id: widget::Id) -> Element<'a, Message> {
+/// The name inputs under the picture, and the Person and Company buttons under them.
+fn names_under_picture<'a>(s: &'a Session, id: widget::Id) -> Element<'a, Message> {
     let sp = theme::spacing();
     let f = &s.edit.form;
     let kind = row::with_capacity(2)
@@ -625,55 +671,14 @@ fn names_beside_picture<'a>(s: &'a Session, id: widget::Id) -> Element<'a, Messa
             .width(Length::Fixed(96.0)),
         );
     }
-    col.push(last.push(kind)).into()
-}
-
-/// The name inputs of the narrow form, one to a row.
-fn names_stacked<'a>(s: &'a Session, id: widget::Id) -> Element<'a, Message> {
-    let sp = theme::spacing();
-    let f = &s.edit.form;
-    let mut names = column::with_capacity(6)
-        .spacing(sp.space_xs)
-        .width(Length::Fill);
-    if s.company {
-        names = names
-            .push(single(
-                fl!("edit-company-name"),
-                &f.organization.name,
-                Text::Company,
-                None,
-                Some(id),
-            ))
-            .push(single(
-                fl!("edit-department"),
-                f.organization.units.first().map_or("", String::as_str),
-                Text::Department,
-                None,
-                None,
-            ));
-    } else {
-        for (label, v, t, first) in [
-            (fl!("edit-prefix"), &f.name.prefix, Text::Prefix, false),
-            (fl!("edit-first"), &f.name.given, Text::Given, true),
-            (
-                fl!("edit-middle"),
-                &f.name.additional,
-                Text::Additional,
-                false,
-            ),
-            (fl!("edit-last"), &f.name.family, Text::Family, false),
-            (fl!("edit-suffix"), &f.name.suffix, Text::Suffix, false),
-        ] {
-            names = names.push(single(label, v, t, None, first.then(|| id.clone())));
-        }
-    }
-    names.into()
+    container(col.push(last.push(kind)))
+        .width(Length::Fill)
+        .max_width(crate::layout::NAME_INPUTS_W)
+        .into()
 }
 
 /// The form of the open edit, in place of the card.
 pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
-    let narrow = app.state.layout == crate::layout::Layout::Narrow;
-    set_narrow(narrow);
     let sp = theme::spacing();
     let f = &s.edit.form;
     let name = crate::names::display_name(
@@ -681,7 +686,7 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
         crate::settings::NameOrder::FirstLast,
     );
     let mut col = column::with_capacity(24)
-        .spacing(FIELD_GAP)
+        .spacing(TILE_GAP)
         .width(Length::Fill)
         .max_width(FORM_W);
     if let Some(b) = notice_banner(app, s, &name) {
@@ -697,26 +702,10 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
         col = col.push(account_choice(app, s));
     }
     let id = app.first_field_id();
-    if narrow {
-        let kind = column::with_capacity(2)
-            .spacing(sp.space_xs)
-            .push(kind_button(s, fl!("edit-person"), false))
-            .push(kind_button(s, fl!("edit-company"), true));
-        col = col
-            .push(
-                row::with_capacity(2)
-                    .spacing(sp.space_m)
-                    .align_y(Alignment::Center)
-                    .push(crate::picture_ui::editor(app, s))
-                    .push(kind),
-            )
-            .push(names_stacked(s, id));
-    } else {
-        col = col.push(crate::form_row::header(
-            crate::picture_ui::editor(app, s),
-            names_beside_picture(s, id),
-        ));
-    }
+    col = col.push(crate::form_row::header(
+        crate::picture_ui::editor(app, s),
+        names_under_picture(s, id),
+    ));
 
     // Nickname, company and department, job title and role, filled-in ones first.
     if s.is_shown(Opt::Nickname) {
@@ -872,13 +861,14 @@ fn account_choice<'a>(app: &'a App, s: &Session) -> Element<'a, Message> {
     row::with_capacity(2)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)
-        .push(caption(fl!("edit-save-in")))
+        .push(text::body(fl!("edit-save-in")).width(Length::Fixed(120.0)))
         .push(choice(
             app,
             MenuId::Book,
             shown,
             names,
             Length::Fixed(170.0),
+            false,
             move |i| Message::Edit(crate::edit_app::EditMsg::NewBook(uids[i].clone())),
         ))
         .into()

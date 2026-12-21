@@ -854,7 +854,7 @@ mod tests {
         let tops_card = crate::layout::tops(&on_card, 300.0);
         let tops_form = crate::layout::tops(&in_form, 300.0);
         assert_eq!(tops_card, tops_form);
-        // 7 lines of 40 + 8, then the first address starts at 300 + 7 * 48.
-        assert_eq!(tops_card[7], 636.0);
+        // 7 tiles of 78 + 8, then the first address starts at 300 + 7 * 86.
+        assert_eq!(tops_card[7], 902.0);
     }
 }

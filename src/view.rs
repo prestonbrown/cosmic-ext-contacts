@@ -16,7 +16,7 @@ use crate::card::{ActionKind, Field, FieldKind};
 use crate::edit_app::EditMsg;
 use crate::fl;
 use crate::form_row::{caption, field, notes_text, top_text};
-use crate::layout::{FIELD_GAP, Layout, Pane, Slot, Zone};
+use crate::layout::{Layout, Pane, Slot, TILE_GAP, Zone};
 use crate::list::{HEAD_H, Line, ROW_H};
 use crate::names::{self, Subtitle};
 use crate::settings::NameOrder;
@@ -813,10 +813,8 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         return container(text::body(msg)).center(Length::Fill).into();
     };
     let id = st.selected().cloned().expect("a card has a selection");
-    let narrow = st.layout == Layout::Narrow;
-    crate::form_row::set_narrow(narrow);
     let mut col = column::with_capacity(12)
-        .spacing(FIELD_GAP)
+        .spacing(TILE_GAP)
         .width(Length::Fill)
         .max_width(620);
 
@@ -876,7 +874,9 @@ fn card_pane(app: &App) -> Element<'_, Message> {
     }
     let mut head = column::with_capacity(3)
         .spacing(sp.space_xxxs)
-        .push(text::title3(view.name.clone()));
+        .align_x(Alignment::Center)
+        .width(Length::Fill)
+        .push(text::title3(view.name.clone()).align_x(Alignment::Center));
     if !view.department.is_empty() {
         head = head.push(text::body(view.department.clone()));
     }
@@ -887,45 +887,33 @@ fn card_pane(app: &App) -> Element<'_, Message> {
     }
     let photo = avatar(app, &id, &view.initials, view.kind, CARD_PHOTO, true);
 
-    let actions: Option<Element<'_, Message>> = (!view.actions.is_empty()).then(|| {
-        let mut buttons: Vec<Element<'_, Message>> = Vec::new();
-        for (kind, launch) in &view.actions {
-            let (label, icon_name) = match kind {
-                ActionKind::Mail => (fl!("action-mail"), "mail-send-symbolic"),
-                ActionKind::Call => (fl!("action-call"), "call-start-symbolic"),
-                ActionKind::Message => (fl!("action-message"), "mail-message-new-symbolic"),
-                ActionKind::Map => (fl!("action-map"), "mark-location-symbolic"),
-                ActionKind::Web => (fl!("action-web"), "web-browser-symbolic"),
-            };
-            buttons.push(
-                button::standard(label)
-                    .leading_icon(icon::from_name(icon_name).size(16))
-                    .on_press(Message::Launch(launch.clone()))
-                    .into(),
-            );
-        }
-        widget::flex_row(buttons).spacing(sp.space_xs).into()
-    });
-    if narrow {
-        // Beside the photo a long name has too little width left.
-        col = col
-            .push(
-                column::with_capacity(2)
-                    .spacing(sp.space_s)
-                    .push(photo)
-                    .push(head),
-            )
-            .push_maybe(actions);
-    } else {
-        // The name and the buttons sit beside the picture, in the room the form's name inputs take.
-        let right = head.push_maybe(actions).spacing(sp.space_xs);
-        col = col.push(crate::form_row::header(
-            photo,
-            container(right)
-                .padding(cosmic::iced::Padding::ZERO.top(sp.space_s))
-                .into(),
-        ));
+    let mut actions = row::with_capacity(view.actions.len()).spacing(sp.space_s);
+    for (kind, launch) in &view.actions {
+        let (label, icon_name) = match kind {
+            ActionKind::Mail => (fl!("action-mail"), "mail-send-symbolic"),
+            ActionKind::Call => (fl!("action-call"), "call-start-symbolic"),
+            ActionKind::Message => (fl!("action-message"), "mail-message-new-symbolic"),
+            ActionKind::Map => (fl!("action-map"), "mark-location-symbolic"),
+            ActionKind::Web => (fl!("action-web"), "web-browser-symbolic"),
+        };
+        actions = actions.push(round_button(icon_name, label, launch.clone()));
     }
+    // The name and the round buttons are centered in the room under the picture that the form's name inputs take.
+    let room = crate::layout::HEADER_H - CARD_PHOTO - sp.space_xs as f32;
+    col = col.push(crate::form_row::header(
+        photo,
+        container(
+            column::with_capacity(2)
+                .spacing(sp.space_s)
+                .align_x(Alignment::Center)
+                .width(Length::Fill)
+                .push(head)
+                .push_maybe((!view.actions.is_empty()).then_some(actions)),
+        )
+        .width(Length::Fill)
+        .center_y(Length::Fixed(room))
+        .into(),
+    ));
 
     for (i, f) in view.work.iter().chain(view.fields.iter()).enumerate() {
         col = col.push(field_row(app, i, f));
@@ -934,7 +922,7 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         col = col.push(field(
             Slot::Line,
             caption(fl!("add-categories")),
-            text::body(view.groups.join(", ")).into(),
+            top_text(text::body(view.groups.join(", "))),
             None,
             None,
         ));
@@ -1018,6 +1006,34 @@ pub(crate) fn label_of(f: &Field) -> String {
     })
 }
 
+/// A round icon button with a tooltip.
+fn round_button<'a>(
+    icon_name: &str,
+    label: String,
+    launch: crate::actions::Launch,
+) -> Element<'a, Message> {
+    button::icon(icon::from_name(icon_name.to_string()).size(20))
+        .padding(10)
+        .class(theme::Button::Standard)
+        .tooltip(label)
+        .on_press(Message::Launch(launch))
+        .into()
+}
+
+/// The icon and tooltip of the button at the right edge of a tile whose value opens something.
+fn action_of(f: &Field) -> Option<(&'static str, String)> {
+    if matches!(f.click, None | Some(crate::actions::Launch::Copy(_))) {
+        return None;
+    }
+    match f.kind {
+        FieldKind::Phone => Some(("call-start-symbolic", fl!("action-call"))),
+        FieldKind::Email => Some(("mail-send-symbolic", fl!("action-mail"))),
+        FieldKind::Address => Some(("mark-location-symbolic", fl!("action-map"))),
+        FieldKind::Url | FieldKind::Social => Some(("web-browser-symbolic", fl!("action-web"))),
+        _ => None,
+    }
+}
+
 fn field_row<'a>(app: &App, i: usize, f: &Field) -> Element<'a, Message> {
     let text_of = |s: String| text::body(s).wrapping(Wrapping::WordOrGlyph);
     let value: Element<'a, Message> = match &f.click {
@@ -1030,11 +1046,6 @@ fn field_row<'a>(app: &App, i: usize, f: &Field) -> Element<'a, Message> {
         }
         _ => text_of(f.text.clone()).into(),
     };
-    let value = if matches!(f.slot, Slot::Line) {
-        value
-    } else {
-        top_text(value)
-    };
     let shown = app.hovered() == Some(i);
     let copy = f.copyable.then(|| -> Element<'a, Message> {
         button::icon(icon::from_name("edit-copy-symbolic").size(16))
@@ -1043,10 +1054,19 @@ fn field_row<'a>(app: &App, i: usize, f: &Field) -> Element<'a, Message> {
             .class(copy_class(shown))
             .into()
     });
-    mouse_area(field(f.slot, caption(label_of(f)), value, copy, None))
-        .on_enter(Message::Hover(Some(i)))
-        .on_exit(Message::Hover(None))
-        .into()
+    let action = action_of(f)
+        .zip(f.click.clone())
+        .map(|((name, label), l)| round_button(name, label, l));
+    mouse_area(field(
+        f.slot,
+        caption(label_of(f)),
+        top_text(value),
+        copy,
+        action,
+    ))
+    .on_enter(Message::Hover(Some(i)))
+    .on_exit(Message::Hover(None))
+    .into()
 }
 
 /// The copy button shows while its row is hovered or the button has keyboard focus.
