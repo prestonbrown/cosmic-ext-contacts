@@ -59,17 +59,19 @@ pub fn editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
     };
     column::with_capacity(3)
         .spacing(sp.space_xxs)
-        .align_x(Alignment::Center)
-        .width(Length::Fixed(CARD_PHOTO + 40.0))
+        .align_x(Alignment::Start)
+        .width(Length::Fixed(crate::layout::PHOTO_COL_W))
         .push(pic)
         .push(
             button::text(label)
                 .on_press(msg(Msg::Choose))
+                .height(Length::Fixed(24.0))
                 .class(theme::Button::Link),
         )
         .push_maybe(has.then(|| {
             button::text(fl!("edit-photo-remove"))
                 .on_press(msg(Msg::Remove))
+                .height(Length::Fixed(24.0))
                 .class(theme::Button::Link)
         }))
         .into()

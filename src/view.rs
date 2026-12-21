@@ -15,7 +15,8 @@ use crate::app::{App, CARD_PHOTO, LIST_W, MenuAction, Message, ROW_PHOTO, SIDEBA
 use crate::card::{ActionKind, Field, FieldKind};
 use crate::edit_app::EditMsg;
 use crate::fl;
-use crate::layout::{Layout, Pane, Zone};
+use crate::form_row::{caption, field, notes_text, top_text};
+use crate::layout::{FIELD_GAP, Layout, Pane, Slot, Zone};
 use crate::list::{HEAD_H, Line, ROW_H};
 use crate::names::{self, Subtitle};
 use crate::settings::NameOrder;
@@ -812,8 +813,10 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         return container(text::body(msg)).center(Length::Fill).into();
     };
     let id = st.selected().cloned().expect("a card has a selection");
+    let narrow = st.layout == Layout::Narrow;
+    crate::form_row::set_narrow(narrow);
     let mut col = column::with_capacity(12)
-        .spacing(sp.space_m)
+        .spacing(FIELD_GAP)
         .width(Length::Fill)
         .max_width(620);
 
@@ -856,32 +859,26 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         }
         None => {}
     }
+    let mut buttons: Vec<Element<'_, Message>> = Vec::new();
     if !view.read_only && !matches!(view.kind, Kind::MailingList | Kind::AppleGroup) {
-        col = col.push(
-            row::with_capacity(3)
-                .spacing(sp.space_xs)
-                .push(widget::space::horizontal().width(Length::Fill))
-                .push(
-                    button::standard(fl!("edit-button"))
-                        .leading_icon(icon::from_name("document-edit-symbolic").size(16))
-                        .on_press(Message::Edit(EditMsg::Begin)),
-                )
-                .push(
-                    button::standard(fl!("delete-button"))
-                        .leading_icon(icon::from_name("edit-delete-symbolic").size(16))
-                        .on_press(Message::Edit(EditMsg::Delete)),
-                ),
+        buttons.push(
+            button::standard(fl!("edit-button"))
+                .leading_icon(icon::from_name("document-edit-symbolic").size(16))
+                .on_press(Message::Edit(EditMsg::Begin))
+                .into(),
+        );
+        buttons.push(
+            button::standard(fl!("delete-button"))
+                .leading_icon(icon::from_name("edit-delete-symbolic").size(16))
+                .on_press(Message::Edit(EditMsg::Delete))
+                .into(),
         );
     }
-    let name_size = text::title3(view.name.clone());
     let mut head = column::with_capacity(3)
         .spacing(sp.space_xxxs)
-        .push(name_size);
-    if !view.nickname.is_empty() {
-        head = head.push(text::body(format!("\u{201c}{}\u{201d}", view.nickname)));
-    }
-    if !view.subtitle.is_empty() {
-        head = head.push(text::body(view.subtitle.clone()));
+        .push(text::title3(view.name.clone()));
+    if !view.department.is_empty() {
+        head = head.push(text::body(view.department.clone()));
     }
     match view.kind {
         Kind::MailingList => head = head.push(text::caption(fl!("subtitle-list"))),
@@ -889,24 +886,8 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         _ => {}
     }
     let photo = avatar(app, &id, &view.initials, view.kind, CARD_PHOTO, true);
-    col = col.push(if st.layout == Layout::Narrow {
-        // Beside the photo a long name has too little width left.
-        Element::from(
-            column::with_capacity(2)
-                .spacing(sp.space_s)
-                .push(photo)
-                .push(head),
-        )
-    } else {
-        row::with_capacity(2)
-            .spacing(sp.space_s)
-            .align_y(Alignment::Center)
-            .push(photo)
-            .push(head)
-            .into()
-    });
 
-    if !view.actions.is_empty() {
+    let actions: Option<Element<'_, Message>> = (!view.actions.is_empty()).then(|| {
         let mut buttons: Vec<Element<'_, Message>> = Vec::new();
         for (kind, launch) in &view.actions {
             let (label, icon_name) = match kind {
@@ -923,15 +904,49 @@ fn card_pane(app: &App) -> Element<'_, Message> {
                     .into(),
             );
         }
-        col = col.push(widget::flex_row(buttons).spacing(sp.space_xs));
+        widget::flex_row(buttons).spacing(sp.space_xs).into()
+    });
+    if narrow {
+        // Beside the photo a long name has too little width left.
+        col = col
+            .push(
+                column::with_capacity(2)
+                    .spacing(sp.space_s)
+                    .push(photo)
+                    .push(head),
+            )
+            .push_maybe(actions);
+    } else {
+        // The name and the buttons sit beside the picture, in the room the form's name inputs take.
+        let right = head.push_maybe(actions).spacing(sp.space_xs);
+        col = col.push(crate::form_row::header(
+            photo,
+            container(right)
+                .padding(cosmic::iced::Padding::ZERO.top(sp.space_s))
+                .into(),
+        ));
     }
 
-    if !view.fields.is_empty() {
-        let mut list = widget::list_column();
-        for (i, f) in view.fields.iter().enumerate() {
-            list = list.add(field_row(app, i, f));
-        }
-        col = col.push(list);
+    for (i, f) in view.work.iter().chain(view.fields.iter()).enumerate() {
+        col = col.push(field_row(app, i, f));
+    }
+    if !view.groups.is_empty() {
+        col = col.push(field(
+            Slot::Line,
+            caption(fl!("add-categories")),
+            text::body(view.groups.join(", ")).into(),
+            None,
+            None,
+        ));
+    }
+    if !view.notes.is_empty() {
+        col = col.push(field(
+            Slot::Notes,
+            caption(fl!("add-notes")),
+            notes_text(widget::selectable_text(view.notes.clone())),
+            None,
+            None,
+        ));
     }
     if !view.members.is_empty() {
         let mut list = widget::list_column();
@@ -955,18 +970,6 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         }
         col = col.push(section(fl!("section-members"), list.into()));
     }
-    if !view.groups.is_empty() {
-        col = col.push(section(
-            fl!("section-groups"),
-            text::body(view.groups.join(", ")).into(),
-        ));
-    }
-    if !view.notes.is_empty() {
-        col = col.push(section(
-            fl!("section-notes"),
-            widget::selectable_text(view.notes.clone()).into(),
-        ));
-    }
     if let Some(book) = &view.book_name {
         let mut r = row::with_capacity(2)
             .spacing(sp.space_xxs)
@@ -977,15 +980,7 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         r = r.push(text::caption(fl!("saved-in", book = book.clone())));
         col = col.push(r);
     }
-    container(
-        widget::scrollable(
-            container(col).padding([sp.space_s, sp.space_m, sp.space_m, sp.space_m]),
-        )
-        .id(app.card_scroll_id.clone()),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    crate::form_row::pane(None, buttons, col.into(), app.card_scroll_id.clone())
 }
 
 fn section<'a>(title: String, body: Element<'a, Message>) -> Element<'a, Message> {
@@ -1007,42 +1002,48 @@ fn default_label(kind: FieldKind) -> String {
         FieldKind::Social => fl!("label-profile"),
         FieldKind::Date => fl!("label-date"),
         FieldKind::Related => fl!("label-related"),
+        FieldKind::Nickname => fl!("add-nickname"),
+        FieldKind::Company => fl!("add-company"),
+        FieldKind::Title => fl!("add-title"),
+        FieldKind::Role => fl!("add-role"),
     }
 }
 
-fn field_row<'a>(app: &App, i: usize, f: &Field) -> Element<'a, Message> {
-    let sp = theme::spacing();
-    let label = if f.label.is_empty() {
+/// The label of a card row, written as the form's label menu writes it.
+pub(crate) fn label_of(f: &Field) -> String {
+    crate::edit_view::label_title(&if f.label.is_empty() {
         default_label(f.kind)
     } else {
         f.label.clone()
+    })
+}
+
+fn field_row<'a>(app: &App, i: usize, f: &Field) -> Element<'a, Message> {
+    let text_of = |s: String| text::body(s).wrapping(Wrapping::WordOrGlyph);
+    let value: Element<'a, Message> = match &f.click {
+        Some(l) if !matches!(l, crate::actions::Launch::Copy(_)) || f.kind != FieldKind::Date => {
+            button::custom(text_of(f.text.clone()))
+                .padding(0)
+                .class(theme::Button::Link)
+                .on_press(Message::Launch(l.clone()))
+                .into()
+        }
+        _ => text_of(f.text.clone()).into(),
     };
-    let value = column::with_capacity(2)
-        .spacing(sp.space_xxxs)
-        .push(text::caption(label))
-        .push(match &f.click {
-            Some(l)
-                if !matches!(l, crate::actions::Launch::Copy(_)) || f.kind != FieldKind::Date =>
-            {
-                let b = button::custom(text::body(f.text.clone()).wrapping(Wrapping::WordOrGlyph))
-                    .padding(0)
-                    .class(theme::Button::Link)
-                    .on_press(Message::Launch(l.clone()));
-                Element::from(b)
-            }
-            _ => text::body(f.text.clone()).into(),
-        });
+    let value = if matches!(f.slot, Slot::Line) {
+        value
+    } else {
+        top_text(value)
+    };
     let shown = app.hovered() == Some(i);
-    let copy = button::icon(icon::from_name("edit-copy-symbolic").size(16))
-        .tooltip(fl!("copy"))
-        .on_press(Message::Launch(crate::actions::copy(&f.raw)))
-        .class(copy_class(shown));
-    let r = row::with_capacity(2)
-        .align_y(Alignment::Center)
-        .spacing(sp.space_xs)
-        .push(container(value).width(Length::Fill))
-        .push_maybe(f.copyable.then_some(copy));
-    mouse_area(r)
+    let copy = f.copyable.then(|| -> Element<'a, Message> {
+        button::icon(icon::from_name("edit-copy-symbolic").size(16))
+            .tooltip(fl!("copy"))
+            .on_press(Message::Launch(crate::actions::copy(&f.raw)))
+            .class(copy_class(shown))
+            .into()
+    });
+    mouse_area(field(f.slot, caption(label_of(f)), value, copy, None))
         .on_enter(Message::Hover(Some(i)))
         .on_exit(Message::Hover(None))
         .into()
