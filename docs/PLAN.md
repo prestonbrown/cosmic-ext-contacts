@@ -208,3 +208,17 @@ a state; `tools/rig-proxy.py` is the refusing/offline server for the `offline` a
 - Nickname and Department edit the first entry only. Year boxes need four digits.
 - Saves waiting to sync are checked again at start, after each refresh of their book and every 15 s.
 - Not in the app: groups, import, export, My Card, merging duplicates, the applet.
+
+## App: copy as vCard and export (landed on branch `vcf-share`)
+
+`share.rs` (pure: card text, clipboard offer, file name, whole-file write) and `share_app.rs` (the two actions).
+- Ctrl+Shift+C / Edit > Copy as vCard puts the selected card on the clipboard as `text/vcard`, `text/x-vcard` and
+  `text/plain`, and shows a toast. Ctrl+Shift+E / File > Export… opens the portal save dialog, named `<Display Name>.vcf`,
+  and writes through a temporary file in the same folder and a rename. Read-only books work too.
+- The text is the stored card: every line keeps its bytes and folding; line breaks become CRLF. Removed: `X-EVOLUTION-*`
+  lines (ETag, list flags, file-as and the like) and `X-EVOLUTION-*` parameters (`X-EVOLUTION-E164` on phones). Kept
+  although they carry the prefix: SPOUSE, ANNIVERSARY, MANAGER, ASSISTANT, BLOG-URL, VIDEO-URL, CALURI, FBURL, which hold
+  what a person typed. UID, REV and embedded photos stay.
+- The app selects one card at a time, so both actions take one card; `cards_text` joins several for when multiple
+  selection lands. There is no list-row context menu yet; add the entries there with it.
+- Tests set `CONTACTS_TEST_EXPORT` (with `CONTACTS_TEST_MODE=1`) to name the file instead of opening the dialog.

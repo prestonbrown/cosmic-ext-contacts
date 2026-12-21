@@ -45,6 +45,7 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
     let file = vec![
         Item::Button(fl!("menu-new"), None, MenuAction::NewContact),
         Item::Button(fl!("menu-unsaved"), None, MenuAction::Unsaved),
+        Item::Button(fl!("menu-export"), None, MenuAction::Export),
         Item::Divider,
         Item::Button(fl!("menu-close"), None, MenuAction::CloseWindow),
         Item::Button(fl!("menu-quit"), None, MenuAction::Quit),
@@ -53,6 +54,7 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         Item::Button(fl!("menu-edit"), None, MenuAction::Edit),
         Item::Button(fl!("menu-save"), None, MenuAction::Save),
         Item::Button(fl!("menu-delete"), None, MenuAction::Delete),
+        Item::Button(fl!("menu-copy-vcard"), None, MenuAction::CopyVcard),
         Item::Divider,
         Item::Button(fl!("menu-undo"), None, MenuAction::Undo),
         Item::Button(fl!("menu-redo"), None, MenuAction::Redo),

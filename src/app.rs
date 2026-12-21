@@ -124,6 +124,8 @@ pub enum MenuAction {
     Undo,
     Redo,
     Unsaved,
+    CopyVcard,
+    Export,
 }
 
 impl menu::Action for MenuAction {
@@ -168,6 +170,8 @@ pub fn keybinds() -> HashMap<KeyBind, MenuAction> {
     bind(vec![Ctrl], ch("z"), MenuAction::Undo);
     bind(vec![Ctrl, Shift], ch("z"), MenuAction::Redo);
     bind(vec![Ctrl, Shift], ch("d"), MenuAction::Unsaved);
+    bind(vec![Ctrl, Shift], ch("c"), MenuAction::CopyVcard);
+    bind(vec![Ctrl, Shift], ch("e"), MenuAction::Export);
     m
 }
 
@@ -193,6 +197,7 @@ pub enum Message {
         captured: bool,
     },
     Edit(EditMsg),
+    Share(crate::share_app::ShareMsg),
     Menu(MenuAction),
     ToggleSidebar,
     Back,
@@ -905,6 +910,7 @@ impl App {
                 return self.scroll_task(Some(y.unwrap_or(0.0)));
             }
             Message::Edit(m) => return self.on_edit(m),
+            Message::Share(m) => return self.share_msg(m),
             Message::Select(id) => {
                 if !self.leave_edit() {
                     return Task::none();
@@ -1230,6 +1236,8 @@ impl App {
             MenuAction::Undo => self.on_edit(EditMsg::Undo),
             MenuAction::Redo => self.on_edit(EditMsg::Redo),
             MenuAction::Unsaved => self.on_edit(EditMsg::Reopen(None)),
+            MenuAction::CopyVcard => self.copy_vcard(),
+            MenuAction::Export => self.export_vcard(),
         }
     }
 

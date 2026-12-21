@@ -22,6 +22,8 @@ pub mod picture;
 pub mod picture_ui;
 pub mod probe;
 pub mod settings;
+pub mod share;
+pub mod share_app;
 pub mod state;
 pub mod view;
 
