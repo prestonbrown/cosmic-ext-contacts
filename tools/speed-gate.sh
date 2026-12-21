@@ -59,6 +59,8 @@ rows = [
     ("scroll frame spacing p95, steady (ms)", r["steady"]["spacing_p95_ms"], G["spacing"]),
     ("scroll frame spacing p95, fling (ms)", r["fling"]["spacing_p95_ms"], G["spacing"]),
     ("select to card drawn p95 (ms)", r["select_p95_ms"], G["select"]),
+    ("typing in the form, key to redraw p95 (ms)", r["typed_p95_ms"], G["search"]),
+    ("typing in the form, work per frame p95 (ms)", r["typing"]["work_p95_ms"], G["work"]),
     ("memory, peak (MB)", r["rss_peak_mb"], G["rss"]),
     ("idle CPU (% of one core)", r["idle_cpu_percent"], G["idle"]),
 ]

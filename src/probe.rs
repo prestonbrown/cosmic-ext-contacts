@@ -67,6 +67,7 @@ pub fn mark(name: &str, fields: &str) {
 pub struct Frame {
     pub search: u64,
     pub select: u64,
+    pub typed: u64,
 }
 
 impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for Frame {
@@ -91,10 +92,11 @@ impl<Message> Widget<Message, cosmic::Theme, cosmic::Renderer> for Frame {
         mark(
             "frame",
             &format!(
-                "cpu={} search={} select={}",
+                "cpu={} search={} select={} typed={}",
                 thread_cpu_us(),
                 self.search,
-                self.select
+                self.select,
+                self.typed
             ),
         );
     }

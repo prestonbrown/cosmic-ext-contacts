@@ -433,6 +433,57 @@ pub fn results() -> Subscription<Vec<Done>> {
     })
 }
 
+/// Pictures for tests.
+#[cfg(test)]
+pub(crate) mod test_images {
+    /// A 60 x 20 picture, left half red and right half blue, with the EXIF orientation `orientation`.
+    pub fn jpeg_with_orientation(orientation: u8) -> Vec<u8> {
+        use image::ImageEncoder;
+        let img = image::RgbImage::from_fn(60, 20, |x, _| {
+            if x < 30 {
+                image::Rgb([255, 0, 0])
+            } else {
+                image::Rgb([0, 0, 255])
+            }
+        });
+        // A TIFF block with one entry: tag 0x0112 (orientation), type short, count 1.
+        let exif = vec![
+            b'I',
+            b'I',
+            42,
+            0,
+            8,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0x12,
+            0x01,
+            3,
+            0,
+            1,
+            0,
+            0,
+            0,
+            orientation,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ];
+        let mut out = Vec::new();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95);
+        enc.set_exif_metadata(exif).unwrap();
+        enc.write_image(img.as_raw(), 60, 20, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -650,53 +701,6 @@ mod tests {
         assert_eq!(guarded(|| Some(3)), Some(3));
     }
 
-    /// A 60 x 20 picture, left half red and right half blue, with the EXIF orientation `orientation`.
-    fn jpeg_with_orientation(orientation: u8) -> Vec<u8> {
-        use image::ImageEncoder;
-        let img = image::RgbImage::from_fn(60, 20, |x, _| {
-            if x < 30 {
-                image::Rgb([255, 0, 0])
-            } else {
-                image::Rgb([0, 0, 255])
-            }
-        });
-        // A TIFF block with one entry: tag 0x0112 (orientation), type short, count 1.
-        let exif = vec![
-            b'I',
-            b'I',
-            42,
-            0,
-            8,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0x12,
-            0x01,
-            3,
-            0,
-            1,
-            0,
-            0,
-            0,
-            orientation,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        ];
-        let mut out = Vec::new();
-        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95);
-        enc.set_exif_metadata(exif).unwrap();
-        enc.write_image(img.as_raw(), 60, 20, image::ExtendedColorType::Rgb8)
-            .unwrap();
-        out
-    }
-
     #[test]
     fn a_picture_is_turned_by_its_exif_orientation() {
         let px = 40;
@@ -704,11 +708,11 @@ mod tests {
             let i = (y * px + x) * 4;
             [out[i], out[i + 1], out[i + 2]]
         };
-        let upright = render(&jpeg_with_orientation(1), px as u32).unwrap();
+        let upright = render(&test_images::jpeg_with_orientation(1), px as u32).unwrap();
         // Left red, right blue: the middle column is one color from top to bottom.
         assert_eq!(at(&upright, 20, 10)[0] > 200, at(&upright, 20, 30)[0] > 200);
         // Rotated a quarter turn clockwise, the red half is on top.
-        let turned = render(&jpeg_with_orientation(6), px as u32).unwrap();
+        let turned = render(&test_images::jpeg_with_orientation(6), px as u32).unwrap();
         let (top, bottom) = (at(&turned, 20, 10), at(&turned, 20, 30));
         assert!(top[0] > 200 && top[2] < 60, "{top:?}");
         assert!(bottom[2] > 200 && bottom[0] < 60, "{bottom:?}");

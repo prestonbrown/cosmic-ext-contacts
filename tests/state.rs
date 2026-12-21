@@ -887,3 +887,84 @@ fn a_removed_card_is_reported_as_touched_so_its_picture_is_dropped() {
     })]);
     assert_eq!(out.touched, vec![id("p", "a")]);
 }
+
+#[test]
+fn a_hidden_contact_leaves_the_list_and_its_empty_heading_goes_with_it() {
+    let mut s = loaded();
+    s.select(id("p", "a"), false);
+    assert_eq!(
+        names(&s),
+        [
+            "#A",
+            "Ann Placeholder",
+            "#B",
+            "Bea Example",
+            "Boris Sample",
+            "#C",
+            "Carl Mock"
+        ]
+    );
+    s.hide(id("p", "a"));
+    assert_eq!(
+        names(&s),
+        ["#B", "Bea Example", "Boris Sample", "#C", "Carl Mock"]
+    );
+    assert!(s.is_hidden(&id("p", "a")));
+    assert!(s.selected_entry().is_none());
+    s.unhide(&id("p", "a"));
+    assert_eq!(
+        names(&s),
+        [
+            "#A",
+            "Ann Placeholder",
+            "#B",
+            "Bea Example",
+            "Boris Sample",
+            "#C",
+            "Carl Mock"
+        ]
+    );
+    assert!(!s.is_hidden(&id("p", "a")));
+}
+
+#[test]
+fn hiding_one_of_two_contacts_under_a_heading_keeps_the_heading() {
+    let mut s = loaded();
+    s.hide(id("p", "b"));
+    assert_eq!(
+        names(&s),
+        [
+            "#A",
+            "Ann Placeholder",
+            "#B",
+            "Boris Sample",
+            "#C",
+            "Carl Mock"
+        ]
+    );
+}
+
+#[test]
+fn a_selection_that_moved_the_list_owes_the_view_a_scroll_until_it_is_sent() {
+    let mut s = State::new(Config::default(), 1080.0);
+    let mut all = vec![];
+    for i in 0..200 {
+        all.push(card(&format!("u{i:03}"), "Ann", &format!("Fam{i:03}"), ""));
+    }
+    s.apply_events([
+        Event::Available,
+        Event::BookFound(book("p", "Personal", true, Status::Ready)),
+        cards("p", all),
+        Event::FirstLoadFinished { book: "p".into() },
+    ]);
+    s.scrolled(0.0, 400.0);
+    assert_eq!(s.take_owed_scroll(), None);
+    // The returned position is dropped, as a caller that forgets it would.
+    let _ = s.select(id("p", "u150"), true);
+    assert!(s.offset > 1000.0);
+    assert_eq!(s.take_owed_scroll(), Some(s.offset));
+    assert_eq!(s.take_owed_scroll(), None);
+    let _ = s.select(id("p", "u010"), true);
+    s.scrolled(77.0, 400.0);
+    assert_eq!(s.take_owed_scroll(), None);
+}
