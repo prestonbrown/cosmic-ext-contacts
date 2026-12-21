@@ -6,6 +6,49 @@ pub const WIDE_MIN: f32 = 960.0;
 /// Width from which the list and card sit side by side.
 pub const MEDIUM_MIN: f32 = 648.0;
 
+// ---- pane widths
+
+/// The sidebar's and the list's widths until the user drags a divider.
+pub const SIDEBAR_W: f32 = 240.0;
+pub const LIST_W: f32 = 300.0;
+/// The narrowest and widest the sidebar and the list can be dragged.
+pub const SIDEBAR_MIN: f32 = 180.0;
+pub const SIDEBAR_MAX: f32 = 360.0;
+/// The list holds the photo, a name and the letter strip.
+pub const LIST_MIN: f32 = 240.0;
+pub const LIST_MAX: f32 = 480.0;
+/// The card never gets narrower than this.
+pub const CARD_MIN: f32 = 360.0;
+/// The width of a divider between two panes.
+pub const DIVIDER_W: f32 = 7.0;
+/// Room taken by the dividers and the focus rings of the panes.
+pub const PANES_SLACK: f32 = 28.0;
+
+/// Which divider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Divider {
+    /// Between the sidebar and the list.
+    Sidebar,
+    /// Between the list and the card.
+    List,
+}
+
+/// The widths the sidebar and the list get in a window `window` wide: the wanted widths, held between their
+/// minimum and maximum, with room left for the card. The sidebar counts only in the wide layout.
+pub fn pane_widths(layout: Layout, window: f32, sidebar: f32, list: f32) -> (f32, f32) {
+    let sidebar_max = SIDEBAR_MAX.min(window - LIST_MIN - CARD_MIN - PANES_SLACK);
+    let sidebar = sidebar.clamp(SIDEBAR_MIN, sidebar_max.max(SIDEBAR_MIN));
+    let taken = if layout == Layout::Wide { sidebar } else { 0.0 };
+    let list_max = LIST_MAX.min(window - taken - CARD_MIN - PANES_SLACK);
+    let list = list.clamp(LIST_MIN, list_max.max(LIST_MIN));
+    (sidebar, list)
+}
+
+/// The width a saved setting stands for: 0 means the default.
+pub fn saved_width(saved: u32, default: f32) -> f32 {
+    if saved == 0 { default } else { saved as f32 }
+}
+
 // ---- the tile grid shared by the card and the edit form
 
 /// The space above and below the content of a tile, and at its sides.
@@ -173,6 +216,55 @@ mod tests {
         assert_eq!(Layout::for_width(647.9), Layout::Narrow);
         assert_eq!(Layout::for_width(400.0), Layout::Narrow);
         assert_eq!(Layout::for_width(360.0), Layout::Narrow);
+    }
+
+    #[test]
+    fn widths_are_held_between_their_limits() {
+        // Wide, 1200 px: limits apply to the wanted widths.
+        assert_eq!(
+            pane_widths(Layout::Wide, 1200.0, 100.0, 100.0),
+            (180.0, 240.0)
+        );
+        assert_eq!(
+            pane_widths(Layout::Wide, 1600.0, 500.0, 900.0),
+            (360.0, 480.0)
+        );
+        assert_eq!(
+            pane_widths(Layout::Wide, 1200.0, 240.0, 300.0),
+            (240.0, 300.0)
+        );
+    }
+
+    #[test]
+    fn the_card_keeps_its_room_when_the_window_shrinks() {
+        // 960 px wide: the sidebar may take at most 960 - 240 - 360 - 28 = 332.
+        assert_eq!(pane_widths(Layout::Wide, 960.0, 360.0, 300.0).0, 332.0);
+        // With the sidebar at 332, the list may take 960 - 332 - 360 - 28 = 240.
+        assert_eq!(
+            pane_widths(Layout::Wide, 960.0, 360.0, 480.0),
+            (332.0, 240.0)
+        );
+        // A saved 300 / 480 pair in a 1000 px window: list max is 1000 - 300 - 360 - 28 = 312.
+        assert_eq!(
+            pane_widths(Layout::Wide, 1000.0, 300.0, 480.0),
+            (300.0, 312.0)
+        );
+    }
+
+    #[test]
+    fn medium_ignores_the_sidebar_and_narrow_edge_never_breaks() {
+        // Medium at its smallest, 648: the list may take 648 - 360 - 28 = 260.
+        assert_eq!(pane_widths(Layout::Medium, 648.0, 240.0, 480.0).1, 260.0);
+        assert_eq!(pane_widths(Layout::Medium, 800.0, 240.0, 480.0).1, 412.0);
+        // Narrow windows still give sane numbers: the minimums.
+        let (s, l) = pane_widths(Layout::Narrow, 400.0, 360.0, 480.0);
+        assert_eq!((s, l), (180.0, 240.0));
+    }
+
+    #[test]
+    fn a_saved_zero_is_the_default() {
+        assert_eq!(saved_width(0, 300.0), 300.0);
+        assert_eq!(saved_width(412, 300.0), 412.0);
     }
 
     use StripSlot::{Dot, Letter};

@@ -11,12 +11,14 @@ use cosmic::widget::{self, button, column, container, icon, mouse_area, row, tex
 use cosmic::{Element, theme};
 use eds::{Status, Unavailable};
 
-use crate::app::{App, CARD_PHOTO, LIST_W, MenuAction, Message, ROW_PHOTO, SIDEBAR_W};
+use crate::app::{App, CARD_PHOTO, MenuAction, Message, ROW_PHOTO};
 use crate::card::{ActionKind, Field, FieldKind};
 use crate::edit_app::EditMsg;
 use crate::fl;
 use crate::form_row::{caption, field, notes_text, top_text};
-use crate::layout::{self, Layout, Pane, SEPARATOR_H, STRIP_W, Slot, StripSlot, TILE_GAP, Zone};
+use crate::layout::{
+    self, DIVIDER_W, Divider, Layout, Pane, SEPARATOR_H, STRIP_W, Slot, StripSlot, TILE_GAP, Zone,
+};
 use crate::list::{HEAD_H, Line, ROW_H};
 use crate::names::{self, Subtitle};
 use crate::settings::NameOrder;
@@ -168,24 +170,30 @@ fn one_line<'a>(t: widget::Text<'a, cosmic::Theme>) -> widget::Text<'a, cosmic::
 
 pub fn content(app: &App) -> Element<'_, Message> {
     let st = &app.state;
-    let sp = theme::spacing();
     let rows_shown = st.list_view() == ListView::Rows;
     let editing = app.ed.session.is_some();
+    let (sidebar_w, list_w) = app.pane_widths();
     let base: Element<'_, Message> = match st.layout {
         Layout::Wide => {
-            let mut r = row::with_capacity(3)
-                .spacing(sp.space_xxs)
-                .height(Length::Fill);
+            let mut r = row::with_capacity(5).height(Length::Fill);
             if st.sidebar_open {
-                r = r.push(framed(app, Zone::Sidebar, Length::Shrink, sidebar(app)));
+                r = r
+                    .push(framed(
+                        app,
+                        Zone::Sidebar,
+                        Length::Shrink,
+                        sidebar(app, sidebar_w),
+                    ))
+                    .push(divider(app, Divider::Sidebar));
             }
             if rows_shown {
                 r.push(framed(
                     app,
                     Zone::List,
-                    Length::Fixed(LIST_W),
+                    Length::Fixed(list_w),
                     list_pane(app, Length::Fill),
                 ))
+                .push(divider(app, Divider::List))
                 .push(framed(app, Zone::Card, Length::Fill, card_pane(app)))
                 .into()
             } else if editing {
@@ -199,15 +207,15 @@ pub fn content(app: &App) -> Element<'_, Message> {
             framed(app, Zone::Card, Length::Fill, card_pane(app))
         }
         Layout::Medium if !rows_shown => message_pane(app),
-        Layout::Medium => row::with_capacity(2)
-            .spacing(sp.space_xxs)
+        Layout::Medium => row::with_capacity(3)
             .height(Length::Fill)
             .push(framed(
                 app,
                 Zone::List,
-                Length::Fixed(LIST_W),
+                Length::Fixed(list_w),
                 list_pane(app, Length::Fill),
             ))
+            .push(divider(app, Divider::List))
             .push(framed(app, Zone::Card, Length::Fill, card_pane(app)))
             .into(),
         Layout::Narrow => match st.pane {
@@ -226,6 +234,42 @@ pub fn content(app: &App) -> Element<'_, Message> {
         return cosmic::iced::widget::stack([base, overlay.into()]).into();
     }
     base
+}
+
+/// The line between two panes. Dragging it sets the width of the pane before it; a double click restores the
+/// default. It is drawn in the theme's divider color, stronger while hovered or dragged.
+fn divider(app: &App, which: Divider) -> Element<'_, Message> {
+    let active =
+        app.divider_hover == Some(which) || app.divider_drag.is_some_and(|d| d.which == which);
+    let line = container(widget::space::horizontal())
+        .width(Length::Fixed(if active { 2.0 } else { 1.0 }))
+        .height(Length::Fill)
+        .class(theme::Container::custom(move |t| {
+            let c = t.cosmic();
+            let color = if active {
+                let mut on: cosmic::iced::Color = c.on_bg_color().into();
+                on.a = 0.5;
+                on
+            } else {
+                c.bg_divider().into()
+            };
+            cosmic::iced::widget::container::Style {
+                background: Some(color.into()),
+                ..Default::default()
+            }
+        }));
+    mouse_area(
+        container(line)
+            .width(Length::Fixed(DIVIDER_W))
+            .height(Length::Fill)
+            .align_x(Alignment::Center),
+    )
+    .on_press(Message::DividerPress(which))
+    .on_double_press(Message::DividerReset(which))
+    .on_enter(Message::DividerHover(Some(which)))
+    .on_exit(Message::DividerHover(None))
+    .interaction(cosmic::iced::mouse::Interaction::ResizingHorizontally)
+    .into()
 }
 
 /// A pane with room for the focus mark: a ring in the accent color while the pane is the active one and the last
@@ -260,10 +304,15 @@ fn framed<'a>(
 const FOCUS_RING: f32 = 2.0;
 
 fn overlay_sidebar(app: &App) -> Element<'_, Message> {
-    container(framed(app, Zone::Sidebar, Length::Shrink, sidebar(app)))
-        .class(theme::Container::Dialog(true))
-        .height(Length::Fill)
-        .into()
+    container(framed(
+        app,
+        Zone::Sidebar,
+        Length::Shrink,
+        sidebar(app, layout::SIDEBAR_W),
+    ))
+    .class(theme::Container::Dialog(true))
+    .height(Length::Fill)
+    .into()
 }
 
 // ---- sidebar
@@ -301,7 +350,7 @@ fn sidebar_item<'a>(
         .into()
 }
 
-fn sidebar(app: &App) -> Element<'_, Message> {
+fn sidebar(app: &App, width: f32) -> Element<'_, Message> {
     let st = &app.state;
     let sp = theme::spacing();
     let mut col = column::with_capacity(8).spacing(sp.space_xxxs);
@@ -370,7 +419,7 @@ fn sidebar(app: &App) -> Element<'_, Message> {
         );
     }
     container(widget::scrollable(col.padding([0, sp.space_xxs, 0, 0])))
-        .width(Length::Fixed(SIDEBAR_W))
+        .width(Length::Fixed(width))
         .height(Length::Fill)
         .padding([sp.space_xxs, 0, sp.space_xxs, sp.space_xxs])
         .into()
