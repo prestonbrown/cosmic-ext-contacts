@@ -631,21 +631,22 @@ fn rows(app: &App) -> Element<'_, Message> {
     if lines.is_empty() {
         return list.into();
     }
-    let top =
-        lines
-            .heading_of(lines.visible(st.offset, st.view_h).start)
-            .map(|h| {
-                container(container(heading(h)).width(Length::Fill).class(
-                    theme::Container::custom(|t| cosmic::iced::widget::container::Style {
+    let top = lines.pinned_heading(st.offset, st.view_h).map(|h| {
+        container(
+            container(heading(h))
+                .width(Length::Fill)
+                .class(theme::Container::custom(|t| {
+                    cosmic::iced::widget::container::Style {
                         background: Some(cosmic::iced::Background::Color(
                             t.cosmic().bg_color().into(),
                         )),
                         ..Default::default()
-                    }),
-                ))
-                .padding([0.0, f32::from(sp.space_s), 0.0, 0.0])
-                .width(Length::Fill)
-            });
+                    }
+                })),
+        )
+        .padding([0.0, f32::from(sp.space_s), 0.0, 0.0])
+        .width(Length::Fill)
+    });
     let mut layers: Vec<Element<'_, Message>> = vec![list.into()];
     layers.extend(top.map(Element::from));
     if strip {

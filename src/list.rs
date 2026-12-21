@@ -158,6 +158,18 @@ impl Lines {
         both_contacts && selected != Some(i) && selected != Some(i + 1)
     }
 
+    /// The heading to pin over the top of a view at `offset`: the section of the first line whose top is at or below
+    /// the top edge. `None` when that line is itself a heading, which is then in view and needs no copy.
+    pub fn pinned_heading(&self, offset: f32, vh: f32) -> Option<Heading> {
+        let last = self.items.len().checked_sub(1)?;
+        let off = offset.clamp(0.0, self.max_offset(vh));
+        let first = self.tops[..=last].partition_point(|&y| y < off).min(last);
+        match self.items[first] {
+            Line::Heading(_) => None,
+            Line::Contact(_) => self.heading_of(first),
+        }
+    }
+
     /// The next contact line after `from` (or the first one for `None`) in direction `dir` (+1 or -1).
     pub fn step_contact(&self, from: Option<usize>, dir: i32) -> Option<usize> {
         let mut i = match from {
@@ -400,6 +412,27 @@ mod tests {
         assert!(!l.separator_after(4, Some(5)));
         assert!(l.separator_after(4, Some(6)));
         assert!(!l.separator_after(5, Some(6)));
+    }
+
+    #[test]
+    fn the_pinned_heading_is_the_section_of_the_first_line_at_or_below_the_top() {
+        // A 0..32, c1 32..88, c2 88..144, B 144..176, c3 176..232, c4 232..288, c5 288..344.
+        let l = sample();
+        // At the very top the heading A is in view itself.
+        assert_eq!(l.pinned_heading(0.0, 100.0), None);
+        // A is partly scrolled off: the first line at or below the top is c1, in A.
+        assert_eq!(l.pinned_heading(10.0, 100.0), Some(Heading('A')));
+        // Inside c1 and inside c2: the next line down is a contact of A.
+        assert_eq!(l.pinned_heading(50.0, 100.0), Some(Heading('A')));
+        // Inside c2, with B's heading next: B is in view, so nothing is pinned.
+        assert_eq!(l.pinned_heading(100.0, 100.0), None);
+        // Exactly at B.
+        assert_eq!(l.pinned_heading(144.0, 100.0), None);
+        // B scrolled off a little: its first contact is the first line below the top.
+        assert_eq!(l.pinned_heading(150.0, 100.0), Some(Heading('B')));
+        // Past the end the view is clamped (max offset 244): c5 is the first line at or below.
+        assert_eq!(l.pinned_heading(10_000.0, 100.0), Some(Heading('B')));
+        assert_eq!(Lines::new(vec![]).pinned_heading(0.0, 100.0), None);
     }
 
     #[test]
