@@ -127,6 +127,11 @@ insert, so a search or a new contact makes it measure every row again.
 The list needs its own letter strip or scrollbar, because with 5,000 rows the standard thumb is 2 px tall. When a contact is
 added above the view, the scroll offset changes in the same update, so the list doesn't jump.
 
+The letter strip runs the full height of the list's right edge with every letter A to Z and #, plus one entry for each
+other alphabet in use. A letter with no contacts goes to the next section that exists, else the previous one. In a short
+window the strip keeps A and # and spreads fewer letters with dots between. Rows show the family name in bold when the card has both a given and
+a family name.
+
 ## Editing, undo and failed saves
 
 **Editing.** Edit turns the card into a form in the same place. Filled-in fields come first, then "Add

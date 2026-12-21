@@ -15,7 +15,7 @@ use crate::app::{App, CARD_PHOTO, LIST_W, MenuAction, Message, ROW_PHOTO, SIDEBA
 use crate::card::{ActionKind, Field, FieldKind};
 use crate::edit_app::EditMsg;
 use crate::fl;
-use crate::layout::{Layout, Pane, Zone};
+use crate::layout::{self, Layout, Pane, StripSlot, Zone};
 use crate::list::{HEAD_H, Line, ROW_H};
 use crate::names::{self, Subtitle};
 use crate::settings::NameOrder;
@@ -373,6 +373,9 @@ fn section_heading<'a>(label: String) -> Element<'a, Message> {
 
 // ---- list
 
+/// Width of the letter strip at the right edge of the list.
+const STRIP_W: f32 = 20.0;
+
 /// The sign-in and service banners that sit above the list.
 fn banners(app: &App) -> Vec<Element<'_, Message>> {
     let st = &app.state;
@@ -624,18 +627,14 @@ fn rows(app: &App) -> Element<'_, Message> {
     .on_scroll(Message::Scrolled)
     .width(Length::Fill)
     .height(Length::Fill);
-    let strip = if st.query.trim().is_empty() {
-        letter_strip(app)
-    } else {
-        None
-    };
-    match strip {
-        Some(s) => row::with_capacity(2)
+    if st.query.trim().is_empty() && !lines.is_empty() {
+        row::with_capacity(2)
             .push(list)
-            .push(s)
+            .push(letter_strip(app))
             .height(Length::Fill)
-            .into(),
-        None => list.into(),
+            .into()
+    } else {
+        list.into()
     }
 }
 
@@ -649,28 +648,31 @@ fn heading<'a>(h: Heading) -> Element<'a, Message> {
         .into()
 }
 
-fn letter_strip(app: &App) -> Option<Element<'_, Message>> {
-    let heads = names::strip_entries(&app.state.lines().headings());
-    if heads.len() < 2 {
-        return None;
-    }
-    // About 16 px a letter; thin the strip evenly when they do not all fit.
-    let room = ((app.state.view_h / 16.0) as usize).max(4);
-    let step = heads.len().div_ceil(room).max(1);
-    let mut col = column::with_capacity(room)
+fn letter_strip(app: &App) -> Element<'_, Message> {
+    let present = app.state.lines().headings();
+    let entries = names::strip_entries(&present);
+    let mut col = column::with_capacity(entries.len())
         .align_x(Alignment::Center)
-        .width(Length::Fixed(18.0));
-    for (letter, h) in heads.into_iter().step_by(step) {
-        col = col.push(
-            mouse_area(
-                container(text::caption(letter.to_string()))
-                    .height(Length::Fixed(16.0))
-                    .center_x(18),
-            )
-            .on_press(Message::Letter(h)),
-        );
+        .width(Length::Fixed(STRIP_W))
+        .height(Length::Fill);
+    for slot in layout::strip_slots(entries.len(), app.state.view_h) {
+        let (label, target) = match slot {
+            StripSlot::Letter(i) => (
+                entries[i].0.to_string(),
+                names::jump_target(&entries, &present, i),
+            ),
+            StripSlot::Dot => ("\u{b7}".to_string(), None),
+        };
+        let cell = container(text::caption(label))
+            .width(Length::Fill)
+            .height(Length::FillPortion(1))
+            .center(Length::Fill);
+        col = col.push(match target {
+            Some(h) => mouse_area(cell).on_press(Message::Letter(h)).into(),
+            None => Element::from(cell),
+        });
     }
-    Some(container(col).center_y(Length::Fill).into())
+    col.into()
 }
 
 pub(crate) fn avatar<'a>(
@@ -719,6 +721,47 @@ pub(crate) fn avatar<'a>(
         .into()
 }
 
+/// The name line of a row, with the byte range `bold` drawn bold.
+fn name_title<'a>(
+    name: &str,
+    bold: Option<std::ops::Range<usize>>,
+    weak: bool,
+) -> Element<'a, Message> {
+    let Some(r) = bold else {
+        let t = one_line(text::body(name.to_string())).width(Length::Fill);
+        return if weak {
+            t.class(theme::Text::Default).into()
+        } else {
+            t.into()
+        };
+    };
+    let part = |s: &str,
+                bold: bool|
+     -> cosmic::iced::widget::text::Span<'a, Message, cosmic::iced::Font> {
+        let sp = cosmic::iced::widget::span(s.to_string());
+        if bold {
+            sp.font(cosmic::font::bold())
+        } else {
+            sp
+        }
+    };
+    let spans = vec![
+        part(&name[..r.start], false),
+        part(&name[r.clone()], true),
+        part(&name[r.end..], false),
+    ];
+    cosmic::iced::widget::rich_text(spans)
+        .size(14.0)
+        .line_height(cosmic::iced::widget::text::LineHeight::Absolute(
+            21.0.into(),
+        ))
+        .font(cosmic::font::default())
+        .wrapping(Wrapping::None)
+        .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
+        .width(Length::Fill)
+        .into()
+}
+
 fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
     let st = &app.state;
     let sp = theme::spacing();
@@ -739,12 +782,7 @@ fn contact_row<'a>(app: &'a App, id: &ContactId) -> Element<'a, Message> {
             | contacts_core::NameSource::Phone
             | contacts_core::NameSource::Email
     );
-    let title = one_line(text::body(name.clone())).width(Length::Fill);
-    let title: Element<'_, Message> = if weak {
-        title.class(theme::Text::Default).into()
-    } else {
-        title.into()
-    };
+    let title = name_title(&name, names::bold_range(c, st.config.name_order), weak);
     let body = row::with_capacity(2)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center)

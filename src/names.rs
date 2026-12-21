@@ -1,5 +1,7 @@
 //! How a contact is named in the list and on the card.
 
+use std::ops::Range;
+
 use contacts_core::{Contact, Heading, Kind, NameSource, SortOrder, fold};
 
 use crate::settings::NameOrder;
@@ -20,6 +22,26 @@ fn ordered_name(c: &Contact, order: NameOrder) -> String {
         return format!("{}, {}", c.name.family, c.name.given);
     }
     c.display_name.clone()
+}
+
+/// The part of the displayed name that is the family name, as a byte range, for drawing it bold. Only a person
+/// named from both parts has one; every other name is drawn plain. In first-last order the last match counts, so a
+/// family name that also appears in the given name or a title is not the one picked.
+pub fn bold_range(c: &Contact, order: NameOrder) -> Option<Range<usize>> {
+    if c.kind != Kind::Person
+        || c.name_source != NameSource::Name
+        || c.name.family.is_empty()
+        || c.name.given.is_empty()
+    {
+        return None;
+    }
+    let shown = display_name(c, order);
+    let family = crate::actions::strip_direction_overrides(&c.name.family);
+    let start = match order {
+        NameOrder::LastFirst => shown.starts_with(&family).then_some(0)?,
+        NameOrder::FirstLast => shown.rfind(&family)?,
+    };
+    Some(start..start + family.len())
 }
 
 /// One or two letters for a picture-less avatar: the first letters of the first and last words, or the first
@@ -92,16 +114,16 @@ pub fn contact_initials(c: &Contact) -> String {
     initials(&c.display_name)
 }
 
-/// The entries of the letter strip, each the letter drawn and the heading a click goes to. Latin letters and the
-/// symbols heading stand for themselves; every other alphabet has one entry, drawn as a letter that cannot be taken
-/// for a Latin one and leading to its first heading in list order.
+/// The entries of the letter strip, each the letter drawn and the heading a click goes to. Every Latin letter A to Z
+/// and the symbols entry are always there, whether or not a contact has that letter. Between Z and the symbols
+/// entry come the other alphabets that have contacts: one entry each, drawn as a letter that cannot be taken for a
+/// Latin one and leading to its first heading in list order.
 pub fn strip_entries(headings: &[Heading]) -> Vec<(char, Heading)> {
+    let mut out: Vec<(char, Heading)> = ('A'..='Z').map(|c| (c, Heading(c))).collect();
     let mut seen: Vec<&'static str> = Vec::new();
-    let mut out = Vec::new();
     for h in headings {
         let c = h.0;
-        if c.is_ascii() || *h == Heading::SYMBOLS {
-            out.push((c, *h));
+        if c.is_ascii() {
             continue;
         }
         let script = script_of(c);
@@ -110,7 +132,24 @@ pub fn strip_entries(headings: &[Heading]) -> Vec<(char, Heading)> {
             out.push((script_letter(script).unwrap_or(c), *h));
         }
     }
+    out.push(('#', Heading::SYMBOLS));
     out
+}
+
+/// The heading a press on entry `index` of the strip scrolls to: that entry's own heading when the list has it,
+/// else the nearest later entry that has one, else the nearest earlier one. `None` for an empty list.
+pub fn jump_target(
+    entries: &[(char, Heading)],
+    present: &[Heading],
+    index: usize,
+) -> Option<Heading> {
+    let has = |e: &(char, Heading)| present.contains(&e.1);
+    let index = index.min(entries.len().checked_sub(1)?);
+    entries[index..]
+        .iter()
+        .find(|e| has(e))
+        .or_else(|| entries[..index].iter().rev().find(|e| has(e)))
+        .map(|e| e.1)
 }
 
 fn script_letter(script: &str) -> Option<char> {
@@ -195,6 +234,73 @@ mod tests {
         .clone()
     }
 
+    /// The bold part of the name shown for `vcard`.
+    fn bold(vcard: &str, order: NameOrder) -> Option<String> {
+        let c = contact(vcard);
+        let shown = display_name(&c, order);
+        bold_range(&c, order).map(|r| shown[r].to_string())
+    }
+
+    #[test]
+    fn the_family_name_is_bold_in_either_order() {
+        let v = "UID:1\r\nFN:Aaron Michalove\r\nN:Michalove;Aaron;;;\r\n";
+        assert_eq!(bold(v, NameOrder::FirstLast).as_deref(), Some("Michalove"));
+        assert_eq!(bold(v, NameOrder::LastFirst).as_deref(), Some("Michalove"));
+        let c = contact(v);
+        assert_eq!(bold_range(&c, NameOrder::FirstLast), Some(6..15));
+        assert_eq!(bold_range(&c, NameOrder::LastFirst), Some(0..9));
+    }
+
+    #[test]
+    fn particles_and_other_scripts_stay_in_the_bold_part() {
+        let v = "UID:1\r\nFN:Jan van der Berg\r\nN:van der Berg;Jan;;;\r\n";
+        assert_eq!(
+            bold(v, NameOrder::FirstLast).as_deref(),
+            Some("van der Berg")
+        );
+        let v = "UID:2\r\nFN:Zoë Ångström\r\nN:Ångström;Zoë;;;\r\n";
+        assert_eq!(bold(v, NameOrder::FirstLast).as_deref(), Some("Ångström"));
+        assert_eq!(bold(v, NameOrder::LastFirst).as_deref(), Some("Ångström"));
+        let v = "UID:3\r\nFN:Иван Петров\r\nN:Петров;Иван;;;\r\n";
+        assert_eq!(bold(v, NameOrder::FirstLast).as_deref(), Some("Петров"));
+        let v = "UID:4\r\nFN:太郎 山田\r\nN:山田;太郎;;;\r\n";
+        assert_eq!(bold(v, NameOrder::FirstLast).as_deref(), Some("山田"));
+    }
+
+    #[test]
+    fn a_family_name_repeated_in_the_name_bolds_the_last_one() {
+        let v = "UID:1\r\nFN:Lee Lee\r\nN:Lee;Lee;;;\r\n";
+        let c = contact(v);
+        assert_eq!(bold_range(&c, NameOrder::FirstLast), Some(4..7));
+        let v = "UID:2\r\nFN:Dr. Ann Placeholder Jr.\r\nN:Placeholder;Ann;;Dr.;Jr.\r\n";
+        assert_eq!(
+            bold(v, NameOrder::FirstLast).as_deref(),
+            Some("Placeholder")
+        );
+    }
+
+    #[test]
+    fn names_without_two_parts_have_no_bold() {
+        assert_eq!(
+            bold(
+                "UID:1\r\nFN:Madonna\r\nN:;Madonna;;;\r\n",
+                NameOrder::FirstLast
+            ),
+            None
+        );
+        assert_eq!(
+            bold(
+                "UID:2\r\nFN:Placeholder\r\nN:Placeholder;;;;\r\n",
+                NameOrder::FirstLast
+            ),
+            None
+        );
+        let company = "UID:3\r\nFN:Example Co\r\nORG:Example Co\r\nX-ABShowAs:COMPANY\r\n";
+        assert_eq!(bold(company, NameOrder::LastFirst), None);
+        let list = "UID:4\r\nFN:Book club\r\nX-EVOLUTION-LIST:TRUE\r\n";
+        assert_eq!(bold(list, NameOrder::FirstLast), None);
+    }
+
     #[test]
     fn a_name_cannot_reorder_the_text_around_it() {
         let c = contact("FN:Ann \u{202e}tset\u{202c}\r\nN:;Ann;;;\r\n");
@@ -261,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_keeps_latin_letters_and_gives_each_other_alphabet_one_entry() {
+    fn the_strip_always_has_every_letter_and_adds_the_alphabets_in_use() {
         let h = |c: char| Heading(c);
         let heads = [
             h('A'),
@@ -276,20 +382,42 @@ mod tests {
             h('文'),
             h('#'),
         ];
+        let got = strip_entries(&heads);
+        let letters: String = got.iter().map(|e| e.0).collect();
         assert_eq!(
-            strip_entries(&heads),
-            vec![
-                ('A', h('A')),
-                ('B', h('B')),
-                ('Ä', h('Ä')),
-                ('\u{3A9}', h('Α')),
-                ('\u{42F}', h('Б')),
-                ('\u{5D0}', h('ל')),
-                ('\u{E01}', h('ก')),
-                ('\u{6587}', h('文')),
-                ('#', h('#')),
-            ]
+            letters,
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ\u{c4}\u{3A9}\u{42F}\u{5D0}\u{E01}\u{6587}#"
         );
+        assert_eq!(got[2], ('C', h('C')));
+        assert_eq!(got[27], ('\u{3A9}', h('Α')));
+        assert_eq!(got[28], ('\u{42F}', h('Б')));
+        assert_eq!(got[32], ('#', Heading::SYMBOLS));
+        let none: String = strip_entries(&[]).iter().map(|e| e.0).collect();
+        assert_eq!(none, "ABCDEFGHIJKLMNOPQRSTUVWXYZ#");
+    }
+
+    #[test]
+    fn a_letter_with_no_contacts_jumps_forward_then_back() {
+        let h = Heading;
+        let entries = strip_entries(&[]);
+        let present = [h('B'), h('D'), h('M')];
+        let at = |c: char| entries.iter().position(|e| e.0 == c).unwrap();
+        // Present: itself.
+        assert_eq!(jump_target(&entries, &present, at('D')), Some(h('D')));
+        // Absent: the next section that exists.
+        assert_eq!(jump_target(&entries, &present, at('A')), Some(h('B')));
+        assert_eq!(jump_target(&entries, &present, at('C')), Some(h('D')));
+        assert_eq!(jump_target(&entries, &present, at('E')), Some(h('M')));
+        // Nothing after: the previous one.
+        assert_eq!(jump_target(&entries, &present, at('Z')), Some(h('M')));
+        assert_eq!(jump_target(&entries, &present, at('#')), Some(h('M')));
+        // The symbols section is the end of the list.
+        let with_symbols = [h('B'), Heading::SYMBOLS];
+        assert_eq!(
+            jump_target(&entries, &with_symbols, at('Q')),
+            Some(Heading::SYMBOLS)
+        );
+        assert_eq!(jump_target(&entries, &[], at('Q')), None);
     }
 
     #[test]
