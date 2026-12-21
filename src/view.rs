@@ -7,7 +7,7 @@ use contacts_core::{ContactId, Heading, Kind};
 use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
 use cosmic::iced::core::text::Wrapping;
 use cosmic::iced::{Alignment, Length};
-use cosmic::widget::menu::{Item, KeyBind};
+use cosmic::widget::menu::{Item, ItemHeight, KeyBind};
 use cosmic::widget::{self, button, column, container, icon, mouse_area, row, text};
 use cosmic::{Element, theme};
 use eds::{Status, Unavailable};
@@ -87,17 +87,22 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         Item::Divider,
         Item::Button(fl!("menu-settings"), None, MenuAction::Settings),
     ];
-    v.push(widget::responsive_menu_bar().into_element(
-        app.core_ref(),
-        app.keybinds_ref(),
-        MENU_ID.clone(),
-        Message::Surface,
-        vec![
-            (fl!("menu-file"), file),
-            (fl!("menu-edit-title"), edit),
-            (fl!("menu-view"), view),
-        ],
-    ));
+    // Each entry takes its own height, as in libcosmic's context menus, so a divider is a line, not an entry-high bar.
+    v.push(
+        widget::responsive_menu_bar()
+            .item_height(ItemHeight::Dynamic(40))
+            .into_element(
+                app.core_ref(),
+                app.keybinds_ref(),
+                MENU_ID.clone(),
+                Message::Surface,
+                vec![
+                    (fl!("menu-file"), file),
+                    (fl!("menu-edit-title"), edit),
+                    (fl!("menu-view"), view),
+                ],
+            ),
+    );
     v
 }
 

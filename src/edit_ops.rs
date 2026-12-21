@@ -285,6 +285,15 @@ impl App {
     }
 }
 
+/// Whether a closed surface ends the app. libcosmic reports every surface that closes, popup menus included, so
+/// only the main window counts. With no main window known, any close does.
+pub fn closing_ends_app(
+    closed: cosmic::iced::window::Id,
+    main: Option<cosmic::iced::window::Id>,
+) -> bool {
+    main.is_none_or(|m| m == closed)
+}
+
 /// How long closing the window waits for the deletes it sent.
 const CLOSE_WAIT: Duration = Duration::from_secs(15);
 
@@ -326,6 +335,19 @@ fn delete_name(o: &DeleteOutcome) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cosmic::iced::window::Id;
+
+    #[test]
+    fn only_the_main_window_closing_ends_the_app() {
+        let main = Id::unique();
+        let popup = Id::unique();
+        assert!(closing_ends_app(main, Some(main)));
+        assert!(
+            !closing_ends_app(popup, Some(main)),
+            "a popup menu closing must not end the app"
+        );
+        assert!(closing_ends_app(popup, None));
+    }
 
     #[test]
     fn waiting_returns_when_every_answer_is_in_and_gives_up_at_the_limit() {
