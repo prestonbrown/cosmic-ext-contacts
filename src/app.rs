@@ -126,6 +126,7 @@ pub enum MenuAction {
     Unsaved,
     CopyVcard,
     Export,
+    Accounts,
 }
 
 impl menu::Action for MenuAction {
@@ -205,6 +206,8 @@ pub enum Message {
     Hover(Option<usize>),
     SearchEverywhere,
     OpenAccounts,
+    /// Closes the "tool is not installed" dialog.
+    CloseAccountsDialog,
     Retry,
     Handlers(Handlers),
     LoadingLabel,
@@ -267,6 +270,8 @@ pub struct App {
     /// The last input was a navigation key, so the active pane is marked.
     keyboard_focus: bool,
     accounts_installed: bool,
+    /// The accounts tool was asked for and is not installed: the dialog with the install command is up.
+    accounts_missing: bool,
     config_handle: Option<cosmic_config::Config>,
     /// The divider being dragged, with the pointer's x and the pane's width when the drag began.
     pub divider_drag: Option<DividerDrag>,
@@ -674,6 +679,7 @@ impl Application for App {
             show_loading_label: false,
             keyboard_focus: false,
             accounts_installed: eds::online_accounts_installed(),
+            accounts_missing: false,
             config_handle: settings::handle(),
             divider_drag: None,
             divider_hover: None,
@@ -1083,15 +1089,10 @@ impl App {
             Message::OpenAccounts => {
                 if let Err(e) = eds::open_online_accounts() {
                     log(&format!("could not start Online Accounts: {:?}", e.kind()));
-                    return self
-                        .toasts
-                        .push(
-                            Toast::new(fl!("online-accounts-missing"))
-                                .duration(Duration::from_secs(4)),
-                        )
-                        .map(cosmic::Action::App);
+                    self.accounts_missing = true;
                 }
             }
+            Message::CloseAccountsDialog => self.accounts_missing = false,
             Message::Retry => self.eds.retry(),
             Message::Handlers(h) => self.handlers = h,
             Message::LoadingLabel => self.show_loading_label = true,
@@ -1223,10 +1224,11 @@ impl App {
         if probe::enabled() {
             let (sidebar_w, list_w) = self.pane_widths();
             let summary = format!(
-                "{} {} sidebar_w={sidebar_w} list_w={list_w} dragging={}",
+                "{} {} sidebar_w={sidebar_w} list_w={list_w} dragging={} accounts_dialog={}",
                 self.state.summary(),
                 self.edit_summary(),
-                self.divider_drag.is_some()
+                self.divider_drag.is_some(),
+                self.accounts_missing
             );
             if summary != self.last_summary {
                 probe::mark("state", &summary);
@@ -1335,6 +1337,7 @@ impl App {
             MenuAction::Unsaved => self.on_edit(EditMsg::Reopen(None)),
             MenuAction::CopyVcard => self.copy_vcard(),
             MenuAction::Export => self.export_vcard(),
+            MenuAction::Accounts => self.update(Message::OpenAccounts),
         }
     }
 
@@ -1360,6 +1363,9 @@ impl App {
     }
     pub fn loading_label(&self) -> bool {
         self.show_loading_label && self.state.loading()
+    }
+    pub fn accounts_missing(&self) -> bool {
+        self.accounts_missing
     }
     pub fn accounts_installed(&self) -> bool {
         self.accounts_installed
