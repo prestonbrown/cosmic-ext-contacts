@@ -691,9 +691,10 @@ fn row_button(selected: bool) -> theme::Button {
     let base = || theme::Button::ListItem([8.0; 4]);
     let tint = move |t: &cosmic::Theme, mut s: Style| {
         if selected {
-            s.background = Some(cosmic::iced::Background::Color(
-                t.cosmic().background(false).component.selected.into(),
-            ));
+            // The accent over the list, as strong as the theme's own translucent overlays.
+            let mut c: cosmic::iced::Color = t.cosmic().accent.base.into();
+            c.a = t.cosmic().small_widget_divider().alpha;
+            s.background = Some(cosmic::iced::Background::Color(c));
         }
         s
     };
