@@ -17,10 +17,14 @@ pub enum ShareMsg {
 }
 
 impl App {
-    /// The selected card's text and display name. The app selects one card at a time.
+    /// The selected card's text and display name. The app selects one card at a time. While a card is being
+    /// edited this is the saved card: unsaved changes in the form are not shared.
     fn share_subject(&self) -> Option<(Vec<u8>, String)> {
         let e = self.state.selected_entry()?;
-        Some((card_text(e.card(), &crate::edit_app::read_link), e.contact().display_name.clone()))
+        Some((
+            card_text(e.card(), &crate::edit_app::read_link),
+            e.contact().display_name.clone(),
+        ))
     }
 
     pub(crate) fn copy_vcard(&mut self) -> Task<Message> {

@@ -611,7 +611,11 @@ pub fn plan(s: &Session) -> Vec<Tile> {
         }
     };
     when(s.is_shown(Opt::Nickname), Tile::Nickname, &mut out);
-    when(s.is_shown(Opt::Company) && !s.company, Tile::Company, &mut out);
+    when(
+        s.is_shown(Opt::Company) && !s.company,
+        Tile::Company,
+        &mut out,
+    );
     when(s.is_shown(Opt::Title), Tile::Title, &mut out);
     when(s.is_shown(Opt::Role), Tile::Role, &mut out);
     out.extend((0..f.phones.len()).map(Tile::Phone));
@@ -729,13 +733,13 @@ fn company_tile<'a>(slot: Slot, f: &'a Form) -> Element<'a, Message> {
                 input(fl!("add-company"), &f.organization.name, |v| {
                     Op::Text(Text::Company, v)
                 })
-                .width(Length::FillPortion(3)),
+                .width(Length::FillPortion(1)),
             )
             .push(
                 input(fl!("edit-department"), unit, |v| {
                     Op::Text(Text::Department, v)
                 })
-                .width(Length::FillPortion(2)),
+                .width(Length::FillPortion(1)),
             )
             .into(),
         None,
@@ -821,15 +825,7 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
                 fl!("add-email"),
             ),
             Tile::Address(i) => address_row(slot, app, s, i, &f.addresses[i]),
-            Tile::Url(i) => entry_row(
-                slot,
-                app,
-                s,
-                ListKind::Urls,
-                i,
-                &f.urls[i],
-                fl!("add-url"),
-            ),
+            Tile::Url(i) => entry_row(slot, app, s, ListKind::Urls, i, &f.urls[i], fl!("add-url")),
             // Chat accounts and profiles cannot be edited; they stay where the card shows them.
             Tile::Chat(i) => {
                 let c = &chats[i];

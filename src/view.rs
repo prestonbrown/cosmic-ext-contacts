@@ -43,10 +43,19 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
                 .into(),
         );
     }
+    // Copy and Export share the saved card, so they need a selected contact.
+    let has_card = st.selected_entry().is_some();
+    let share = |label: String, action: MenuAction| {
+        if has_card {
+            Item::Button(label, None, action)
+        } else {
+            Item::ButtonDisabled(label, None, action)
+        }
+    };
     let file = vec![
         Item::Button(fl!("menu-new"), None, MenuAction::NewContact),
         Item::Button(fl!("menu-unsaved"), None, MenuAction::Unsaved),
-        Item::Button(fl!("menu-export"), None, MenuAction::Export),
+        share(fl!("menu-export"), MenuAction::Export),
         Item::Divider,
         Item::Button(fl!("menu-close"), None, MenuAction::CloseWindow),
         Item::Button(fl!("menu-quit"), None, MenuAction::Quit),
@@ -55,7 +64,7 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         Item::Button(fl!("menu-edit"), None, MenuAction::Edit),
         Item::Button(fl!("menu-save"), None, MenuAction::Save),
         Item::Button(fl!("menu-delete"), None, MenuAction::Delete),
-        Item::Button(fl!("menu-copy-vcard"), None, MenuAction::CopyVcard),
+        share(fl!("menu-copy-vcard"), MenuAction::CopyVcard),
         Item::Divider,
         Item::Button(fl!("menu-undo"), None, MenuAction::Undo),
         Item::Button(fl!("menu-redo"), None, MenuAction::Redo),
@@ -668,12 +677,10 @@ fn rows(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// Secondary text: the text color, dimmed.
+/// Secondary text: the theme's mid-neutral.
 fn muted(t: &cosmic::Theme) -> cosmic::iced::widget::text::Style {
-    let mut c: cosmic::iced::Color = t.cosmic().on_bg_color().into();
-    c.a = 0.65;
     cosmic::iced::widget::text::Style {
-        color: Some(c),
+        color: Some(t.cosmic().palette.neutral_8.into()),
         ..Default::default()
     }
 }
@@ -684,9 +691,9 @@ fn row_button(selected: bool) -> theme::Button {
     let base = || theme::Button::ListItem([8.0; 4]);
     let tint = move |t: &cosmic::Theme, mut s: Style| {
         if selected {
-            let mut c: cosmic::iced::Color = t.cosmic().accent.base.into();
-            c.a = 0.28;
-            s.background = Some(cosmic::iced::Background::Color(c));
+            s.background = Some(cosmic::iced::Background::Color(
+                t.cosmic().background(false).component.selected.into(),
+            ));
         }
         s
     };
@@ -898,10 +905,10 @@ fn contact_row<'a>(app: &'a App, id: &ContactId, separator: bool) -> Element<'a,
         container(widget::space::vertical().height(SEPARATOR_H))
             .width(Length::Fill)
             .class(theme::Container::custom(|t| {
-                let mut c: cosmic::iced::Color = t.cosmic().on_bg_color().into();
-                c.a = 0.14;
                 cosmic::iced::widget::container::Style {
-                    background: Some(cosmic::iced::Background::Color(c)),
+                    background: Some(cosmic::iced::Background::Color(
+                        t.cosmic().bg_divider().into(),
+                    )),
                     ..Default::default()
                 }
             }))
