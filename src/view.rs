@@ -931,7 +931,9 @@ fn name_title<'a>(
         part(&name[r.end..], false),
     ];
     cosmic::iced::widget::rich_text(spans)
-        .line_height(cosmic::iced::widget::text::LineHeight::Relative(BODY_LINE_RATIO))
+        .line_height(cosmic::iced::widget::text::LineHeight::Relative(
+            BODY_LINE_RATIO,
+        ))
         .font(cosmic::font::default())
         .wrapping(Wrapping::None)
         .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
