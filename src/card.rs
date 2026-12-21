@@ -5,6 +5,7 @@ use contacts_core::{Contact, ContactId, Directory, Entry, Kind, NameSource, Part
 
 use crate::actions::{self, Handlers, Launch, MapChoice};
 use crate::fl;
+use crate::layout::Slot;
 use crate::names;
 use crate::settings::NameOrder;
 
@@ -18,6 +19,10 @@ pub enum FieldKind {
     Social,
     Date,
     Related,
+    Nickname,
+    Company,
+    Title,
+    Role,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +37,8 @@ pub struct Field {
     pub click: Option<Launch>,
     /// Whether the copy button is offered.
     pub copyable: bool,
+    /// The room the row takes; the form gives the field the same.
+    pub slot: Slot,
 }
 
 /// A button in the row under the name.
@@ -59,9 +66,10 @@ pub struct CardView {
     pub kind: Kind,
     /// Weak names (a phone number used as the name) are drawn dimmer.
     pub name_is_weak: bool,
-    pub nickname: String,
-    /// Title and company on one line.
-    pub subtitle: String,
+    /// Nickname, company, job title and role, in the rows after the name.
+    pub work: Vec<Field>,
+    /// The department of a card that is a company, shown under its name.
+    pub department: String,
     pub actions: Vec<(ActionKind, Launch)>,
     pub fields: Vec<Field>,
     pub groups: Vec<String>,
@@ -126,6 +134,48 @@ fn field(kind: FieldKind, label: &str, text: &str, click: Option<Launch>) -> Fie
         raw: text.to_string(),
         click: click.or_else(|| Some(actions::copy(text))),
         copyable: true,
+        slot: Slot::Line,
+    }
+}
+
+/// An address as the card writes it, a line for each of the form's lines, the city, region and postal code
+/// sharing one.
+fn address_lines(a: &contacts_core::Address) -> Vec<String> {
+    let region = [a.region.as_str(), a.postal_code.as_str()]
+        .iter()
+        .filter(|p| !p.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let city = [a.locality.as_str(), region.as_str()]
+        .iter()
+        .filter(|p| !p.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    [
+        a.street.as_str(),
+        a.extended.as_str(),
+        a.po_box.as_str(),
+        city.as_str(),
+        a.country.as_str(),
+    ]
+    .iter()
+    .filter(|p| !p.is_empty())
+    .map(|p| actions::escape_invisible(p))
+    .collect()
+}
+
+/// A row after the name: plain text that only copies.
+fn work_row(kind: FieldKind, label: String, text: &str) -> Field {
+    Field {
+        kind,
+        label,
+        text: actions::escape_invisible(text),
+        raw: text.to_string(),
+        click: None,
+        copyable: true,
+        slot: Slot::Line,
     }
 }
 
@@ -140,6 +190,45 @@ fn cap(text: &str, limit: usize) -> String {
         Some((end, _)) => format!("{}\u{2026}", &text[..end]),
         None => text.to_string(),
     }
+}
+
+/// The chat accounts and profiles of a card: shown on the card, and in the form as they are (it cannot edit them).
+pub fn chat_rows(c: &Contact) -> Vec<Field> {
+    let mut out = Vec::new();
+    for m in &c.messaging {
+        out.push(field(
+            FieldKind::Messaging,
+            &m.value.service,
+            &m.value.address,
+            None,
+        ));
+    }
+    for s in &c.social {
+        let text = if s.user.is_empty() { &s.url } else { &s.user };
+        if text.is_empty() {
+            continue;
+        }
+        out.push(field(
+            FieldKind::Social,
+            &s.service,
+            text,
+            actions::web(&s.url),
+        ));
+    }
+    out
+}
+
+/// The slots of the rows the card shows, top to bottom: the rows after the name, the fields, the groups and the
+/// notes. The form lays its fields out in the same order.
+pub fn slots(v: &CardView) -> Vec<Slot> {
+    let mut out: Vec<Slot> = v.work.iter().chain(&v.fields).map(|f| f.slot).collect();
+    if !v.groups.is_empty() {
+        out.push(Slot::Line);
+    }
+    if !v.notes.is_empty() {
+        out.push(Slot::Notes);
+    }
+    out
 }
 
 pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
@@ -169,12 +258,17 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
         if text.is_empty() {
             continue;
         }
-        fields.push(field(
+        let mut f = field(
             FieldKind::Address,
             &a.label.name,
             &text,
             actions::map(&a.value, ctx.map, ctx.handlers),
-        ));
+        );
+        f.text = address_lines(&a.value).join("\n");
+        f.slot = Slot::Address {
+            po_box: !a.value.po_box.is_empty(),
+        };
+        fields.push(f);
     }
     for u in &c.urls {
         fields.push(field(
@@ -184,26 +278,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
             actions::web(&u.value),
         ));
     }
-    for m in &c.messaging {
-        fields.push(field(
-            FieldKind::Messaging,
-            &m.value.service,
-            &m.value.address,
-            None,
-        ));
-    }
-    for s in &c.social {
-        let text = if s.user.is_empty() { &s.url } else { &s.user };
-        if text.is_empty() {
-            continue;
-        }
-        fields.push(field(
-            FieldKind::Social,
-            &s.service,
-            text,
-            actions::web(&s.url),
-        ));
-    }
+    fields.extend(chat_rows(c));
     if let Some(b) = c.birthday {
         fields.push(Field {
             kind: FieldKind::Date,
@@ -212,6 +287,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
             raw: format_date(b),
             click: None,
             copyable: true,
+            slot: Slot::Line,
         });
     }
     for d in &c.dates {
@@ -226,6 +302,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
             raw: format_date(d.value),
             click: None,
             copyable: true,
+            slot: Slot::Line,
         });
     }
     for r in &c.related {
@@ -245,6 +322,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
             text,
             click: open,
             copyable: true,
+            slot: Slot::Line,
         });
     }
 
@@ -269,19 +347,36 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
         buttons.push((ActionKind::Web, l));
     }
 
-    let mut sub: Vec<&str> = Vec::new();
-    let job = if !c.title.is_empty() {
-        &c.title
-    } else {
-        &c.role
-    };
-    if !job.is_empty() {
-        sub.push(job);
-    }
     let is_the_name = c.name_source == NameSource::Company && c.organization.name == c.display_name;
-    if !c.organization.name.is_empty() && !is_the_name {
-        sub.push(&c.organization.name);
+    let mut work = Vec::new();
+    if let Some(n) = c.nicknames.first().filter(|n| !n.is_empty()) {
+        work.push(work_row(FieldKind::Nickname, fl!("add-nickname"), n));
     }
+    if !is_the_name {
+        let unit = c.organization.units.first().map_or("", String::as_str);
+        let company: Vec<&str> = [c.organization.name.as_str(), unit]
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect();
+        if !company.is_empty() {
+            work.push(work_row(
+                FieldKind::Company,
+                fl!("add-company"),
+                &company.join(" \u{b7} "),
+            ));
+        }
+    }
+    if !c.title.is_empty() {
+        work.push(work_row(FieldKind::Title, fl!("add-title"), &c.title));
+    }
+    if !c.role.is_empty() {
+        work.push(work_row(FieldKind::Role, fl!("add-role"), &c.role));
+    }
+    let department = if is_the_name {
+        c.organization.units.first().cloned().unwrap_or_default()
+    } else {
+        String::new()
+    };
 
     // A member the card names only by UID (an Apple group) is shown with the name and address of that contact.
     let members = c
@@ -320,8 +415,8 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
             c.name_source,
             NameSource::Unnamed | NameSource::Phone | NameSource::Email
         ),
-        nickname: c.nicknames.first().cloned().unwrap_or_default(),
-        subtitle: sub.join(" \u{b7} "),
+        work,
+        department,
         actions: buttons,
         fields,
         groups: c.categories.clone(),
@@ -396,12 +491,20 @@ mod tests {
                 (FieldKind::Phone, "mobile", "+1 555 0100"),
                 (FieldKind::Phone, "work", "555 0111"),
                 (FieldKind::Email, "work", "ann@example.test"),
-                (FieldKind::Address, "home", "1 Main St, Sampletown, 12345"),
+                (FieldKind::Address, "home", "1 Main St\nSampletown, 12345"),
                 (FieldKind::Url, "", "example.test"),
                 (FieldKind::Date, "Birthday", "April 2, 1980"),
             ]
         );
-        assert_eq!(v.subtitle, "Engineer \u{b7} Example Co");
+        let work: Vec<(FieldKind, &str)> =
+            v.work.iter().map(|f| (f.kind, f.text.as_str())).collect();
+        assert_eq!(
+            work,
+            [
+                (FieldKind::Company, "Example Co"),
+                (FieldKind::Title, "Engineer")
+            ]
+        );
         assert_eq!(v.notes, "Likes tea.");
         assert_eq!(v.groups, ["Book club"]);
     }
@@ -503,7 +606,7 @@ mod tests {
         let v = view(&d, "p", "a", ALL);
         assert!(v.fields.is_empty());
         assert!(v.actions.is_empty());
-        assert_eq!(v.subtitle, "");
+        assert!(v.work.is_empty());
         assert_eq!(v.notes, "");
         assert!(v.groups.is_empty());
     }
@@ -690,5 +793,68 @@ mod tests {
             Some(Launch::Copy("javascript:alert(1)".into()))
         );
         assert!(v.actions.is_empty());
+    }
+
+    #[test]
+    fn an_address_is_written_one_line_to_a_row_of_the_form() {
+        let d = dir(&[(
+            "p",
+            "a",
+            "FN:Ann\r\nADR;TYPE=WORK:Box 7;Suite 2;1 Main St;Sampletown;IL;12345;USA\r\n",
+        )]);
+        let v = view(&d, "p", "a", ALL);
+        assert_eq!(
+            v.fields[0].text,
+            "1 Main St\nSuite 2\nBox 7\nSampletown, IL 12345\nUSA"
+        );
+        assert_eq!(v.fields[0].slot, Slot::Address { po_box: true });
+        assert_eq!(
+            v.fields[0].raw,
+            "Box 7, Suite 2, 1 Main St, Sampletown, IL, 12345, USA"
+        );
+    }
+
+    const RICH: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Ann Placeholder\r\nN:Placeholder;Ann;;;\r\n\
+        NICKNAME:Annie\r\nORG:Example Co;Design\r\nTITLE:Engineer\r\nROLE:Lead\r\n\
+        TEL;TYPE=CELL:+1 555 0100\r\nTEL;TYPE=WORK:555 0111\r\nEMAIL;TYPE=WORK:ann@example.test\r\n\
+        ADR;TYPE=HOME:Box 7;;1 Main St;Sampletown;IL;12345;USA\r\nADR;TYPE=WORK:;;2 Side St;Sampletown;;;\r\n\
+        URL:example.test\r\nIMPP;X-SERVICE-TYPE=jabber:xmpp:ann@chat.example.test\r\n\
+        BDAY:19800402\r\nANNIVERSARY:20100612\r\nX-EVOLUTION-SPOUSE:Pat Placeholder\r\n\
+        CATEGORIES:Book club\r\nNOTE:Likes tea.\r\nEND:VCARD\r\n";
+
+    /// The card and the form lay the same fields out in the same order, so each keeps its place on Edit.
+    #[test]
+    fn the_card_and_the_form_give_every_field_the_same_slot() {
+        use contacts_core::{Card, NoPhotos};
+        let d = dir(&[(
+            "p",
+            "a",
+            &RICH["BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\n".len()
+                ..RICH.len() - "END:VCARD\r\n".len()],
+        )]);
+        let on_card = slots(&view(&d, "p", "a", ALL));
+        let s = crate::editor::Session::begin("p", &Card::parse(RICH), RICH, &NoPhotos);
+        let in_form = crate::edit_view::slots(&s);
+        // Nickname, company, title, role, two phones, an email, two addresses, a link, a chat account,
+        // birthday, anniversary, spouse, groups and notes.
+        assert_eq!(
+            on_card,
+            [
+                [Slot::Line; 7].as_slice(),
+                &[
+                    Slot::Address { po_box: true },
+                    Slot::Address { po_box: false }
+                ],
+                &[Slot::Line; 6],
+                &[Slot::Notes],
+            ]
+            .concat()
+        );
+        assert_eq!(in_form, on_card);
+        let tops_card = crate::layout::tops(&on_card, 300.0);
+        let tops_form = crate::layout::tops(&in_form, 300.0);
+        assert_eq!(tops_card, tops_form);
+        // 7 tiles of 78 + 8, then the first address starts at 300 + 7 * 86.
+        assert_eq!(tops_card[7], 902.0);
     }
 }

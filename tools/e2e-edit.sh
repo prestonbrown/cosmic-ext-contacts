@@ -359,7 +359,8 @@ PY
     sleep 0.6
     chord ctrl e
     expect 'edit=open' "the form opens"
-    for _ in 1 2 3 4; do chord shift Tab; done
+    # The picture buttons come right before the name inputs: Shift+Tab from the first name reaches Choose picture.
+    chord shift Tab
     keys Return
     sleep 1.5
     shotn 15-crop
@@ -404,7 +405,8 @@ PY
     check "the stored picture is a square JPEG of at most 720 px (got: $pic)" bash -c "set -- $pic; [ \"\$1\" = jpeg ] && [ \"\$2\" = \"\$3\" ] && [ \"\$2\" -le 720 ] && [ \"\$2\" -ge 100 ]"
     keys Return
     expect 'edit=open' "the form opens again"
-    for _ in 1 2 3 4; do chord shift Tab; done
+    # With a picture the buttons are Change and Remove: Shift+Tab from the first name reaches Remove.
+    chord shift Tab
     keys Return
     expect 'edit=open' "remove picture"
     sleep 0.5

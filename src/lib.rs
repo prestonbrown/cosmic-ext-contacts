@@ -12,6 +12,7 @@ pub mod edit_view;
 pub mod editor;
 pub mod fl;
 pub mod focus;
+pub mod form_row;
 pub mod guard;
 pub mod layout;
 pub mod list;

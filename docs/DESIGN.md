@@ -134,8 +134,15 @@ a family name.
 
 ## Editing, undo and failed saves
 
-**Editing.** Edit turns the card into a form in the same place. Filled-in fields come first, then "Add
-field". Each repeated field has a label menu with a Custom entry. Done saves; Escape cancels, and asks first
+**Editing.** Edit turns the card into a form in the same place. The card and the form share one grid
+(`layout.rs`, `form_row.rs`): the Edit or Cancel and Done bar, then the picture with the name beside it, then
+one row per field in a fixed order (nickname, company, job title, role, phones, emails, addresses, links, chat
+accounts, birthday and dates, related names, groups, notes). A row is a label column, the value and a gutter
+of two button cells, empty on the card but for the copy button. A field keeps its y position when Edit is
+pressed; an input may not make its row taller than the card's row, so the card's row takes the form's height
+(an address is five lines tall on the card too). A value that wraps on the card is the exception and moves the
+rows below it. In the narrow layout the picture sits above the name inputs, so the header differs in height.
+Filled-in fields come first, then "Add field". Each repeated field has a label menu with a Custom entry. Done saves; Escape cancels, and asks first
 if something changed. New cards go to the default account, with a menu to change it.
 
 **Draft first.** While a card is being edited, the draft is written to
