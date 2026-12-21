@@ -1,16 +1,18 @@
 //! The widgets: header, sidebar, list, card and settings, built from `App`'s state.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use contacts_core::{ContactId, Heading, Kind};
 use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
 use cosmic::iced::core::text::Wrapping;
 use cosmic::iced::{Alignment, Length};
-use cosmic::widget::menu::Item;
+use cosmic::widget::menu::{Item, KeyBind};
 use cosmic::widget::{self, button, column, container, icon, mouse_area, row, text};
 use cosmic::{Element, theme};
 use eds::{Status, Unavailable};
 
+use crate::actions::Launch;
 use crate::app::{App, CARD_PHOTO, MenuAction, Message, ROW_PHOTO};
 use crate::card::{ActionKind, Field, FieldKind};
 use crate::edit_app::EditMsg;
@@ -58,6 +60,7 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         Item::Button(fl!("menu-new"), None, MenuAction::NewContact),
         Item::Button(fl!("menu-unsaved"), None, MenuAction::Unsaved),
         share(fl!("menu-export"), MenuAction::Export),
+        Item::Button(fl!("menu-accounts"), None, MenuAction::Accounts),
         Item::Divider,
         Item::Button(fl!("menu-close"), None, MenuAction::CloseWindow),
         Item::Button(fl!("menu-quit"), None, MenuAction::Quit),
@@ -124,6 +127,9 @@ pub fn header_end(app: &App) -> Vec<Element<'_, Message>> {
 
 /// The question over the window: discard a changed form, or place the square on a picture.
 pub fn dialog(app: &App) -> Option<Element<'_, Message>> {
+    if app.accounts_missing() {
+        return Some(accounts_dialog());
+    }
     let s = app.ed.session.as_ref()?;
     if let Some(p) = &s.picture {
         return Some(crate::picture_ui::crop_dialog(p));
@@ -149,6 +155,21 @@ pub fn dialog(app: &App) -> Option<Element<'_, Message>> {
             )
             .into(),
     )
+}
+
+/// The accounts tool is not installed: says so and offers the command that installs it.
+fn accounts_dialog() -> Element<'static, Message> {
+    let command = eds::ACCOUNTS_INSTALL_COMMAND;
+    widget::dialog()
+        .title(fl!("accounts-missing-title"))
+        .body(fl!("accounts-missing-body"))
+        .control(text::monotext(command))
+        .primary_action(
+            button::suggested(fl!("copy"))
+                .on_press(Message::Launch(Launch::Copy(command.to_string()))),
+        )
+        .secondary_action(button::standard(fl!("close")).on_press(Message::CloseAccountsDialog))
+        .into()
 }
 
 pub fn header_center(app: &App) -> Vec<Element<'_, Message>> {
@@ -329,6 +350,7 @@ fn sidebar_item<'a>(
     trailing: Trailing,
     selected: bool,
     nav: Nav,
+    book_menu: Option<&'a HashMap<KeyBind, MenuAction>>,
 ) -> Element<'a, Message> {
     let sp = theme::spacing();
     let mut r = row::with_capacity(4)
@@ -341,13 +363,28 @@ fn sidebar_item<'a>(
         Trailing::Lock => r.push(icon::from_name("changes-prevent-symbolic").size(14)),
         Trailing::Warning(name) => r.push(icon::from_name(name).size(16)),
     };
-    button::custom(r)
+    let item = button::custom(r)
         .padding([sp.space_xs, sp.space_xs])
         .width(Length::Fill)
         .class(theme::Button::ListItem([8.0; 4]))
         .selected(selected)
-        .on_press(Message::Nav(nav))
-        .into()
+        .on_press(Message::Nav(nav));
+    match book_menu {
+        Some(keybinds) => widget::context_menu(
+            item,
+            Some(widget::menu::items(
+                keybinds,
+                vec![Item::Button(
+                    fl!("menu-accounts"),
+                    None,
+                    MenuAction::Accounts,
+                )],
+            )),
+        )
+        .on_surface_action(Message::Surface)
+        .into(),
+        None => item.into(),
+    }
 }
 
 fn sidebar(app: &App, width: f32) -> Element<'_, Message> {
@@ -360,6 +397,7 @@ fn sidebar(app: &App, width: f32) -> Element<'_, Message> {
         Trailing::Count(st.all_count()),
         st.nav == Nav::All,
         Nav::All,
+        None,
     ));
     let books = st.books();
     if !books.is_empty() {
@@ -385,6 +423,7 @@ fn sidebar(app: &App, width: f32) -> Element<'_, Message> {
             trailing,
             st.nav == nav,
             nav,
+            Some(app.keybinds_ref()),
         ));
     }
     if !st.groups().is_empty() {
@@ -398,6 +437,7 @@ fn sidebar(app: &App, width: f32) -> Element<'_, Message> {
             Trailing::Count(*n),
             st.nav == nav,
             nav,
+            None,
         ));
     }
     let unsaved = app.ed.unsaved();
@@ -418,7 +458,22 @@ fn sidebar(app: &App, width: f32) -> Element<'_, Message> {
             .on_press(Message::Edit(EditMsg::Reopen(None))),
         );
     }
-    container(widget::scrollable(col.padding([0, sp.space_xxs, 0, 0])))
+    let accounts = button::custom(
+        row::with_capacity(2)
+            .spacing(sp.space_xs)
+            .align_y(Alignment::Center)
+            .push(icon::from_name("avatar-default-symbolic").size(16))
+            .push(one_line(text::body(fl!("menu-accounts"))).width(Length::Fill)),
+    )
+    .padding([sp.space_xs, sp.space_xs])
+    .width(Length::Fill)
+    .class(theme::Button::ListItem([8.0; 4]))
+    .on_press(Message::OpenAccounts);
+    let body = column::with_capacity(3)
+        .push(widget::scrollable(col.padding([0, sp.space_xxs, 0, 0])).height(Length::Fill))
+        .push(widget::divider::horizontal::default())
+        .push(container(accounts).padding([sp.space_xxs, sp.space_xxs, 0, 0]));
+    container(body)
         .width(Length::Fixed(width))
         .height(Length::Fill)
         .padding([sp.space_xxs, 0, sp.space_xxs, sp.space_xxs])

@@ -7,6 +7,9 @@ use std::process::{Command, Stdio};
 
 const PROGRAM: &str = "gnome-online-accounts-gtk";
 
+/// The command that installs the accounts tool, shown to the user and never run.
+pub const ACCOUNTS_INSTALL_COMMAND: &str = "sudo apt install gnome-online-accounts-gtk";
+
 fn find_in(path: &OsStr, program: &str) -> Option<PathBuf> {
     std::env::split_paths(path)
         .map(|d| d.join(program))
@@ -79,6 +82,12 @@ mod tests {
         )
         .unwrap();
         (dir, marker)
+    }
+
+    #[test]
+    fn the_install_command_installs_the_program_that_is_looked_for() {
+        assert!(ACCOUNTS_INSTALL_COMMAND.ends_with(&format!(" {PROGRAM}")));
+        assert!(ACCOUNTS_INSTALL_COMMAND.starts_with("sudo apt install "));
     }
 
     #[test]

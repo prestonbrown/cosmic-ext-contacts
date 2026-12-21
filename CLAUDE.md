@@ -13,6 +13,7 @@ cargo test --workspace
 cargo fmt --check
 cargo clippy --workspace --all-targets --all-features   # no new warnings
 tools/test-eds.sh test   # the EDS tests, about 80 s; `cargo test` does not run them
+tools/e2e-accounts.sh   # the Accounts entries in vdesk with a stub accounts tool; THEME=light for the light theme
 ```
 
 `tools/test-eds.sh run -- PROGRAM` runs a program against a private EDS with made-up contacts.
