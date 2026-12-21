@@ -581,9 +581,7 @@ impl Session {
             }
             Opt::Company => {
                 f.organization.name.clear();
-                if !f.organization.units.is_empty() {
-                    f.organization.units.remove(0);
-                }
+                f.organization.units.clear();
             }
             Opt::Title => f.title.clear(),
             Opt::Role => f.role.clear(),
@@ -920,14 +918,15 @@ mod tests {
     }
 
     #[test]
-    fn removing_the_nickname_field_removes_only_the_one_it_shows() {
+    fn removing_the_nickname_removes_only_the_one_shown_and_the_company_all_of_its_line() {
         let text = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u2\r\nFN:Bo Sample\r\nN:Sample;Bo;;;\r\nNICKNAME:Bobby,Bee\r\nORG:Example Co;Sales;East\r\nEND:VCARD\r\n";
         let mut s = Session::begin("b", &Card::parse(text), text, &NoPhotos);
         s.apply(Op::RemoveOpt(Opt::Nickname), Instant::now());
         assert_eq!(s.edit.form.nicknames, ["Bee"]);
         s.apply(Op::RemoveOpt(Opt::Company), Instant::now());
         assert_eq!(s.edit.form.organization.name, "");
-        assert_eq!(s.edit.form.organization.units, ["East"]);
+        assert!(s.edit.form.organization.units.is_empty());
+        assert!(!s.edit.card().bytes().windows(4).any(|w| w == b"ORG:"));
     }
 
     #[test]

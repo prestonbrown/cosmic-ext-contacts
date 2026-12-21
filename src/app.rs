@@ -1222,7 +1222,7 @@ impl App {
                 self.core.set_show_context(show);
                 Task::none()
             }
-            MenuAction::CloseWindow | MenuAction::Quit => self.on_edit(EditMsg::CloseRequested),
+            MenuAction::CloseWindow | MenuAction::Quit => self.on_edit(EditMsg::CloseWindow),
             MenuAction::Edit => self.on_edit(EditMsg::Begin),
             MenuAction::NewContact => self.on_edit(EditMsg::New),
             MenuAction::Save => self.on_edit(EditMsg::Done),
@@ -1270,6 +1270,9 @@ impl App {
     }
     pub fn kind_of(&self, id: &ContactId) -> Option<Kind> {
         self.state.directory().get(id).map(|e| e.contact().kind)
+    }
+    pub(crate) fn main_window(&self) -> Option<cosmic::iced::window::Id> {
+        self.core.main_window_id()
     }
     pub fn seqs(&self) -> (u64, u64) {
         (self.search_seq, self.select_seq)

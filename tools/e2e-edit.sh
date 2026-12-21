@@ -2,7 +2,7 @@
 # End to end for editing: the real app in vdesk against a private EDS, driven with real keys. Every scene reads the
 # card back from the rig's server or book and checks which lines changed. Made-up people only.
 #
-#   tools/e2e-edit.sh [SCENE...]     scenes: edit new delete close draft conflict offline refused picture
+#   tools/e2e-edit.sh [SCENE...]     scenes: edit new delete close quit draft conflict offline refused picture
 #
 # BIN defaults to the debug build; SHOT_DIR keeps the screenshots (default target/shots).
 set -uo pipefail
@@ -174,6 +174,27 @@ if want close; then
     check "the app exited" bash -c "! kill -0 $APP_PID 2> /dev/null"
     check "the delete ran before the exit" grep -q 'deletes answered before exit: 1' "$LOG"
     check "the server lost the card" test "$(count_cards $DAV6)" = "$((n0 - 1))"
+fi
+
+# ---- quit: Ctrl+Q with a delete waiting and a stopped server: the window goes at once
+if want quit; then
+    DAV7=rig-dav
+    UID7Q=rig-dav-00004
+    start_app show $DAV7 $UID7Q
+    expect 'selected=true' "a server contact is shown"
+    keys Delete
+    expect 'selected=false .*pending_deletes=1' "Delete starts the wait"
+    RPID=$(cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" pids 2> /dev/null | awk '/radicale-open/ {print $2}' | head -1)
+    check "the open server's pid is known" test -n "$RPID"
+    kill -STOP "$RPID"
+    check "the window is on screen before" bash -c "vdesk sh swaymsg -t get_tree 2> /dev/null | grep -q app_id.*contacts"
+    chord ctrl q
+    sleep 2
+    shotn 18-quit-wait
+    check "the window is gone while the delete is still waited for" bash -c "! vdesk sh swaymsg -t get_tree 2> /dev/null | grep -q app_id.*contacts"
+    check "the app is still waiting for the delete" app_alive
+    kill -CONT "$RPID"
+    for _ in $(seq 200); do app_alive || break; sleep 0.1; done
 fi
 
 # ---- draft: kill the app mid-edit, start it again, find the changes

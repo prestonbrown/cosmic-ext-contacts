@@ -79,6 +79,8 @@ pub enum EditMsg {
     HistoryDone(u64, SaveOutcome),
     HistoryDeleted(u64, eds::DeleteOutcome),
     Picture(crate::picture::Msg),
+    /// The menu asked to quit: closes the window, whose closing runs `CloseRequested`.
+    CloseWindow,
     CloseRequested,
     CopyDone(SaveOutcome),
     Exit,
@@ -804,6 +806,10 @@ impl App {
             EditMsg::HistoryDone(seq, o) => self.history_done(seq, o),
             EditMsg::HistoryDeleted(seq, o) => self.history_deleted(seq, o),
             EditMsg::Picture(p) => self.picture_msg(p),
+            EditMsg::CloseWindow => match self.main_window() {
+                Some(id) => cosmic::iced::window::close(id),
+                None => self.close_requested(),
+            },
             EditMsg::CloseRequested => self.close_requested(),
             EditMsg::Exit => {
                 self.ed.writer.flush(Duration::from_secs(3));
