@@ -762,8 +762,9 @@ impl Application for App {
         Task::none()
     }
 
-    fn on_close_requested(&self, _id: cosmic::iced::window::Id) -> Option<Message> {
-        Some(Message::Edit(EditMsg::CloseRequested))
+    fn on_close_requested(&self, id: cosmic::iced::window::Id) -> Option<Message> {
+        crate::edit_ops::closing_ends_app(id, self.main_window())
+            .then_some(Message::Edit(EditMsg::CloseRequested))
     }
 
     fn dialog(&self) -> Option<Element<'_, Message>> {

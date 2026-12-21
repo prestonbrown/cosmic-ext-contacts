@@ -38,7 +38,7 @@ mkfifo "$WORK/vi.in"
 python3 -I "$HERE/vinput.py" "$SOCK" 1080 720 < "$WORK/vi.in" > "$WORK/vi.out" 2>&1 &
 GUI_PIDS+=($!)
 exec 9> "$WORK/vi.in"
-# Closing a popup menu on a click ends the app under this virtual pointer, so each popup scene starts the app anew.
+# Each scene starts the app anew, so no scene depends on what an earlier one left behind.
 NOTOOL=$WORK/no-tool
 mkdir -p "$NOTOOL"
 for f in xdg-open xdg-mime; do cp "$FAKES/$f" "$NOTOOL/$f"; done
@@ -70,8 +70,10 @@ fresh
 before=$(starts)
 click 82 23
 shotn accounts-1-file-menu
-click 110 143
+click 110 163
 check "the File menu entry starts the accounts tool" test "$(starts)" = $((before + 1))
+sleep 1
+check "the app is still running after a File menu entry" app_alive
 
 fresh
 before=$(starts)
@@ -79,6 +81,8 @@ click 80 223 right
 shotn accounts-2-book-menu
 click 130 242
 check "the address book menu entry starts the accounts tool" test "$(starts)" = $((before + 1))
+sleep 1
+check "the app is still running after an address book menu entry" app_alive
 
 # ---- the tool is missing: a dialog with the install command, nothing started
 fresh PATH="$NOTOOL:/nonexistent"
@@ -96,7 +100,14 @@ check "Close dismisses the dialog" state_is 'accounts_dialog=false'
 
 fresh PATH="$NOTOOL:/nonexistent"
 click 82 23
-click 110 143
+click 110 163
 check "the File menu entry shows the dialog too" state_is 'accounts_dialog=true'
+
+# Quit in the File menu still ends the app.
+fresh
+click 82 23
+click 92 236
+for _ in $(seq 50); do app_alive || break; sleep 0.1; done
+check "File, Quit ends the app" bash -c "! kill -0 $APP_PID 2> /dev/null"
 
 [ "$FAILS" = 0 ] && gsay "all $PASS checks passed" || { gsay "$FAILS failed, $PASS passed"; exit 1; }
