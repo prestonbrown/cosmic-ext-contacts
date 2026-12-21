@@ -22,7 +22,7 @@ use crate::actions::{Handlers, Launch};
 use crate::card::{self, CardView};
 use crate::edit_app::{EditHost, EditMsg};
 use crate::fl;
-use crate::layout::{Layout, Pane, Zone};
+use crate::layout::{self, Divider, Layout, Pane, Zone};
 use crate::photos::{self, Cache, Loader, Source};
 use crate::probe;
 use crate::settings::{self, Config, NameOrder, SortBy};
@@ -224,6 +224,16 @@ pub enum Message {
     SetDefaultBook(usize),
     ConfigChanged(Config),
     Surface(cosmic::surface::Action),
+    /// A divider was pressed: a drag starts.
+    DividerPress(Divider),
+    /// The pointer is over a divider, or left it.
+    DividerHover(Option<Divider>),
+    /// The pointer moved to this x while a divider is dragged.
+    DividerMove(f32),
+    /// The button went up: the drag ends and the widths are saved.
+    DividerRelease,
+    /// A divider was double-clicked: its pane gets the default width.
+    DividerReset(Divider),
     Show(ContactId),
     PerfStep,
     PerfIdleStart,
@@ -258,6 +268,9 @@ pub struct App {
     keyboard_focus: bool,
     accounts_installed: bool,
     config_handle: Option<cosmic_config::Config>,
+    /// The divider being dragged, with the pointer's x and the pane's width when the drag began.
+    pub divider_drag: Option<DividerDrag>,
+    pub divider_hover: Option<Divider>,
     choices: Choices,
     started: Instant,
     ready_logged: bool,
@@ -413,6 +426,33 @@ impl App {
         if let Some(h) = &self.config_handle {
             let mut c = self.state.config.clone();
             f(&mut c, h);
+        }
+    }
+
+    /// The widths the sidebar and the list have now, kept inside their limits for this window.
+    pub fn pane_widths(&self) -> (f32, f32) {
+        let c = &self.state.config;
+        let mut sidebar = layout::saved_width(c.sidebar_w, layout::SIDEBAR_W);
+        let mut list = layout::saved_width(c.list_w, layout::LIST_W);
+        if let Some(drag) = &self.divider_drag {
+            match drag.which {
+                Divider::Sidebar => sidebar = drag.width,
+                Divider::List => list = drag.width,
+            }
+        }
+        layout::pane_widths(self.state.layout, self.state.width, sidebar, list)
+    }
+
+    fn store_width(&mut self, which: Divider, w: u32) {
+        self.save(|c, h| {
+            let _ = match which {
+                Divider::Sidebar => c.set_sidebar_w(h, w),
+                Divider::List => c.set_list_w(h, w),
+            };
+        });
+        match which {
+            Divider::Sidebar => self.state.config.sidebar_w = w,
+            Divider::List => self.state.config.list_w = w,
         }
     }
 
@@ -635,6 +675,8 @@ impl Application for App {
             keyboard_focus: false,
             accounts_installed: eds::online_accounts_installed(),
             config_handle: settings::handle(),
+            divider_drag: None,
+            divider_hover: None,
             choices: Choices {
                 sort: vec![fl!("sort-first"), fl!("sort-last")],
                 names: vec![fl!("names-first"), fl!("names-last")],
@@ -813,6 +855,17 @@ impl Application for App {
                 .watch_config::<Config>(crate::APP_ID)
                 .map(|u| Message::ConfigChanged(u.config)),
         ];
+        if self.divider_drag.is_some() {
+            subs.push(event::listen_with(|e, _, _| match e {
+                IcedEvent::Mouse(cosmic::iced::mouse::Event::CursorMoved { position }) => {
+                    Some(Message::DividerMove(position.x))
+                }
+                IcedEvent::Mouse(cosmic::iced::mouse::Event::ButtonReleased(_)) => {
+                    Some(Message::DividerRelease)
+                }
+                _ => None,
+            }));
+        }
         if self.ed.waiting() {
             subs.push(
                 cosmic::iced::time::every(Duration::from_secs(15))
@@ -1093,6 +1146,44 @@ impl App {
                 });
                 self.state.config.default_book = uid;
             }
+            Message::DividerPress(d) => {
+                let (sidebar, list) = self.pane_widths();
+                let start_w = if d == Divider::Sidebar { sidebar } else { list };
+                self.divider_drag = Some(DividerDrag {
+                    which: d,
+                    start_x: None,
+                    start_w,
+                    width: start_w,
+                });
+            }
+            Message::DividerHover(d) => self.divider_hover = d,
+            Message::DividerMove(x) => {
+                if let Some(drag) = &mut self.divider_drag {
+                    let start_x = *drag.start_x.get_or_insert(x);
+                    drag.width = drag.start_w + x - start_x;
+                }
+            }
+            Message::DividerRelease => {
+                // Keep what the limits left, not what the pointer asked for. Only the dragged width is saved:
+                // the other keeps what the user chose, even when this window is too small for it.
+                let (sidebar, list) = self.pane_widths();
+                if let Some(drag) = self.divider_drag.take() {
+                    let w = if drag.which == Divider::Sidebar {
+                        sidebar
+                    } else {
+                        list
+                    };
+                    self.store_width(drag.which, w.round() as u32);
+                }
+            }
+            Message::DividerReset(d) => {
+                self.divider_drag = None;
+                let default = match d {
+                    Divider::Sidebar => layout::SIDEBAR_W,
+                    Divider::List => layout::LIST_W,
+                };
+                self.store_width(d, default.round() as u32);
+            }
             Message::ConfigChanged(c) => return self.apply_config(c),
             Message::Surface(a) => {
                 return cosmic::task::message(cosmic::Action::Cosmic(
@@ -1130,7 +1221,13 @@ impl App {
     /// Writes the state line when it changed; the end-to-end script reads it.
     fn mark_state(&mut self) {
         if probe::enabled() {
-            let summary = format!("{} {}", self.state.summary(), self.edit_summary());
+            let (sidebar_w, list_w) = self.pane_widths();
+            let summary = format!(
+                "{} {} sidebar_w={sidebar_w} list_w={list_w} dragging={}",
+                self.state.summary(),
+                self.edit_summary(),
+                self.divider_drag.is_some()
+            );
             if summary != self.last_summary {
                 probe::mark("state", &summary);
                 self.last_summary = summary;
@@ -1287,5 +1384,13 @@ impl App {
     }
 }
 
-pub const LIST_W: f32 = 300.0;
-pub const SIDEBAR_W: f32 = 240.0;
+/// A divider drag in progress.
+#[derive(Clone, Copy, Debug)]
+pub struct DividerDrag {
+    pub which: Divider,
+    /// The pointer's x at the first move; the drag measures from there.
+    pub start_x: Option<f32>,
+    pub start_w: f32,
+    /// The width the pointer asks for now, before the limits are applied.
+    pub width: f32,
+}

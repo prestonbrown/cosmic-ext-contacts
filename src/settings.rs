@@ -41,6 +41,10 @@ pub struct Config {
     pub map: MapChoice,
     /// The book new contacts go to; empty means the one on this computer.
     pub default_book: String,
+    /// The sidebar's width in pixels; 0 means the default.
+    pub sidebar_w: u32,
+    /// The list's width in pixels; 0 means the default.
+    pub list_w: u32,
 }
 
 impl Default for Config {
@@ -50,6 +54,8 @@ impl Default for Config {
             name_order: NameOrder::FirstLast,
             map: MapChoice::Automatic,
             default_book: String::new(),
+            sidebar_w: 0,
+            list_w: 0,
         }
     }
 }
