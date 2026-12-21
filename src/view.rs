@@ -898,6 +898,9 @@ pub(crate) fn avatar<'a>(
         .into()
 }
 
+/// Body text is 1.5 lines high in libcosmic's text presets; the size is the app's default text size.
+const BODY_LINE_RATIO: f32 = 1.5;
+
 /// The name line of a row, with the byte range `bold` drawn bold.
 fn name_title<'a>(
     name: &str,
@@ -928,10 +931,7 @@ fn name_title<'a>(
         part(&name[r.end..], false),
     ];
     cosmic::iced::widget::rich_text(spans)
-        .size(14.0)
-        .line_height(cosmic::iced::widget::text::LineHeight::Absolute(
-            21.0.into(),
-        ))
+        .line_height(cosmic::iced::widget::text::LineHeight::Relative(BODY_LINE_RATIO))
         .font(cosmic::font::default())
         .wrapping(Wrapping::None)
         .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
