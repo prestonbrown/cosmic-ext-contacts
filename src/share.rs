@@ -110,7 +110,10 @@ fn local_picture(logical: &[u8], v4: bool, reader: &dyn PhotoReader) -> Option<V
     }
     let link = String::from_utf8_lossy(p.value);
     let link = link.trim();
-    if !link.get(..5).is_some_and(|h| h.eq_ignore_ascii_case("file:")) {
+    if !link
+        .get(..5)
+        .is_some_and(|h| h.eq_ignore_ascii_case("file:"))
+    {
         return None;
     }
     Some(
@@ -250,7 +253,10 @@ mod tests {
     #[test]
     fn strips_internal_lines_and_keeps_the_rest_byte_for_byte() {
         let c = Card::parse(ANN);
-        assert_eq!(String::from_utf8(card_text(&c, &NoPhotos)).unwrap(), ANN_OUT);
+        assert_eq!(
+            String::from_utf8(card_text(&c, &NoPhotos)).unwrap(),
+            ANN_OUT
+        );
     }
 
     #[test]
@@ -375,7 +381,10 @@ mod tests {
         let reader = |l: &str| (l.ends_with("pic.jpg")).then(|| JPEG.to_vec());
         let out = String::from_utf8(card_text(&file_photo_card("3.0"), &reader)).unwrap();
         // 9 bytes: /9j/4AECAwQF in base64.
-        assert!(out.contains("PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AECAwQF\r\n"), "{out}");
+        assert!(
+            out.contains("PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AECAwQF\r\n"),
+            "{out}"
+        );
         assert!(!out.contains("file:") && !out.contains("/home"), "{out}");
     }
 
@@ -383,7 +392,10 @@ mod tests {
     fn a_file_photo_is_written_as_a_data_uri_for_vcard_4() {
         let reader = |_: &str| Some(JPEG.to_vec());
         let out = String::from_utf8(card_text(&file_photo_card("4.0"), &reader)).unwrap();
-        assert!(out.contains("PHOTO:data:image/jpeg;base64,/9j/4AECAwQF\r\n"), "{out}");
+        assert!(
+            out.contains("PHOTO:data:image/jpeg;base64,/9j/4AECAwQF\r\n"),
+            "{out}"
+        );
         assert!(!out.contains("file:"));
     }
 
@@ -438,7 +450,10 @@ mod tests {
         let out = String::from_utf8(card_text(&c, &NoPhotos)).unwrap();
         assert!(!out.contains("E164"));
         let back = Card::parse(&out);
-        assert!(matches!(back.contact().kind, contacts_core::Kind::MailingList));
+        assert!(matches!(
+            back.contact().kind,
+            contacts_core::Kind::MailingList
+        ));
         let m = &back.contact().members;
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].name, "Ann Placeholder");

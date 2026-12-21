@@ -2,7 +2,8 @@
 //! Pure data; `app.rs` turns it into widgets.
 
 use contacts_core::{
-    Contact, ContactId, Directory, Entry, Kind, NameParts, NameSource, Organization, PartialDate, Related,
+    Contact, ContactId, Directory, Entry, Kind, NameParts, NameSource, Organization, PartialDate,
+    Related,
 };
 
 use crate::actions::{self, Handlers, Launch, MapChoice};
@@ -885,7 +886,8 @@ mod tests {
     /// A person marked "show as company" keeps a company line in the card and the form alike.
     #[test]
     fn a_person_shown_as_company_has_a_company_tile_in_card_and_form() {
-        let (card, form) = both_slots("FN:Jo Smith\r\nN:Smith;Jo;;;\r\nORG:Acme\r\nX-ABShowAs:COMPANY\r\n");
+        let (card, form) =
+            both_slots("FN:Jo Smith\r\nN:Smith;Jo;;;\r\nORG:Acme\r\nX-ABShowAs:COMPANY\r\n");
         assert_eq!(card, form);
         assert_eq!(card, [Slot::Line]);
     }
