@@ -1,6 +1,6 @@
 //! The edit form's widgets, built from a `Session`.
 
-use contacts_core::{Address, Field, Item, ListKind, PartialDate, Related, label_choices};
+use contacts_core::{Address, Field, Form, Item, ListKind, PartialDate, Related, label_choices};
 use cosmic::iced::{Alignment, Length};
 use cosmic::widget::{self, button, column, container, icon, row, text};
 use cosmic::{Element, theme};
@@ -49,6 +49,7 @@ fn remove_button<'a>(on: Message) -> Element<'a, Message> {
 }
 
 fn single<'a>(
+    slot: Slot,
     label: String,
     value: &'a str,
     t: Text,
@@ -60,7 +61,7 @@ fn single<'a>(
         i = i.id(id);
     }
     field(
-        Slot::Line,
+        slot,
         caption(label),
         i.into(),
         None,
@@ -202,6 +203,7 @@ fn preferred_button<'a>(kind: ListKind, i: usize, on: bool) -> Element<'a, Messa
 }
 
 fn entry_row<'a>(
+    slot: Slot,
     app: &App,
     s: &Session,
     kind: ListKind,
@@ -210,7 +212,7 @@ fn entry_row<'a>(
     placeholder: String,
 ) -> Element<'a, Message> {
     field(
-        Slot::Line,
+        slot,
         label_menu(app, s, kind, i, &item.label),
         with_custom(
             &item.label,
@@ -224,6 +226,7 @@ fn entry_row<'a>(
 }
 
 fn address_row<'a>(
+    slot: Slot,
     app: &App,
     s: &Session,
     i: usize,
@@ -255,9 +258,7 @@ fn address_row<'a>(
         );
     col = col.push(line(fl!("edit-country"), &a.country, Part::Country));
     field(
-        Slot::Address {
-            po_box: !a.po_box.is_empty(),
-        },
+        slot,
         label_menu(app, s, ListKind::Addresses, i, &item.label),
         col.into(),
         Some(preferred_button(ListKind::Addresses, i, item.preferred)),
@@ -311,13 +312,14 @@ fn date_controls<'a>(
 }
 
 fn related_row<'a>(
+    slot: Slot,
     app: &App,
     s: &Session,
     i: usize,
     item: &'a Item<Related>,
 ) -> Element<'a, Message> {
     field(
-        Slot::Line,
+        slot,
         label_menu(app, s, ListKind::Related, i, &item.label),
         with_custom(
             &item.label,
@@ -334,6 +336,7 @@ fn related_row<'a>(
 }
 
 fn date_row<'a>(
+    slot: Slot,
     app: &App,
     s: &'a Session,
     i: usize,
@@ -341,7 +344,7 @@ fn date_row<'a>(
 ) -> Element<'a, Message> {
     let year = s.date_years.get(i).map_or("", String::as_str);
     field(
-        Slot::Line,
+        slot,
         label_menu(app, s, ListKind::Dates, i, &item.label),
         with_custom(
             &item.label,
@@ -566,36 +569,71 @@ fn notice_banner<'a>(app: &App, s: &Session, name: &str) -> Option<Element<'a, M
     Some(crate::view::banner_with(msg, action, second))
 }
 
-/// The slots of the rows after the header, top to bottom, as `form` lays them out.
-pub fn slots(s: &Session) -> Vec<Slot> {
+/// One tile of the form after its header. `plan` lists them in the order `form` lays them out, and `form` builds
+/// each from this list, so the order and the slots have one source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tile {
+    Nickname,
+    Company,
+    Title,
+    Role,
+    Phone(usize),
+    Email(usize),
+    Address(usize),
+    Url(usize),
+    Chat(usize),
+    Birthday,
+    Date(usize),
+    Related(usize),
+    Categories,
+    Notes,
+}
+
+impl Tile {
+    fn slot(self, s: &Session) -> Slot {
+        match self {
+            Tile::Address(i) => Slot::Address {
+                po_box: !s.edit.form.addresses[i].value.po_box.is_empty(),
+            },
+            Tile::Notes => Slot::Notes,
+            _ => Slot::Line,
+        }
+    }
+}
+
+/// The tiles of the form after the header, top to bottom.
+pub fn plan(s: &Session) -> Vec<Tile> {
     let f = &s.edit.form;
     let mut out = Vec::new();
-    let line = |n: usize, out: &mut Vec<Slot>| out.extend(std::iter::repeat_n(Slot::Line, n));
-    line(
-        usize::from(s.is_shown(Opt::Nickname))
-            + usize::from(s.is_shown(Opt::Company) && !s.company)
-            + usize::from(s.is_shown(Opt::Title))
-            + usize::from(s.is_shown(Opt::Role))
-            + f.phones.len()
-            + f.emails.len(),
+    let when = |on: bool, t: Tile, out: &mut Vec<Tile>| {
+        if on {
+            out.push(t);
+        }
+    };
+    when(s.is_shown(Opt::Nickname), Tile::Nickname, &mut out);
+    when(s.is_shown(Opt::Company) && !s.company, Tile::Company, &mut out);
+    when(s.is_shown(Opt::Title), Tile::Title, &mut out);
+    when(s.is_shown(Opt::Role), Tile::Role, &mut out);
+    out.extend((0..f.phones.len()).map(Tile::Phone));
+    out.extend((0..f.emails.len()).map(Tile::Email));
+    out.extend((0..f.addresses.len()).map(Tile::Address));
+    out.extend((0..f.urls.len()).map(Tile::Url));
+    out.extend((0..crate::card::chat_rows(s.edit.original().contact()).len()).map(Tile::Chat));
+    when(
+        s.is_shown(Opt::Birthday) && f.birthday.is_some(),
+        Tile::Birthday,
         &mut out,
     );
-    out.extend(f.addresses.iter().map(|a| Slot::Address {
-        po_box: !a.value.po_box.is_empty(),
-    }));
-    line(
-        f.urls.len()
-            + crate::card::chat_rows(s.edit.original().contact()).len()
-            + usize::from(s.is_shown(Opt::Birthday) && f.birthday.is_some())
-            + f.dates.len()
-            + f.related.len()
-            + usize::from(s.is_shown(Opt::Categories)),
-        &mut out,
-    );
-    if s.is_shown(Opt::Notes) {
-        out.push(Slot::Notes);
-    }
+    out.extend((0..f.dates.len()).map(Tile::Date));
+    out.extend((0..f.related.len()).map(Tile::Related));
+    when(s.is_shown(Opt::Categories), Tile::Categories, &mut out);
+    when(s.is_shown(Opt::Notes), Tile::Notes, &mut out);
     out
+}
+
+/// The slots of the tiles after the header, top to bottom, as `form` lays them out.
+pub fn slots(s: &Session) -> Vec<Slot> {
+    plan(s).into_iter().map(|t| t.slot(s)).collect()
 }
 
 /// A button that picks Person or Company.
@@ -677,6 +715,34 @@ fn names_under_picture<'a>(s: &'a Session, id: widget::Id) -> Element<'a, Messag
         .into()
 }
 
+/// The company and department tile.
+fn company_tile<'a>(slot: Slot, f: &'a Form) -> Element<'a, Message> {
+    let sp = theme::spacing();
+    let unit = f.organization.units.first().map_or("", String::as_str);
+    field(
+        slot,
+        caption(fl!("add-company")),
+        row::with_capacity(2)
+            .width(Length::Fill)
+            .spacing(sp.space_xs)
+            .push(
+                input(fl!("add-company"), &f.organization.name, |v| {
+                    Op::Text(Text::Company, v)
+                })
+                .width(Length::FillPortion(3)),
+            )
+            .push(
+                input(fl!("edit-department"), unit, |v| {
+                    Op::Text(Text::Department, v)
+                })
+                .width(Length::FillPortion(2)),
+            )
+            .into(),
+        None,
+        Some(remove_button(op(Op::RemoveOpt(Opt::Company)))),
+    )
+}
+
 /// The form of the open edit, in place of the card.
 pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
     let sp = theme::spacing();
@@ -707,118 +773,108 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
         names_under_picture(s, id),
     ));
 
-    // Nickname, company and department, job title and role, filled-in ones first.
-    if s.is_shown(Opt::Nickname) {
-        col = col.push(single(
-            fl!("add-nickname"),
-            f.nicknames.first().map_or("", String::as_str),
-            Text::Nickname,
-            Some(Opt::Nickname),
-            None,
-        ));
-    }
-    if s.is_shown(Opt::Company) && !s.company {
-        let unit = f.organization.units.first().map_or("", String::as_str);
-        col = col.push(field(
-            Slot::Line,
-            caption(fl!("add-company")),
-            row::with_capacity(2)
-                .width(Length::Fill)
-                .spacing(sp.space_xs)
-                .push(
-                    input(fl!("add-company"), &f.organization.name, |v| {
-                        Op::Text(Text::Company, v)
-                    })
-                    .width(Length::FillPortion(3)),
+    let chats = crate::card::chat_rows(s.edit.original().contact());
+    for t in plan(s) {
+        let slot = t.slot(s);
+        col = col.push(match t {
+            Tile::Nickname => single(
+                slot,
+                fl!("add-nickname"),
+                f.nicknames.first().map_or("", String::as_str),
+                Text::Nickname,
+                Some(Opt::Nickname),
+                None,
+            ),
+            Tile::Company => company_tile(slot, f),
+            Tile::Title => single(
+                slot,
+                fl!("add-title"),
+                &f.title,
+                Text::Title,
+                Some(Opt::Title),
+                None,
+            ),
+            Tile::Role => single(
+                slot,
+                fl!("add-role"),
+                &f.role,
+                Text::Role,
+                Some(Opt::Role),
+                None,
+            ),
+            Tile::Phone(i) => entry_row(
+                slot,
+                app,
+                s,
+                ListKind::Phones,
+                i,
+                &f.phones[i],
+                fl!("add-phone"),
+            ),
+            Tile::Email(i) => entry_row(
+                slot,
+                app,
+                s,
+                ListKind::Emails,
+                i,
+                &f.emails[i],
+                fl!("add-email"),
+            ),
+            Tile::Address(i) => address_row(slot, app, s, i, &f.addresses[i]),
+            Tile::Url(i) => entry_row(
+                slot,
+                app,
+                s,
+                ListKind::Urls,
+                i,
+                &f.urls[i],
+                fl!("add-url"),
+            ),
+            // Chat accounts and profiles cannot be edited; they stay where the card shows them.
+            Tile::Chat(i) => {
+                let c = &chats[i];
+                field(
+                    slot,
+                    caption(crate::view::label_of(c)),
+                    text::body(c.text.clone()).into(),
+                    None,
+                    None,
                 )
-                .push(
-                    input(fl!("edit-department"), unit, |v| {
-                        Op::Text(Text::Department, v)
-                    })
-                    .width(Length::FillPortion(2)),
-                )
-                .into(),
-            None,
-            Some(remove_button(op(Op::RemoveOpt(Opt::Company)))),
-        ));
-    }
-    if s.is_shown(Opt::Title) {
-        col = col.push(single(
-            fl!("add-title"),
-            &f.title,
-            Text::Title,
-            Some(Opt::Title),
-            None,
-        ));
-    }
-    if s.is_shown(Opt::Role) {
-        col = col.push(single(
-            fl!("add-role"),
-            &f.role,
-            Text::Role,
-            Some(Opt::Role),
-            None,
-        ));
-    }
-
-    for (i, it) in f.phones.iter().enumerate() {
-        col = col.push(entry_row(app, s, ListKind::Phones, i, it, fl!("add-phone")));
-    }
-    for (i, it) in f.emails.iter().enumerate() {
-        col = col.push(entry_row(app, s, ListKind::Emails, i, it, fl!("add-email")));
-    }
-    for (i, it) in f.addresses.iter().enumerate() {
-        col = col.push(address_row(app, s, i, it));
-    }
-    for (i, it) in f.urls.iter().enumerate() {
-        col = col.push(entry_row(app, s, ListKind::Urls, i, it, fl!("add-url")));
-    }
-    // Chat accounts and profiles cannot be edited; they stay where the card shows them.
-    for c in crate::card::chat_rows(s.edit.original().contact()) {
-        col = col.push(field(
-            Slot::Line,
-            caption(crate::view::label_of(&c)),
-            text::body(c.text).into(),
-            None,
-            None,
-        ));
-    }
-    if let (true, Some(b)) = (s.is_shown(Opt::Birthday), f.birthday.as_ref()) {
-        col = col.push(field(
-            Slot::Line,
-            caption(fl!("label-birthday")),
-            date_controls(app, b, &s.birthday_year, DateOf::Birthday),
-            None,
-            Some(remove_button(op(Op::RemoveOpt(Opt::Birthday)))),
-        ));
-    }
-    for (i, it) in f.dates.iter().enumerate() {
-        col = col.push(date_row(app, s, i, it));
-    }
-    for (i, it) in f.related.iter().enumerate() {
-        col = col.push(related_row(app, s, i, it));
-    }
-    if s.is_shown(Opt::Categories) {
-        col = col.push(single(
-            fl!("add-categories"),
-            &s.categories,
-            Text::Categories,
-            Some(Opt::Categories),
-            None,
-        ));
-    }
-    if s.is_shown(Opt::Notes) {
-        col = col.push(field(
-            Slot::Notes,
-            caption(fl!("add-notes")),
-            cosmic::iced::widget::text_editor(&s.notes)
-                .on_action(|a| op(Op::Notes(a)))
-                .height(Length::Fixed(crate::layout::NOTES_H))
-                .padding(sp.space_xs)
-                .into(),
-            None,
-            Some(remove_button(op(Op::RemoveOpt(Opt::Notes)))),
-        ));
+            }
+            Tile::Birthday => field(
+                slot,
+                caption(fl!("label-birthday")),
+                date_controls(
+                    app,
+                    f.birthday.as_ref().expect("planned only with a birthday"),
+                    &s.birthday_year,
+                    DateOf::Birthday,
+                ),
+                None,
+                Some(remove_button(op(Op::RemoveOpt(Opt::Birthday)))),
+            ),
+            Tile::Date(i) => date_row(slot, app, s, i, &f.dates[i]),
+            Tile::Related(i) => related_row(slot, app, s, i, &f.related[i]),
+            Tile::Categories => single(
+                slot,
+                fl!("add-categories"),
+                &s.categories,
+                Text::Categories,
+                Some(Opt::Categories),
+                None,
+            ),
+            Tile::Notes => field(
+                slot,
+                caption(fl!("add-notes")),
+                cosmic::iced::widget::text_editor(&s.notes)
+                    .on_action(|a| op(Op::Notes(a)))
+                    .height(Length::Fixed(crate::layout::NOTES_H))
+                    .padding(sp.space_xs)
+                    .into(),
+                None,
+                Some(remove_button(op(Op::RemoveOpt(Opt::Notes)))),
+            ),
+        });
     }
     col = col.push(add_menu(app, s));
 

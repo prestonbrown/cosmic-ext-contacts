@@ -1,7 +1,9 @@
 //! What the card pane shows for a contact: which fields, in which order, and what a click on each one opens.
 //! Pure data; `app.rs` turns it into widgets.
 
-use contacts_core::{Contact, ContactId, Directory, Entry, Kind, NameSource, PartialDate, Related};
+use contacts_core::{
+    Contact, ContactId, Directory, Entry, Kind, NameParts, NameSource, Organization, PartialDate, Related,
+};
 
 use crate::actions::{self, Handlers, Launch, MapChoice};
 use crate::fl;
@@ -218,6 +220,12 @@ pub fn chat_rows(c: &Contact) -> Vec<Field> {
     out
 }
 
+/// Whether a contact is a company: it has no personal name and has an organization. Then the organization is the
+/// contact's name, so the card and the form show no separate company line.
+pub fn is_company(name: &NameParts, org: &Organization) -> bool {
+    *name == NameParts::default() && !org.name.is_empty()
+}
+
 /// The slots of the rows the card shows, top to bottom: the rows after the name, the fields, the groups and the
 /// notes. The form lays its fields out in the same order.
 pub fn slots(v: &CardView) -> Vec<Slot> {
@@ -347,7 +355,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
         buttons.push((ActionKind::Web, l));
     }
 
-    let is_the_name = c.name_source == NameSource::Company && c.organization.name == c.display_name;
+    let is_the_name = is_company(&c.name, &c.organization);
     let mut work = Vec::new();
     if let Some(n) = c.nicknames.first().filter(|n| !n.is_empty()) {
         work.push(work_row(FieldKind::Nickname, fl!("add-nickname"), n));
@@ -856,5 +864,57 @@ mod tests {
         assert_eq!(tops_card, tops_form);
         // 7 tiles of 78 + 8, then the first address starts at 300 + 7 * 86.
         assert_eq!(tops_card[7], 902.0);
+    }
+
+    fn both_slots(vcard_body: &str) -> (Vec<Slot>, Vec<Slot>) {
+        use contacts_core::{Card, NoPhotos};
+        let text = format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\n{vcard_body}END:VCARD\r\n");
+        let d = dir(&[("p", "a", vcard_body)]);
+        let s = crate::editor::Session::begin("p", &Card::parse(&text), &text, &NoPhotos);
+        (slots(&view(&d, "p", "a", ALL)), crate::edit_view::slots(&s))
+    }
+
+    /// A company named differently from its organization: the form has no company line, and neither has the card.
+    #[test]
+    fn a_company_with_its_own_full_name_has_no_company_tile_in_card_or_form() {
+        let (card, form) = both_slots("FN:Acme Incorporated\r\nORG:Acme\r\n");
+        assert_eq!(card, form);
+        assert_eq!(card, Vec::<Slot>::new());
+    }
+
+    /// A person marked "show as company" keeps a company line in the card and the form alike.
+    #[test]
+    fn a_person_shown_as_company_has_a_company_tile_in_card_and_form() {
+        let (card, form) = both_slots("FN:Jo Smith\r\nN:Smith;Jo;;;\r\nORG:Acme\r\nX-ABShowAs:COMPANY\r\n");
+        assert_eq!(card, form);
+        assert_eq!(card, [Slot::Line]);
+    }
+
+    #[test]
+    fn the_form_is_built_from_its_plan() {
+        use crate::edit_view::{Tile, plan};
+        use contacts_core::{Card, NoPhotos};
+        let s = crate::editor::Session::begin("p", &Card::parse(RICH), RICH, &NoPhotos);
+        assert_eq!(
+            plan(&s),
+            [
+                Tile::Nickname,
+                Tile::Company,
+                Tile::Title,
+                Tile::Role,
+                Tile::Phone(0),
+                Tile::Phone(1),
+                Tile::Email(0),
+                Tile::Address(0),
+                Tile::Address(1),
+                Tile::Url(0),
+                Tile::Chat(0),
+                Tile::Birthday,
+                Tile::Date(0),
+                Tile::Related(0),
+                Tile::Categories,
+                Tile::Notes,
+            ]
+        );
     }
 }
