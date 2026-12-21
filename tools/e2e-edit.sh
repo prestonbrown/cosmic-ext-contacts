@@ -162,7 +162,7 @@ fi
 # ---- close: the window is closed by the compositor while a delete waits
 if want close; then
     DAV6=rig-dav
-    UID6=rig-dav-00003
+    UID6=rig-dav-00006
     start_app show $DAV6 $UID6
     expect 'selected=true' "a server contact is shown"
     n0=$(count_cards $DAV6)
@@ -179,7 +179,7 @@ fi
 # ---- quit: Ctrl+Q with a delete waiting and a stopped server: the window goes at once
 if want quit; then
     DAV7=rig-dav
-    UID7Q=rig-dav-00004
+    UID7Q=rig-dav-00007
     start_app show $DAV7 $UID7Q
     expect 'selected=true' "a server contact is shown"
     keys Delete
