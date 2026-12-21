@@ -30,7 +30,7 @@ pub use edit::{Edit, MAX_PICTURE_BYTES};
 pub use form::{Form, Item, ListKind, PhotoEdit, label_choices};
 pub use merge::{Clash, Field, Merged, Part};
 pub use model::*;
-pub use photo::{NoPhotos, PhotoReader, Picture};
+pub use photo::{NoPhotos, PhotoReader, Picture, inline_picture_line};
 pub use repair::repair;
 pub use undo::Undo;
 

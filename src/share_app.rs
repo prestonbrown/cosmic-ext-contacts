@@ -20,7 +20,7 @@ impl App {
     /// The selected card's text and display name. The app selects one card at a time.
     fn share_subject(&self) -> Option<(Vec<u8>, String)> {
         let e = self.state.selected_entry()?;
-        Some((card_text(e.card()), e.contact().display_name.clone()))
+        Some((card_text(e.card(), &crate::edit_app::read_link), e.contact().display_name.clone()))
     }
 
     pub(crate) fn copy_vcard(&mut self) -> Task<Message> {
