@@ -11,6 +11,7 @@ use crate::app::{App, Message};
 use crate::decide::{AfterDelete, DELETE_WAIT, Why, after_delete, can_edit};
 use crate::edit_app::{EditMsg, HistoryJob, Seen, Step, await_save, matcher_for, read_link};
 use crate::fl;
+use crate::leave::{Delete, hand_over, leave};
 
 fn text_of(card: &Card) -> String {
     String::from_utf8_lossy(card.bytes()).into_owned()
@@ -84,6 +85,7 @@ impl App {
             crate::clock(),
             delete_name(&o)
         );
+        self.ed.deletes.answered(&id);
         match after_delete(&o) {
             AfterDelete::Gone => Task::none(),
             AfterDelete::Back(why) => {
@@ -258,30 +260,50 @@ impl App {
 
     // ---- closing
 
-    /// Sends the deletes that still wait, waits for their answers, then quits.
-    pub(crate) fn close_requested(&mut self) -> Task<Message> {
-        if self.ed.closing {
-            return Task::none();
-        }
-        self.ed.closing = true;
+    /// Saves the draft, hands the deletes without an answer to a second process, and ends this one with its window.
+    /// Nothing here may wait for a server: the window stays on screen until this returns.
+    pub(crate) fn close_window(&mut self) -> ! {
         if self.ed.session.is_some() {
             self.write_draft(None);
         }
-        let pending = self.ed.deletes.take_all();
-        if pending.is_empty() {
-            return self.on_edit(EditMsg::Exit);
-        }
-        let receivers: Vec<_> = pending
+        let mut deletes: Vec<Delete> = self
+            .ed
+            .deletes
+            .take_all()
             .into_iter()
-            .map(|p| self.eds.delete(&p.id.book, &p.data.text))
+            .map(|p| Delete {
+                book: p.id.book,
+                seen: p.data.text,
+            })
             .collect();
-        // The window may be gone already and the process exits when this returns, so the wait cannot be a task.
-        let answered = wait_for_all(receivers, CLOSE_WAIT);
-        eprintln!(
-            "{} edit: deletes answered before exit: {answered}",
-            crate::clock()
-        );
-        self.on_edit(EditMsg::Exit)
+        // Undoing the creation of a contact deletes it.
+        if let Some(HistoryJob {
+            redo: false,
+            step: Step::Created { key, text, .. },
+            ..
+        }) = &self.ed.history_job
+        {
+            deletes.push(Delete {
+                book: key.0.clone(),
+                seen: text.clone(),
+            });
+        }
+        if !deletes.is_empty()
+            && let Err(e) = hand_over(&deletes)
+        {
+            eprintln!(
+                "{} edit: deletes not handed over: {:?}",
+                crate::clock(),
+                e.kind()
+            );
+            let sent = deletes
+                .iter()
+                .map(|d| self.eds.delete(&d.book, &d.seen))
+                .collect();
+            wait_for_all(sent, CLOSE_WAIT);
+        }
+        self.ed.writer.flush(Duration::from_secs(3));
+        leave()
     }
 }
 
@@ -294,7 +316,7 @@ pub fn closing_ends_app(
     main.is_none_or(|m| m == closed)
 }
 
-/// How long closing the window waits for the deletes it sent.
+/// How long closing the window waits for its deletes when no second process could be started.
 const CLOSE_WAIT: Duration = Duration::from_secs(15);
 
 /// Waits until each receiver has an answer or `limit` has passed since the call. Returns how many answered.

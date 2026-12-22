@@ -30,7 +30,6 @@ pub struct EditHost {
     /// Drafts that still have to be checked against their book.
     pub to_verify: Vec<Draft>,
     pub verifying: std::collections::HashSet<Key>,
-    pub closing: bool,
 }
 
 impl Default for EditHost {
@@ -61,7 +60,6 @@ impl EditHost {
             clash_first: widget::Id::new("edit-clash-first"),
             to_verify: Vec::new(),
             verifying: Default::default(),
-            closing: false,
         }
     }
 

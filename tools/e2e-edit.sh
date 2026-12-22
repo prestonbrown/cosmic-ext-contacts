@@ -65,6 +65,14 @@ start_app() { # [args after --]
     sleep 0.6
 }
 stop_app() { kill "$APP_PID" 2> /dev/null; wait "$APP_PID" 2> /dev/null || true; }
+# ends_well WHAT: the app ends by itself within a second, without a crash.
+ends_well() {
+    local i code
+    for i in $(seq 20); do app_alive || break; sleep 0.05; done
+    if app_alive; then bad "$1 ends the app at once"; return; fi
+    wait "$APP_PID"; code=$?
+    check "$1 ends the app at once and without a crash (exit code $code)" test "$code" = 0
+}
 BOOK=system-address-book
 
 # The books are named as people name them: some of these pictures are in the documentation.
@@ -173,13 +181,12 @@ if want close; then
     expect 'selected=false .*pending_deletes=1' "Delete starts the wait"
     sleep 1
     vdesk sh swaymsg kill > /dev/null 2>&1
-    for _ in $(seq 200); do app_alive || break; sleep 0.1; done
-    check "the app exited" bash -c "! kill -0 $APP_PID 2> /dev/null"
-    check "the delete ran before the exit" grep -q 'deletes answered before exit: 1' "$LOG"
+    ends_well "closing the window"
+    check "the delete is finished without the window" wait_for "$LOG" 'deletes finished after the window closed: 1 of 1' 20
     check "the server lost the card" test "$(count_cards $DAV6)" = "$((n0 - 1))"
 fi
 
-# ---- quit: Ctrl+Q with a delete waiting and a stopped server: the window goes at once
+# ---- quit: Ctrl+Q with a delete waiting and a stopped server: the window goes at once, a second start works and the delete is finished
 if want quit; then
     DAV7=rig-dav
     UID7Q=rig-dav-00007
@@ -191,13 +198,30 @@ if want quit; then
     check "the open server's pid is known" test -n "$RPID"
     kill -STOP "$RPID"
     check "the window is on screen before" bash -c "vdesk sh swaymsg -t get_tree 2> /dev/null | grep -q app_id.*contacts"
-    chord ctrl q
-    sleep 2
-    shotn 18-quit-wait
-    check "the window is gone while the delete is still waited for" bash -c "! vdesk sh swaymsg -t get_tree 2> /dev/null | grep -q app_id.*contacts"
-    check "the app is still waiting for the delete" app_alive
+    vdesk sh wtype -M ctrl -k q -m ctrl > /dev/null
+    ends_well "Ctrl+Q with the server stopped"
+    check "the window is gone" bash -c "! vdesk sh swaymsg -t get_tree 2> /dev/null | grep -q app_id.*contacts"
+    check "the delete still waits for its server" bash -c "! grep -q 'deletes finished' '$LOG'"
+    FIRST_LOG=$LOG
+    start_app
+    check "a second start shows its window meanwhile" bash -c "vdesk sh swaymsg -t get_tree 2> /dev/null | grep -q app_id.*contacts"
+    shotn 18-second-start
     kill -CONT "$RPID"
-    for _ in $(seq 200); do app_alive || break; sleep 0.1; done
+    check "the delete is finished once the server answers" wait_for "$FIRST_LOG" 'deletes finished after the window closed: 1 of 1' 40
+    check "the server lost the card" test -z "$(card $DAV7 $UID7Q)"
+    check "the second window is still there" app_alive
+    # Quitting with a menu open.
+    mkfifo "$WORK/vi.in"
+    python3 -I "$HERE/vinput.py" "$SOCK" 1080 720 < "$WORK/vi.in" > "$WORK/vi.out" 2>&1 &
+    GUI_PIDS+=($!)
+    exec 9> "$WORK/vi.in"
+    sleep 1
+    for l in "move 164 23" "move 170 23" down up; do echo "$l" >&9; sleep 0.1; done
+    sleep 0.7
+    shotn 18-quit-menu
+    chord ctrl q
+    ends_well "Ctrl+Q with the View menu open"
+    exec 9>&-
 fi
 
 # ---- draft: kill the app mid-edit, start it again, find the changes

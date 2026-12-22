@@ -1,6 +1,6 @@
 use cosmic::iced::Size;
 use cosmic_ext_contacts::app::{App, Cli, DEFAULT_SIZE};
-use cosmic_ext_contacts::guard;
+use cosmic_ext_contacts::{guard, leave};
 
 const USAGE: &str = "usage: cosmic-ext-contacts [show BOOK-UID CONTACT-UID]\n       cosmic-ext-contacts --version | --help";
 
@@ -32,6 +32,9 @@ fn main() {
     if let Err(e) = guard::check_process_env() {
         eprintln!("{} refusing to start: {e}", cosmic_ext_contacts::clock());
         std::process::exit(2);
+    }
+    if args == [leave::FINISH_DELETES] {
+        std::process::exit(leave::finish_deletes());
     }
     let cli = match args
         .iter()

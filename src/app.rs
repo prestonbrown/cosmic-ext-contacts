@@ -608,7 +608,7 @@ impl App {
                     text,
                 )))
             }
-            crate::perf::Step::Exit => cosmic::iced::exit(),
+            crate::perf::Step::Exit => crate::leave::leave(),
         }
     }
 }
@@ -791,9 +791,15 @@ impl Application for App {
         Task::none()
     }
 
+    /// The close button in the header: the window is not closed first, the process ends with it.
+    fn on_app_exit(&mut self) -> Option<Message> {
+        Some(Message::Edit(EditMsg::CloseWindow))
+    }
+
+    /// The compositor closed the window.
     fn on_close_requested(&self, id: cosmic::iced::window::Id) -> Option<Message> {
         crate::edit_ops::closing_ends_app(id, self.main_window())
-            .then_some(Message::Edit(EditMsg::CloseRequested))
+            .then_some(Message::Edit(EditMsg::CloseWindow))
     }
 
     fn dialog(&self) -> Option<Element<'_, Message>> {

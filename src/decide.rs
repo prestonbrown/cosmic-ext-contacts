@@ -378,15 +378,20 @@ pub struct Pending<T> {
 #[derive(Clone, Debug)]
 pub struct DeleteQueue<T> {
     items: Vec<Pending<T>>,
+    /// Sent and not answered yet.
+    sent: Vec<Pending<T>>,
 }
 
 impl<T> Default for DeleteQueue<T> {
     fn default() -> Self {
-        DeleteQueue { items: Vec::new() }
+        DeleteQueue {
+            items: Vec::new(),
+            sent: Vec::new(),
+        }
     }
 }
 
-impl<T> DeleteQueue<T> {
+impl<T: Clone> DeleteQueue<T> {
     pub fn start(&mut self, id: ContactId, data: T, now: Instant) {
         self.items.retain(|p| p.id != id);
         self.items.push(Pending {
@@ -419,12 +424,20 @@ impl<T> DeleteQueue<T> {
     pub fn take_due(&mut self, now: Instant) -> Vec<Pending<T>> {
         let (due, rest): (Vec<_>, Vec<_>) = self.items.drain(..).partition(|p| now >= p.due);
         self.items = rest;
+        self.sent.extend(due.iter().cloned());
         due
     }
 
-    /// Takes everything, for a closing window.
+    /// The answer to a sent delete arrived.
+    pub fn answered(&mut self, id: &ContactId) {
+        self.sent.retain(|p| &p.id != id);
+    }
+
+    /// Takes every delete that has no answer yet, sent or not, for a closing window.
     pub fn take_all(&mut self) -> Vec<Pending<T>> {
-        std::mem::take(&mut self.items)
+        let mut all = std::mem::take(&mut self.sent);
+        all.append(&mut self.items);
+        all
     }
 }
 
@@ -756,6 +769,20 @@ mod tests {
         q.start(id("2"), (), t0);
         assert_eq!(q.take_all().len(), 2);
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn closing_takes_a_sent_delete_until_its_answer_arrives() {
+        let t0 = Instant::now();
+        let mut q = DeleteQueue::default();
+        q.start(id("1"), (), t0);
+        q.start(id("2"), (), t0);
+        q.start(id("3"), (), t0 + Duration::from_secs(5));
+        assert_eq!(q.take_due(t0 + Duration::from_secs(10)).len(), 2);
+        q.answered(&id("1"));
+        let ids: Vec<_> = q.take_all().into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, [id("2"), id("3")]);
+        assert!(q.take_all().is_empty());
     }
 
     #[test]

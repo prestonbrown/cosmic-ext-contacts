@@ -79,12 +79,10 @@ pub enum EditMsg {
     HistoryDone(u64, SaveOutcome),
     HistoryDeleted(u64, eds::DeleteOutcome),
     Picture(crate::picture::Msg),
-    /// The menu asked to quit: closes the window, whose closing runs `CloseRequested`.
+    /// The window was closed or the menu asked to quit.
     CloseWindow,
-    CloseRequested,
     /// The edit's card, the name of the book it was copied to, and how the copy went.
     CopyDone((String, String), String, SaveOutcome),
-    Exit,
 }
 
 /// What Ctrl+Z can take back.
@@ -863,15 +861,7 @@ impl App {
             EditMsg::HistoryDone(seq, o) => self.history_done(seq, o),
             EditMsg::HistoryDeleted(seq, o) => self.history_deleted(seq, o),
             EditMsg::Picture(p) => self.picture_msg(p),
-            EditMsg::CloseWindow => match self.main_window() {
-                Some(id) => cosmic::iced::window::close(id),
-                None => self.close_requested(),
-            },
-            EditMsg::CloseRequested => self.close_requested(),
-            EditMsg::Exit => {
-                self.ed.writer.flush(Duration::from_secs(3));
-                cosmic::iced::exit()
-            }
+            EditMsg::CloseWindow => self.close_window(),
         }
     }
 
