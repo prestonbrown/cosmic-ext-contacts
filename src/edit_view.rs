@@ -551,7 +551,12 @@ fn notice_banner<'a>(app: &App, s: &Session, name: &str) -> Option<Element<'a, M
             Some((fl!("edit-copy-elsewhere"), Message::Edit(E::CopyElsewhere))),
             None,
         ),
-        Notice::NotSaved => (fl!("notice-not-saved", book = book), Some(again), None),
+        // A server can refuse a write in ways EDS does not call "denied", so a copy elsewhere is offered too.
+        Notice::NotSaved => (
+            fl!("notice-not-saved", book = book),
+            Some(again),
+            Some((fl!("edit-copy-elsewhere"), Message::Edit(E::CopyElsewhere))),
+        ),
         Notice::Unconfirmed => (
             fl!("notice-unconfirmed"),
             Some((fl!("edit-check-again"), Message::Edit(E::CheckAgain))),

@@ -415,6 +415,13 @@ impl App {
         }
     }
 
+    /// Selects a just-saved contact once its book delivers it.
+    pub(crate) fn await_saved(&mut self, id: ContactId) -> Task<Message> {
+        self.state.await_show(id);
+        self.want_big();
+        show_timeout()
+    }
+
     pub(crate) fn after_selection(&mut self) {
         self.select_seq += 1;
         probe::mark("select", &self.select_seq.to_string());

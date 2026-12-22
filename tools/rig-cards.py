@@ -10,6 +10,7 @@
                                       company, no name, one very long card) to the local book
   rig-cards.py modify BOOKUID UID OLD NEW
                                       replace the text OLD with NEW in one card of a book
+  rig-cards.py remove BOOKUID UID     delete one card of a book
 
 Every person is invented; addresses end in .test.
 """
@@ -319,7 +320,12 @@ def showcase():
     create_in_local(showcase_cards)
 
 
+def remove(book, uid):
+    modify(book, uid, None, None)
+
+
 def modify(book, uid, old, new):
+    """Replaces OLD with NEW in a card; with OLD None, removes the card."""
     import gi
 
     gi.require_version("Gio", "2.0")
@@ -334,10 +340,14 @@ def modify(book, uid, old, new):
     path, name = call(d + "AddressBook10", "/org/gnome/evolution/dataserver/AddressBookFactory",
                       d + "AddressBookFactory", "OpenAddressBook", GLib.Variant("(s)", (book,)))
     call(name, path, d + "AddressBook", "Open")
-    text = call(name, path, d + "AddressBook", "GetContact", GLib.Variant("(s)", (uid,)))[0]
-    if old not in text:
-        sys.exit("the card has no text %r" % old)
-    call(name, path, d + "AddressBook", "ModifyContacts", GLib.Variant("(asu)", ([text.replace(old, new)], 0)))
+    if old is None:
+        call(name, path, d + "AddressBook", "RemoveContacts", GLib.Variant("(asu)", ([uid], 0)))
+    else:
+        text = call(name, path, d + "AddressBook", "GetContact", GLib.Variant("(s)", (uid,)))[0]
+        if old not in text:
+            sys.exit("the card has no text %r" % old)
+        call(name, path, d + "AddressBook", "ModifyContacts",
+             GLib.Variant("(asu)", ([text.replace(old, new)], 0)))
     call(name, path, d + "AddressBook", "Close")
 
 
@@ -374,5 +384,7 @@ if __name__ == "__main__":
         showcase()
     elif len(sys.argv) == 6 and sys.argv[1] == "modify":
         modify(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
+    elif len(sys.argv) == 4 and sys.argv[1] == "remove":
+        remove(sys.argv[2], sys.argv[3])
     else:
         sys.exit(__doc__)

@@ -96,6 +96,8 @@ pub struct State {
     /// Contacts a delete is waiting on: not listed, not selectable.
     hidden: HashSet<ContactId>,
     pending_show: Option<ContactId>,
+    /// The pending contact is on its way (it was just saved), so a loaded book does not make it missing.
+    pending_saved: bool,
     all_count: usize,
     book_counts: HashMap<String, usize>,
     groups: Vec<(String, usize)>,
@@ -127,6 +129,7 @@ impl State {
             typed: TypeAhead::default(),
             hidden: HashSet::new(),
             pending_show: None,
+            pending_saved: false,
             all_count: 0,
             book_counts: HashMap::new(),
             groups: Vec::new(),
@@ -382,6 +385,7 @@ impl State {
             self.rebuild()
         };
         if let Some(p) = self.pending_show.clone()
+            && !self.pending_saved
             && self.books.get(&p.book).is_some_and(|b| b.loaded)
         {
             self.contact_missing();
@@ -730,6 +734,7 @@ impl State {
 
     /// Asks for a contact to be shown as soon as it is known (`show <book> <contact>` on the command line).
     pub fn show(&mut self, id: ContactId) -> Option<f32> {
+        self.pending_saved = false;
         self.pending_show = Some(id);
         if self.try_show() {
             return self.rebuild_at_top_of_target();
@@ -740,6 +745,15 @@ impl State {
             self.contact_missing();
         }
         None
+    }
+
+    /// Selects a contact that was just saved, now or when its book delivers it. `give_up_show` ends the wait.
+    pub fn await_show(&mut self, id: ContactId) {
+        self.pending_show = Some(id);
+        self.pending_saved = true;
+        self.selected = None;
+        self.card_gone = false;
+        self.try_show();
     }
 
     /// Stops waiting for the contact of a `show` request, for a book that never appeared.

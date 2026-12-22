@@ -6,6 +6,7 @@
 Each request reads MODE_FILE, which holds one word:
   pass          forward everything
   refuse        answer PUT and DELETE with 400
+  refuse-403    answer PUT and DELETE with 403
   refuse-503    answer PUT and DELETE with 503
   newer         forward, but before a PUT set X-Rig-Bump so the server copy is the newer one (not used by default)
 Only 127.0.0.1 is used. Started and stopped by the test that needs it.
@@ -35,7 +36,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(n) if n else b""
         m = mode()
         if self.command in ("PUT", "DELETE") and m.startswith("refuse"):
-            code = 503 if m == "refuse-503" else 400
+            code = {"refuse-503": 503, "refuse-403": 403}.get(m, 400)
             self.send_response(code)
             self.send_header("Content-Length", "0")
             self.end_headers()

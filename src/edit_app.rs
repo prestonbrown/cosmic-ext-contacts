@@ -82,7 +82,8 @@ pub enum EditMsg {
     /// The menu asked to quit: closes the window, whose closing runs `CloseRequested`.
     CloseWindow,
     CloseRequested,
-    CopyDone(SaveOutcome),
+    /// The edit's card, the name of the book it was copied to, and how the copy went.
+    CopyDone((String, String), String, SaveOutcome),
     Exit,
 }
 
@@ -533,12 +534,18 @@ impl App {
         } else {
             self.toast(message, 4)
         };
-        let id = ContactId::new(&key.0, &key.1);
+        // A contact written as new has the UID the stored card says, not the one the form had.
+        let uid = card_text
+            .as_deref()
+            .map(|t| Card::parse(t).contact().uid.clone())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| key.1.clone());
+        let id = ContactId::new(&key.0, &uid);
         let show = if self.state.directory().get(&id).is_some() {
             self.state.select(id, true);
             Task::none()
         } else {
-            self.launch(crate::actions::Launch::Show(id))
+            self.await_saved(id)
         };
         Task::batch([toast, show])
     }
@@ -611,10 +618,19 @@ impl App {
         let Some(s) = self.ed.session.as_ref() else {
             return Task::none();
         };
-        let (_, uids) = self.writable_books();
-        let Some(book) = uids.into_iter().find(|u| *u != s.book) else {
+        // A book that cannot sync now would leave the copy as uncertain as the edit it is meant to save.
+        let books: Vec<_> = self
+            .state
+            .books()
+            .iter()
+            .filter(|b| b.book.uid != s.book && b.book.status == eds::Status::Ready)
+            .map(|b| (b.book.uid.clone(), b.book.writable, b.book.status))
+            .collect();
+        let Some(book) = default_book(&books, &self.state.config.default_book) else {
             return self.toast(fl!("edit-no-other-book"), 4);
         };
+        let from = (s.book.clone(), s.uid.clone());
+        let name = self.book_name(&book);
         let fresh = Session::create(&book);
         let text = creatable_text(&repair(&s.edit.card()), Some(&fresh.uid));
         let save = eds::Save {
@@ -624,7 +640,37 @@ impl App {
             matcher: matcher_for(s.edit.clone()),
         };
         let rx = self.eds.save(save);
-        await_save(rx, |o| Message::Edit(EditMsg::CopyDone(o)))
+        if let Some(s) = self.ed.session.as_mut() {
+            s.saving = true;
+        }
+        await_save(rx, move |o| {
+            Message::Edit(EditMsg::CopyDone(from.clone(), name.clone(), o))
+        })
+    }
+
+    /// The copy holds the edit, so a saved one closes the form and drops the draft. Anything less keeps both: the
+    /// draft may still be the only copy.
+    fn copy_done(&mut self, from: Key, book: String, o: SaveOutcome) -> Task<Message> {
+        let same = self
+            .ed
+            .session
+            .as_mut()
+            .filter(|s| (&s.book, &s.uid) == (&from.0, &from.1))
+            .map(|s| s.saving = false)
+            .is_some();
+        match o {
+            SaveOutcome::Saved { .. } => {
+                let toast = self.toast(fl!("toast-copied", book = book), 4);
+                let close = if same {
+                    self.close_session(true)
+                } else {
+                    Task::none()
+                };
+                Task::batch([toast, close])
+            }
+            SaveOutcome::WaitingToSync { .. } => self.toast(fl!("toast-waiting", book = book), 6),
+            _ => self.toast(fl!("toast-copy-failed"), 4),
+        }
     }
 
     // ---- drafts at start and after refreshes
@@ -779,12 +825,7 @@ impl App {
             EditMsg::TryAgain => self.send_save(),
             EditMsg::CheckAgain => self.check_again(),
             EditMsg::CopyElsewhere => self.copy_elsewhere(),
-            EditMsg::CopyDone(o) => match o {
-                SaveOutcome::Saved { .. } | SaveOutcome::WaitingToSync { .. } => {
-                    self.toast(fl!("toast-copied"), 4)
-                }
-                _ => self.toast(fl!("toast-copy-failed"), 4),
-            },
+            EditMsg::CopyDone(from, book, o) => self.copy_done(from, book, o),
             EditMsg::Clash(f, theirs) => {
                 if let Some(s) = self.ed.session.as_mut() {
                     if theirs {

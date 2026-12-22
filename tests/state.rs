@@ -968,3 +968,15 @@ fn a_selection_that_moved_the_list_owes_the_view_a_scroll_until_it_is_sent() {
     s.scrolled(77.0, 400.0);
     assert_eq!(s.take_owed_scroll(), None);
 }
+
+#[test]
+fn a_saved_contact_that_has_not_arrived_yet_is_waited_for_not_called_gone() {
+    let mut s = loaded();
+    s.await_show(id("p", "new"));
+    assert!(!s.card_gone);
+    // Other changes arriving first do not end the wait.
+    s.apply_events([cards("p", vec![card("z", "Zed", "Sample", "")])]);
+    assert!(!s.card_gone);
+    s.apply_events([cards("p", vec![card("new", "New", "Person", "")])]);
+    assert_eq!(s.selected(), Some(&id("p", "new")));
+}

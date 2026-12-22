@@ -2,7 +2,8 @@
 # End to end for editing: the real app in vdesk against a private EDS, driven with real keys. Every scene reads the
 # card back from the rig's server or book and checks which lines changed. Made-up people only.
 #
-#   tools/e2e-edit.sh [SCENE...]     scenes: edit new delete close quit draft conflict offline refused picture
+#   tools/e2e-edit.sh [SCENE...]     scenes: edit new delete close quit draft conflict offline refused
+#                                      denied deleted picture
 #
 # BIN defaults to the debug build; SHOT_DIR keeps the screenshots (default target/shots).
 set -uo pipefail
@@ -313,6 +314,60 @@ if want offline; then
     expect 'edit=none notice=none drafts=0' "back online: the server has it and the draft is gone" 90
     card $DAV $UID5 > "$WORK/after.vcf"
     check "the server card holds the edit (got: $(changed_lines "$WORK/before.vcf" "$WORK/after.vcf"))" grep -q 'Off' "$WORK/after.vcf"
+    stop_app
+fi
+
+# ---- denied: the server forbids the write; the banner offers a copy in another account
+if want denied; then
+    DAV=rig-dav
+    UID8=rig-dav-00006
+    start_app show $DAV $UID8
+    expect 'selected=true' "a writable server contact is shown"
+    chord ctrl e
+    expect 'edit=open' "the form opens"
+    typed "Den"
+    echo refuse-403 > "$RIG/proxy-mode"
+    chord ctrl s
+    expect 'edit=open notice=(refused|not-saved)' "a forbidden save leaves the form open with the reason" 90
+    sleep 0.5
+    shotn 19-denied
+    n0=$(count_cards $BOOK)
+    # Shift+Tab from the first name: Choose picture, then the banner's "Copy to another account".
+    chord shift Tab
+    chord shift Tab
+    keys Return
+    expect 'edit=none notice=none drafts=0' "Copy to another account saves the edit there and closes the form" 30
+    check "the other book has the copy" test "$(count_cards $BOOK)" = "$((n0 + 1))"
+    sleep 0.3
+    shotn 19b-copied
+    echo pass > "$RIG/proxy-mode"
+    stop_app
+fi
+
+# ---- deleted: the card is removed elsewhere while the form is open
+if want deleted; then
+    UID9=rig-local-00011
+    start_app show $BOOK $UID9
+    expect 'selected=true' "a contact is shown"
+    chord ctrl e
+    expect 'edit=open' "the form opens"
+    typed "Gone"
+    (cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" exec python3 -I tools/rig-cards.py remove $BOOK $UID9) > /dev/null 2>&1
+    sleep 1.5
+    chord ctrl s
+    expect 'edit=open notice=deleted' "saving a deleted contact says so" 25
+    sleep 0.5
+    shotn 20-deleted
+    n0=$(count_cards $BOOK)
+    # Shift+Tab from the first name: Choose picture, Discard, then "Save as new".
+    chord shift Tab
+    chord shift Tab
+    chord shift Tab
+    keys Return
+    expect 'edit=none notice=none drafts=0' "Save as new writes the contact again" 30
+    check "the book has it again" test "$(count_cards $BOOK)" = "$((n0 + 1))"
+    sleep 0.3
+    shotn 20b-saved-as-new
     stop_app
 fi
 
