@@ -546,7 +546,7 @@ fn notice_banner<'a>(app: &App, s: &Session, name: &str) -> Option<Element<'a, M
             Some((fl!("edit-save-as-new"), Message::Edit(E::SaveAsNew))),
             Some((fl!("edit-discard"), Message::Edit(E::Discard))),
         ),
-        Notice::NotSaved if s.reason == "permission-denied" => (
+        Notice::NotSaved if eds::is_permission_denied(&s.reason) => (
             fl!("notice-denied", book = book),
             Some((fl!("edit-copy-elsewhere"), Message::Edit(E::CopyElsewhere))),
             None,
