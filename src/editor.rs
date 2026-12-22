@@ -93,6 +93,41 @@ pub enum Op {
 /// What a date's year box holds, which may not be a year yet.
 type YearText = String;
 
+/// The groups box text: names separated by ", ", a comma inside a name written `\,`.
+fn join_groups(groups: &[String]) -> String {
+    groups
+        .iter()
+        .map(|g| g.replace('\\', "\\\\").replace(',', "\\,"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The group names of the groups box text; `\,` is a comma inside a name and `\\` a backslash.
+fn split_groups(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(n @ (',' | '\\')) => cur.push(n),
+                Some(n) => {
+                    cur.push('\\');
+                    cur.push(n);
+                }
+                None => cur.push('\\'),
+            },
+            ',' => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out.into_iter()
+        .map(|g| g.trim().to_string())
+        .filter(|g| !g.is_empty())
+        .collect()
+}
+
 pub struct Session {
     pub book: String,
     pub uid: String,
@@ -189,7 +224,7 @@ impl Session {
             company,
             shown,
             notes: text_editor::Content::with_text(&f.notes),
-            categories: f.categories.join(", "),
+            categories: join_groups(&f.categories),
             birthday_year: f.birthday.as_ref().map(year_text).unwrap_or_default(),
             date_years: f.dates.iter().map(|d| year_text(&d.value)).collect(),
             stash: NameParts::default(),
@@ -291,7 +326,7 @@ impl Session {
         let f = &self.edit.form;
         self.shown.extend(shown_of(f));
         self.notes = text_editor::Content::with_text(&f.notes);
-        self.categories = f.categories.join(", ");
+        self.categories = join_groups(&f.categories);
         self.birthday_year = f.birthday.as_ref().map(year_text).unwrap_or_default();
         self.date_years = f.dates.iter().map(|d| year_text(&d.value)).collect();
         self.collect_extra_labels();
@@ -466,12 +501,7 @@ impl Session {
             Text::Nickname => set_first(&mut f.nicknames, v),
             Text::Department => set_first(&mut f.organization.units, v),
             Text::Categories => {
-                f.categories = v
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|c| !c.is_empty())
-                    .map(String::from)
-                    .collect();
+                f.categories = split_groups(&v);
                 self.categories = v;
             }
         }
@@ -825,6 +855,21 @@ mod tests {
         );
         s.apply(Op::Text(Text::Nickname, String::new()), now());
         assert_eq!(s.edit.form.nicknames, vec!["Ann-Ann".to_string()]);
+    }
+
+    #[test]
+    fn a_group_name_with_a_comma_survives_editing_the_box() {
+        let mut s = session();
+        s.apply(
+            Op::Text(Text::Categories, "Smith\\, Family, chess".into()),
+            now(),
+        );
+        assert_eq!(s.edit.form.categories, ["Smith, Family", "chess"]);
+        assert_eq!(
+            join_groups(&s.edit.form.categories),
+            "Smith\\, Family, chess"
+        );
+        assert_eq!(split_groups("a\\\\, b"), ["a\\", "b"]);
     }
 
     #[test]
