@@ -168,7 +168,7 @@ Open **View > Settings…** (Ctrl+comma).
 
 ## Keyboard reference
 
-**Help > Keyboard shortcuts** (Ctrl+?) shows this list in the app.
+**View > Keyboard shortcuts…** (Ctrl+?) shows this list in the app.
 
 | Key | Does |
 |---|---|

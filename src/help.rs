@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use cosmic::app::context_drawer::{ContextDrawer, context_drawer};
+use cosmic::app::context_drawer::{self, ContextDrawer, context_drawer};
 use cosmic::widget::about::About;
 use cosmic::widget::menu::KeyBind;
 use cosmic::widget::menu::key_bind::Modifier;
@@ -15,7 +15,7 @@ use crate::fl;
 use crate::view;
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
-const ICON: &[u8] = include_bytes!("../res/io.github.prestonbrown.cosmic_ext_contacts.svg");
+const AUTHOR: &str = "Preston Brown";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drawer {
@@ -130,25 +130,29 @@ fn shortcuts_view<'a>() -> Element<'a, Message> {
 pub fn about() -> About {
     About::default()
         .name(fl!("app-title"))
-        .icon(widget::icon::from_svg_bytes(ICON))
+        .icon(widget::icon::from_name(crate::APP_ID))
         .version(env!("CARGO_PKG_VERSION"))
+        .author(AUTHOR)
+        .comments(fl!("about-comments"))
         .license("GPL-3.0-or-later")
         .license_url("https://spdx.org/licenses/GPL-3.0-or-later.html")
-        .links([(fl!("repository"), REPOSITORY)])
+        .links([
+            (fl!("repository"), REPOSITORY.to_string()),
+            (fl!("support"), format!("{REPOSITORY}/issues")),
+        ])
 }
 
 pub fn drawer(app: &App, which: Drawer) -> ContextDrawer<'_, Message> {
-    let (content, title) = match which {
-        Drawer::Settings => (view::settings(app), fl!("settings-title")),
-        Drawer::Shortcuts => (shortcuts_view(), fl!("shortcuts-title")),
-        Drawer::About => (
-            widget::about(app.about_ref(), |url| {
-                Message::Launch(Launch::Open(url.to_string()))
-            }),
-            String::new(),
+    let close = Message::CloseDrawer;
+    match which {
+        Drawer::Settings => context_drawer(view::settings(app), close).title(fl!("settings-title")),
+        Drawer::Shortcuts => context_drawer(shortcuts_view(), close).title(fl!("shortcuts-title")),
+        Drawer::About => context_drawer::about(
+            app.about_ref(),
+            |url| Message::Launch(Launch::Open(url.to_string())),
+            close,
         ),
-    };
-    context_drawer(content, Message::CloseDrawer).title(title)
+    }
 }
 
 #[cfg(test)]
@@ -177,5 +181,22 @@ mod tests {
             .map(|(kb, _)| kb.to_string())
             .collect();
         assert_eq!(shown, ["Ctrl + ?"]);
+    }
+
+    #[test]
+    fn about_says_what_the_metainfo_file_says() {
+        let meta = include_str!("../res/io.github.prestonbrown.cosmic_ext_contacts.metainfo.xml");
+        for (tag, text) in [
+            ("name", fl!("app-title")),
+            ("summary", fl!("about-comments")),
+            ("name", AUTHOR.to_string()),
+        ] {
+            assert!(meta.contains(&format!("<{tag}>{text}</{tag}>")), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_about_entry_names_the_app() {
+        assert_eq!(fl!("menu-about"), "About Contacts…");
     }
 }

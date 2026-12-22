@@ -90,9 +90,8 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         Item::Button(fl!("menu-last-contact"), None, MenuAction::Last),
         Item::Divider,
         Item::Button(fl!("menu-settings"), None, MenuAction::Settings),
-    ];
-    let help = vec![
         Item::Button(fl!("menu-shortcuts"), None, MenuAction::Shortcuts),
+        Item::Divider,
         Item::Button(fl!("menu-about"), None, MenuAction::About),
     ];
     // Each entry takes its own height, as in libcosmic's context menus, so a divider is a line, not an entry-high bar.
@@ -109,7 +108,6 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
                     (fl!("menu-file"), file),
                     (fl!("menu-edit-title"), edit),
                     (fl!("menu-view"), view),
-                    (fl!("menu-help"), help),
                 ],
             ),
     );

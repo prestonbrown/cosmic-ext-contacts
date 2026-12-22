@@ -75,7 +75,7 @@
           <li>Add, edit and delete contacts, with pictures and groups, and undo</li>
           <li>Unsaved changes are kept as drafts, also when a save is refused or the contact changed elsewhere</li>
           <li>Import vCard files, and export or copy a contact as a vCard</li>
-          <li>A list of keyboard shortcuts and an About page in the Help menu</li>
+          <li>A list of keyboard shortcuts and an About page in the View menu</li>
           <li>The list and the card have a new layout, and the panes can be resized</li>
           <li>An Accounts entry opens Online Accounts</li>
         </ul>
