@@ -62,6 +62,7 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
     let file = vec![
         Item::Button(fl!("menu-new"), None, MenuAction::NewContact),
         Item::Button(fl!("menu-unsaved"), None, MenuAction::Unsaved),
+        Item::Button(fl!("menu-import"), None, MenuAction::Import),
         share(fl!("menu-export"), MenuAction::Export),
         Item::Button(fl!("menu-accounts"), None, MenuAction::Accounts),
         Item::Divider,
@@ -143,6 +144,9 @@ pub fn header_end(app: &App) -> Vec<Element<'_, Message>> {
 pub fn dialog(app: &App) -> Option<Element<'_, Message>> {
     if app.accounts_missing() {
         return Some(accounts_dialog());
+    }
+    if let Some(d) = app.import_dialog() {
+        return Some(d);
     }
     let s = app.ed.session.as_ref()?;
     if let Some(p) = &s.picture {
@@ -558,13 +562,22 @@ fn message(app: &App) -> Option<Element<'static, Message>> {
             unavailable_text(u),
             Some((fl!("try-again"), Message::Retry)),
         ),
-        ListView::NoContacts => placeholder(
-            "system-users-symbolic",
-            fl!("empty-title"),
-            fl!("empty-body"),
-            Some((fl!("online-accounts"), Message::OpenAccounts))
-                .filter(|_| app.accounts_installed()),
-        ),
+        ListView::NoContacts => {
+            let mut actions = Vec::new();
+            if app.accounts_installed() {
+                actions.push((fl!("online-accounts"), Message::OpenAccounts));
+            }
+            if !app.writable_books().1.is_empty() {
+                actions.push((fl!("menu-new"), Message::Menu(MenuAction::NewContact)));
+                actions.push((fl!("menu-import"), Message::Menu(MenuAction::Import)));
+            }
+            placeholder(
+                "system-users-symbolic",
+                fl!("empty-title"),
+                fl!("empty-body"),
+                actions,
+            )
+        }
         ListView::EmptyScope if !st.sign_in_books().is_empty() => placeholder(
             "dialog-warning-symbolic",
             fl!("empty-sign-in"),
@@ -575,7 +588,13 @@ fn message(app: &App) -> Option<Element<'static, Message>> {
             "system-users-symbolic",
             fl!("empty-scope"),
             String::new(),
-            None,
+            // A new contact lands here only when this is a book that takes one.
+            match &st.nav {
+                Nav::Book(uid) if app.writable_books().1.contains(uid) => {
+                    Some((fl!("menu-new"), Message::Menu(MenuAction::NewContact)))
+                }
+                _ => None,
+            },
         ),
         ListView::BookFailed => placeholder(
             "dialog-error-symbolic",
@@ -707,10 +726,10 @@ fn placeholder(
     icon_name: &'static str,
     title: String,
     body: String,
-    action: Option<(String, Message)>,
+    actions: impl IntoIterator<Item = (String, Message)>,
 ) -> Element<'static, Message> {
     let sp = theme::spacing();
-    let mut col = column::with_capacity(4)
+    let mut col = column::with_capacity(6)
         .spacing(sp.space_s)
         .align_x(Alignment::Center)
         .max_width(280)
@@ -721,7 +740,7 @@ fn placeholder(
     if !body.is_empty() {
         col = col.push(text::body(body).align_x(Alignment::Center));
     }
-    if let Some((label, msg)) = action {
+    for (label, msg) in actions {
         col = col.push(button::standard(label).on_press(msg));
     }
     container(col)

@@ -3,7 +3,7 @@
 # card back from the rig's server or book and checks which lines changed. Made-up people only.
 #
 #   tools/e2e-edit.sh [SCENE...]     scenes: edit new delete close quit draft conflict offline refused
-#                                      denied deleted picture
+#                                      denied deleted import picture
 #
 # BIN defaults to the debug build; SHOT_DIR keeps the screenshots (default target/shots).
 set -uo pipefail
@@ -368,6 +368,50 @@ if want deleted; then
     check "the book has it again" test "$(count_cards $BOOK)" = "$((n0 + 1))"
     sleep 0.3
     shotn 20b-saved-as-new
+    stop_app
+fi
+
+# ---- import: a file with a new card, one already in the book, one pointing at a local file and one cut off
+if want import; then
+    VCF=$WORK/import.vcf
+    printf '%s\r\n' BEGIN:VCARD VERSION:3.0 'FN:Ottilie Importsdottir' 'TEL:+1 555 0100' END:VCARD \
+        BEGIN:VCARD VERSION:3.0 UID:rig-local-00013 'FN:Replaced Person' 'TEL:+1 555 0199' END:VCARD \
+        BEGIN:VCARD VERSION:3.0 'FN:Zed Sample' 'PHOTO;VALUE=uri:file:///etc/hostname' END:VCARD \
+        BEGIN:VCARD 'FN:Cut Off' > "$VCF"
+    UIDI=rig-local-00013
+    card $BOOK $UIDI > "$WORK/before.vcf"
+    n0=$(count_cards $BOOK)
+    start_import() { LOG=$WORK/app-$RANDOM.log; app_start "$LOG" CONTACTS_TEST_IMPORT="$VCF" --; wait_state "$LOG" 'view=rows' 40 || bad "the list never showed"; sleep 1; }
+    start_import
+    vdesk sh wtype -M ctrl -M shift -k i -m shift -m ctrl > /dev/null; sleep 0.8
+    expect 'import=confirm cards=3' "Ctrl+Shift+I reads the file and says what is in it"
+    shotn 21-import-confirm
+    keys Return
+    expect 'import=done cards=3 added=2 replaced=0 skipped=1 failed=0' "importing adds the new ones and leaves the one there" 40
+    check "the book has two more cards" test "$(count_cards $BOOK)" = "$((n0 + 2))"
+    card $BOOK $UIDI > "$WORK/after.vcf"
+    check "the card already there is untouched" test "$(changed_lines "$WORK/before.vcf" "$WORK/after.vcf")" = ""
+    (cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" exec python3 -I tools/rig-cards.py dump $BOOK) 2> /dev/null > "$WORK/dump.txt"
+    zed=$(awk -v RS='END:VCARD' '/FN:Zed Sample/' "$WORK/dump.txt")
+    check "the imported card with a file link was stored without it" bash -c '[[ $1 == *"Zed Sample"* && $1 != *PHOTO* ]]' _ "$zed"
+    shotn 22-import-done
+    keys Return
+    expect 'import=none' "Enter closes the result"
+    # Again, replacing: Shift+Tab from Import is Cancel, then "Replace".
+    vdesk sh wtype -M ctrl -M shift -k i -m shift -m ctrl > /dev/null; sleep 0.8
+    expect 'import=confirm' "the file is read again"
+    chord shift Tab
+    chord shift Tab
+    keys Return
+    shotn 23-import-replace
+    tab 2
+    keys Return
+    expect 'import=done cards=3 added=2 replaced=1 ' "Replace writes the file's version over the card" 40
+    card $BOOK $UIDI > "$WORK/after.vcf"
+    check "the card holds the file's version" grep -q '^FN:Replaced Person' "$WORK/after.vcf"
+    check "the old card was kept" bash -c "grep -q '^UID:$UIDI' '$RIG'/state/cosmic-ext-contacts/replaced-*.vcf"
+    keys Escape
+    expect 'import=none' "Escape closes the result"
     stop_app
 fi
 

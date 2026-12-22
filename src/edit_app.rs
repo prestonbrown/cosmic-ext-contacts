@@ -273,7 +273,12 @@ impl App {
             .iter()
             .map(|b| (b.book.uid.clone(), b.book.writable, b.book.status))
             .collect();
-        let Some(book) = default_book(&books, &self.state.config.default_book) else {
+        // While one book is listed, the new contact goes into it.
+        let chosen = match &self.state.nav {
+            crate::state::Nav::Book(uid) => uid,
+            _ => &self.state.config.default_book,
+        };
+        let Some(book) = default_book(&books, chosen) else {
             return self.toast(fl!("edit-no-book"), 4);
         };
         self.open(Session::create(&book))

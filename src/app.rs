@@ -127,6 +127,7 @@ pub enum MenuAction {
     CopyVcard,
     Export,
     Accounts,
+    Import,
     Shortcuts,
     About,
 }
@@ -175,6 +176,7 @@ pub fn keybinds() -> HashMap<KeyBind, MenuAction> {
     bind(vec![Ctrl, Shift], ch("d"), MenuAction::Unsaved);
     bind(vec![Ctrl, Shift], ch("c"), MenuAction::CopyVcard);
     bind(vec![Ctrl, Shift], ch("e"), MenuAction::Export);
+    bind(vec![Ctrl, Shift], ch("i"), MenuAction::Import);
     for kb in cosmic_keylabel::help_binds() {
         m.insert(kb, MenuAction::Shortcuts);
     }
@@ -204,6 +206,7 @@ pub enum Message {
     },
     Edit(EditMsg),
     Share(crate::share_app::ShareMsg),
+    Import(crate::import_app::ImportMsg),
     Menu(MenuAction),
     ToggleSidebar,
     Back,
@@ -267,6 +270,7 @@ pub struct App {
     about: cosmic::widget::about::About,
     pub(crate) toasts: Toasts<Message>,
     pub(crate) ed: EditHost,
+    pub(crate) import: Option<crate::import_app::Import>,
     cache: Cache<widget::image::Handle>,
     big: Option<(ContactId, u32, widget::image::Handle)>,
     loader: Loader,
@@ -687,6 +691,7 @@ impl Application for App {
             about: crate::help::about(),
             toasts: Toasts::new(Message::CloseToast),
             ed: EditHost::new(),
+            import: None,
             cache: Cache::new(photos::CACHE_BUDGET),
             big: None,
             loader,
@@ -765,7 +770,7 @@ impl Application for App {
 
     fn on_escape(&mut self) -> Task<Message> {
         // While a form is open the key press itself (see `Message::Key`) answers Escape.
-        if self.ed.session.is_some() {
+        if self.ed.session.is_some() || self.import.is_some() {
             return Task::none();
         }
         if self.core.window.show_context {
@@ -989,6 +994,7 @@ impl App {
             }
             Message::Edit(m) => return self.on_edit(m),
             Message::Share(m) => return self.share_msg(m),
+            Message::Import(m) => return self.import_msg(m),
             Message::Select(id) => {
                 if !self.leave_edit() {
                     return Task::none();
@@ -1015,6 +1021,13 @@ impl App {
                 text,
                 captured,
             } => {
+                // The import dialog is modal: only Escape reaches the window.
+                if self.import.is_some() {
+                    if matches!(key, Key::Named(Named::Escape)) {
+                        return self.escape_import();
+                    }
+                    return Task::none();
+                }
                 let editing = self.ed.session.is_some();
                 if editing && matches!(key, Key::Named(Named::Escape)) {
                     if self.core.window.show_context {
@@ -1248,9 +1261,10 @@ impl App {
         if probe::enabled() {
             let (sidebar_w, list_w) = self.pane_widths();
             let summary = format!(
-                "{} {} sidebar_w={sidebar_w} list_w={list_w} dragging={} accounts_dialog={}",
+                "{} {} {} sidebar_w={sidebar_w} list_w={list_w} dragging={} accounts_dialog={}",
                 self.state.summary(),
                 self.edit_summary(),
+                self.import_summary(),
                 self.divider_drag.is_some(),
                 self.accounts_missing
             );
@@ -1359,6 +1373,7 @@ impl App {
             MenuAction::Unsaved => self.on_edit(EditMsg::Reopen(None)),
             MenuAction::CopyVcard => self.copy_vcard(),
             MenuAction::Export => self.export_vcard(),
+            MenuAction::Import => self.choose_import(),
             MenuAction::Accounts => self.update(Message::OpenAccounts),
         }
     }

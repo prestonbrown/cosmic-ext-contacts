@@ -34,7 +34,7 @@ click() {
 }
 while read -r cmd rest; do
     case "$cmd" in
-        start) LOG=$WORK/app-$RANDOM.log; app_start "$LOG" CONTACTS_TEST_PICTURE="${PIC:-}" -- $rest; wait_state "$LOG" 'view=' 40 || gdie "no list"; sleep 1 ;;
+        start) LOG=$WORK/app-$RANDOM.log; app_start "$LOG" CONTACTS_TEST_PICTURE="${PIC:-}" CONTACTS_TEST_IMPORT="${IMPORT:-}" -- $rest; wait_state "$LOG" 'view=' 40 || gdie "no list"; sleep 1 ;;
         key) vdesk key $rest > /dev/null; sleep 0.35 ;;
         chord) set -- $rest; vdesk sh wtype -M "$1" -k "$2" -m "$1" > /dev/null; sleep 0.4 ;;
         type) vdesk type "$rest" > /dev/null; sleep 0.4 ;;

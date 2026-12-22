@@ -975,6 +975,7 @@ dependencies = [
  "contacts-core",
  "cosmic-keylabel",
  "eds",
+ "encoding_rs",
  "futures",
  "i18n-embed",
  "i18n-embed-fl",

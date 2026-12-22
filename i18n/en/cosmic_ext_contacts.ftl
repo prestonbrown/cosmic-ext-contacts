@@ -62,7 +62,7 @@ nav-error = Could not be opened
 
 loading = Loading contacts…
 empty-title = No contacts yet
-empty-body = Add an online account to see its contacts here.
+empty-body = Add an online account to see its contacts here, or add your own.
 empty-scope = Nothing here yet
 no-matches = No matches
 no-matches-in = No matches in { $scope }
@@ -249,3 +249,39 @@ share-copied = Copied { $name }'s card
 share-export-title = Export contact
 share-exported = Exported to { $file }
 share-export-failed = Could not export the file
+menu-import = Import…
+import-open-title = Import contacts
+import-file-types = vCard files
+import-title = Import from { $file }
+import-found = { $count ->
+    [one] 1 contact in this file.
+   *[other] { $count } contacts in this file.
+}
+import-unreadable = { $count ->
+    [one] 1 card could not be read and is left out.
+   *[other] { $count } cards could not be read and are left out.
+}
+import-duplicates = { $count ->
+    [one] 1 is already in { $book }.
+   *[other] { $count } are already in { $book }.
+}
+import-skip = Keep what is there
+import-update = Replace with the file's version
+import-update-note = Details only the old card has are removed. The old cards are saved to a file first.
+import-into = Import into
+import-start = Import
+import-running = Importing { $done } of { $total }…
+import-stop = Stop
+import-done-title = Import finished
+import-stopped-title = Import stopped
+import-added = Added: { $count }
+import-updated = Replaced: { $count }
+import-skipped = Already there, left as they were: { $count }
+import-failed = Could not be saved: { $count }
+import-not-done = Not imported: { $count }
+import-backup = The old cards are in { $file }
+import-too-big = That file is too large to import.
+import-too-many = That file holds too many contacts to import at once.
+import-no-cards = That file holds no contacts.
+import-unread = That file could not be opened.
+import-no-book = No address book can take new contacts.
