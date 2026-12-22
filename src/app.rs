@@ -255,6 +255,8 @@ pub struct App {
     core: Core,
     pub state: State,
     keybinds: HashMap<KeyBind, MenuAction>,
+    /// `keybinds` relabeled for the menus' shortcut text.
+    menu_keys: HashMap<KeyBind, MenuAction>,
     pub(crate) toasts: Toasts<Message>,
     pub(crate) ed: EditHost,
     cache: Cache<widget::image::Handle>,
@@ -665,6 +667,7 @@ impl Application for App {
             core,
             state,
             keybinds: keybinds(),
+            menu_keys: crate::keylabel::for_menus(&keybinds()),
             toasts: Toasts::new(Message::CloseToast),
             ed: EditHost::new(),
             cache: Cache::new(photos::CACHE_BUDGET),
@@ -1372,7 +1375,7 @@ impl App {
         self.accounts_installed
     }
     pub fn keybinds_ref(&self) -> &HashMap<KeyBind, MenuAction> {
-        &self.keybinds
+        &self.menu_keys
     }
     pub fn choices(&self) -> (&[String], &[String], &[String]) {
         (&self.choices.sort, &self.choices.names, &self.choices.map)
