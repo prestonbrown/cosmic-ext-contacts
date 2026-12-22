@@ -277,6 +277,17 @@ pub fn default_book(books: &[(String, bool, Status)], chosen: &str) -> Option<St
         .map(|(u, _, _)| u.clone())
 }
 
+/// The book a new contact goes to: the one being listed when it takes contacts, else the default.
+pub fn new_contact_book(
+    books: &[(String, bool, Status)],
+    listed: Option<&str>,
+    chosen: &str,
+) -> Option<String> {
+    listed
+        .and_then(|uid| default_book(books, uid).filter(|b| b == uid))
+        .or_else(|| default_book(books, chosen))
+}
+
 /// The UID of the book that holds contacts on this computer.
 pub const LOCAL_BOOK: &str = "system-address-book";
 
@@ -657,6 +668,20 @@ mod tests {
         assert_eq!(default_book(&[book("ro", false)], ""), None);
         let broken = [("dav".to_string(), true, Status::Error)];
         assert_eq!(default_book(&broken, "dav"), None);
+    }
+
+    #[test]
+    fn a_new_contact_goes_to_the_listed_book_or_the_chosen_default() {
+        let books = [
+            (LOCAL_BOOK.to_string(), true, Status::Ready),
+            ("dav".to_string(), true, Status::Ready),
+            ("team".to_string(), true, Status::Ready),
+            ("ro".to_string(), false, Status::Ready),
+        ];
+        let to = |listed| new_contact_book(&books, listed, "dav");
+        assert_eq!(to(Some("team")).as_deref(), Some("team"));
+        assert_eq!(to(Some("ro")).as_deref(), Some("dav"), "a read-only book");
+        assert_eq!(to(None).as_deref(), Some("dav"));
     }
 
     #[test]

@@ -174,6 +174,16 @@ pub struct Session {
     pub encoding: Option<u64>,
     /// What the new picture looks like, once one was chosen.
     pub photo_preview: Option<cosmic::widget::image::Handle>,
+    /// The copy last sent to another book.
+    copy: Option<Copied>,
+}
+
+/// A card sent to another book as a copy of the form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Copied {
+    pub book: String,
+    pub uid: String,
+    pub text: String,
 }
 
 /// The optional fields a form holds a value for.
@@ -246,6 +256,7 @@ impl Session {
             picture: None,
             encoding: None,
             photo_preview: None,
+            copy: None,
             edit,
             original_text,
         };
@@ -257,6 +268,27 @@ impl Session {
     pub fn begin(book: &str, card: &Card, text: &str, reader: &dyn PhotoReader) -> Session {
         let edit = Edit::begin(card, reader);
         Session::new(book, &card.contact().uid, false, edit, text.to_string())
+    }
+
+    /// The card that copies this form to another book, `ready` when there is a choice. The answer to a first try can
+    /// be unclear although the card arrived, so while the form is unchanged another try sends the same card to the
+    /// same book, where it finds the first one instead of adding a second. `text` writes the form with a UID.
+    pub fn copy_for(
+        &mut self,
+        ready: Option<String>,
+        text: impl Fn(&Card, &str) -> String,
+    ) -> Option<Copied> {
+        let card = contacts_core::repair(&self.edit.card());
+        if let Some(c) = &self.copy
+            && text(&card, &c.uid) == c.text
+        {
+            return Some(c.clone());
+        }
+        let book = ready?;
+        let uid = Edit::create().original().contact().uid.clone();
+        let text = text(&card, &uid);
+        self.copy = Some(Copied { book, uid, text });
+        self.copy.clone()
     }
 
     /// A new contact for `book`.
@@ -986,5 +1018,24 @@ mod tests {
         let mut old = Session::begin("a", &Card::parse(CARD), CARD, &NoPhotos);
         assert_eq!(old.set_book("b", now), None);
         assert_eq!(old.book, "a");
+    }
+
+    #[test]
+    fn a_second_try_at_a_copy_sends_the_same_card_unless_the_form_changed() {
+        let mut s = session();
+        let text = |c: &Card, uid: &str| {
+            String::from_utf8_lossy(c.bytes()).replace("UID:u1", &format!("UID:{uid}"))
+        };
+        assert_eq!(s.copy_for(None, text), None);
+        let first = s.copy_for(Some("two".into()), text).unwrap();
+        assert_eq!(first.book, "two");
+        assert_ne!(first.uid, "u1");
+        // The first book is offline by now and another one is ready.
+        assert_eq!(s.copy_for(Some("three".into()), text), Some(first.clone()));
+        assert_eq!(s.copy_for(None, text), Some(first.clone()));
+        s.apply(Op::Text(Text::Given, "Anna".into()), now());
+        let changed = s.copy_for(Some("three".into()), text).unwrap();
+        assert_eq!(changed.book, "three");
+        assert_ne!(changed.uid, first.uid);
     }
 }

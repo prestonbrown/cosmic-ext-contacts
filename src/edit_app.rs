@@ -274,11 +274,12 @@ impl App {
             .map(|b| (b.book.uid.clone(), b.book.writable, b.book.status))
             .collect();
         // While one book is listed, the new contact goes into it.
-        let chosen = match &self.state.nav {
-            crate::state::Nav::Book(uid) => uid,
-            _ => &self.state.config.default_book,
+        let listed = match &self.state.nav {
+            crate::state::Nav::Book(uid) => Some(uid.as_str()),
+            _ => None,
         };
-        let Some(book) = default_book(&books, chosen) else {
+        let chosen = &self.state.config.default_book;
+        let Some(book) = decide::new_contact_book(&books, listed, chosen) else {
             return self.toast(fl!("edit-no-book"), 4);
         };
         self.open(Session::create(&book))
@@ -620,7 +621,7 @@ impl App {
 
     /// Saves a copy of the form in another writable book as a new contact.
     fn copy_elsewhere(&mut self) -> Task<Message> {
-        let Some(s) = self.ed.session.as_ref() else {
+        let Some(s) = self.ed.session.as_ref().filter(|s| !s.saving) else {
             return Task::none();
         };
         // A book that cannot sync now would leave the copy as uncertain as the edit it is meant to save.
@@ -631,23 +632,23 @@ impl App {
             .filter(|b| b.book.uid != s.book && b.book.status == eds::Status::Ready)
             .map(|b| (b.book.uid.clone(), b.book.writable, b.book.status))
             .collect();
-        let Some(book) = default_book(&books, &self.state.config.default_book) else {
+        let ready = default_book(&books, &self.state.config.default_book);
+        let Some(s) = self.ed.session.as_mut() else {
+            return Task::none();
+        };
+        let Some(copy) = s.copy_for(ready, |card, uid| creatable_text(card, Some(uid))) else {
             return self.toast(fl!("edit-no-other-book"), 4);
         };
+        s.saving = true;
         let from = (s.book.clone(), s.uid.clone());
-        let name = self.book_name(&book);
-        let fresh = Session::create(&book);
-        let text = creatable_text(&repair(&s.edit.card()), Some(&fresh.uid));
         let save = eds::Save {
-            book,
+            book: copy.book.clone(),
             original: None,
-            edited: text,
+            edited: copy.text,
             matcher: matcher_for(s.edit.clone()),
         };
+        let name = self.book_name(&copy.book);
         let rx = self.eds.save(save);
-        if let Some(s) = self.ed.session.as_mut() {
-            s.saving = true;
-        }
         await_save(rx, move |o| {
             Message::Edit(EditMsg::CopyDone(from.clone(), name.clone(), o))
         })
