@@ -69,7 +69,7 @@ fn is_cjk(c: char) -> bool {
 
 fn is_latin(c: char) -> bool {
     c.is_ascii_alphabetic()
-        || matches!(c, '\u{C0}'..='\u{24F}' | '\u{1E00}'..='\u{1EFF}' | '\u{2C60}'..='\u{2C7F}' | '\u{A720}'..='\u{A7FF}')
+        || matches!(c, '\u{C0}'..='\u{24F}' | '\u{250}'..='\u{2AF}' | '\u{1E00}'..='\u{1EFF}' | '\u{2C60}'..='\u{2C7F}' | '\u{A720}'..='\u{A7FF}')
 }
 
 /// What a name sorts under.
@@ -167,4 +167,18 @@ fn initial_letter(c: char) -> char {
         return INITIALS[c as usize - 0x1100];
     }
     c.to_uppercase().next().unwrap_or(c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schwa_names_sort_with_the_latin_names() {
+        let (k, h) = collation("\u{18F}liyev", NameClass::Real);
+        assert!(k.starts_with('1'), "{k:?}");
+        assert_eq!(h, Heading('\u{18F}'));
+        let (cyr, _) = collation("\u{418}\u{432}\u{430}\u{43d}", NameClass::Real);
+        assert!(k < cyr);
+    }
 }

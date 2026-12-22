@@ -108,3 +108,9 @@ fn setting_a_birthday_replaces_a_free_text_one() {
         "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:A\r\nBDAY:1990-04-02\r\nEND:VCARD\r\n"
     );
 }
+
+#[test]
+fn fn_only_card_with_an_organization_is_not_split() {
+    let f = Form::from_card(&card("FN:Acme Incorporated\r\nORG:Acme\r\n"));
+    assert_eq!(f.name, NameParts::default());
+}

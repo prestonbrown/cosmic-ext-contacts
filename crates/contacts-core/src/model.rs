@@ -920,7 +920,8 @@ pub(crate) fn editable_name(c: &Contact) -> NameParts {
         return c.name.clone();
     }
     let fn_text = c.full_name.as_str();
-    if fn_text.is_empty() || fn_text == c.organization.name {
+    // With an organization and no N the card reads as a company; its FN is not split into a person's name.
+    if fn_text.is_empty() || !c.organization.name.is_empty() {
         return NameParts::default();
     }
     if let Some((family, given)) = fn_text.split_once(',') {
