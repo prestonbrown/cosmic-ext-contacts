@@ -534,7 +534,7 @@ fn notice_banner<'a>(app: &App, s: &Session, name: &str) -> Option<Element<'a, M
                 fl!("notice-refused", book = book)
             },
             Some(again),
-            None,
+            Some((fl!("edit-copy-elsewhere"), Message::Edit(E::CopyElsewhere))),
         ),
         Notice::Replaced => (
             fl!("notice-replaced", name = name.to_string()),
@@ -562,7 +562,11 @@ fn notice_banner<'a>(app: &App, s: &Session, name: &str) -> Option<Element<'a, M
             Some((fl!("edit-check-again"), Message::Edit(E::CheckAgain))),
             None,
         ),
-        Notice::DraftOnly => (fl!("notice-draft-only"), Some(again), None),
+        Notice::DraftOnly => (
+            fl!("notice-draft-only"),
+            Some(again),
+            Some((fl!("edit-copy-elsewhere"), Message::Edit(E::CopyElsewhere))),
+        ),
         Notice::Interrupted => (
             fl!("notice-interrupted"),
             Some((fl!("edit-check-again"), Message::Edit(E::CheckAgain))),

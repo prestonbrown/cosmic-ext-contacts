@@ -260,22 +260,23 @@ if want conflict; then
     expect 'selected=true' "a contact is shown"
     chord ctrl e
     expect 'edit=open' "the form opens"
-    typed "Mix"
+    typed "dan"
     (cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" exec python3 -I tools/rig-cards.py modify $BOOK $UID4 "Works" "Labs") > /dev/null 2>&1
     sleep 1.5
     chord ctrl s
     expect 'edit=none notice=none drafts=0' "a change to another field merges and saves" 25
     card $BOOK $UID4 > "$WORK/after.vcf"
-    check "both changes are in the card (got: $(changed_lines "$WORK/before.vcf" "$WORK/after.vcf"))" bash -c "grep -q 'Mix' '$WORK/after.vcf' && grep -q 'Labs' '$WORK/after.vcf'"
+    check "both changes are in the card (got: $(changed_lines "$WORK/before.vcf" "$WORK/after.vcf"))" bash -c "grep -q 'Jorydan' '$WORK/after.vcf' && grep -q 'Labs' '$WORK/after.vcf'"
     sleep 0.5
     shotn 10-combined
+    sleep 4 # the toast goes away
     # The same field on both sides: the form shows Mine and Theirs.
     FAMILY=$(sed -n 's/^N:\([^;]*\);.*/\1/p' "$WORK/after.vcf" | head -1)
     GIVEN=$(sed -n 's/^N:[^;]*;\([^;]*\).*/\1/p' "$WORK/after.vcf" | head -1)
     chord ctrl e
     expect 'edit=open' "the form opens again"
-    typed "One"
-    (cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" exec python3 -I tools/rig-cards.py modify $BOOK $UID4 "N:$FAMILY;$GIVEN" "N:$FAMILY;Theirgiven") > /dev/null 2>&1
+    typed " Lee"
+    (cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" exec python3 -I tools/rig-cards.py modify $BOOK $UID4 "N:$FAMILY;$GIVEN" "N:$FAMILY;Jordan") > /dev/null 2>&1
     sleep 1.5
     chord ctrl s
     expect 'edit=clash' "the same field on both sides shows the clash" 25
@@ -289,7 +290,7 @@ if want conflict; then
     chord ctrl s
     expect 'edit=none notice=none drafts=0' "choosing Theirs and saving writes their value" 25
     card $BOOK $UID4 > "$WORK/after3.vcf"
-    check "their given name won (got: $(grep '^N:' "$WORK/after3.vcf"))" grep -q "N:$FAMILY;Theirgiven" "$WORK/after3.vcf"
+    check "their given name won (got: $(grep '^N:' "$WORK/after3.vcf"))" grep -q "N:$FAMILY;Jordan" "$WORK/after3.vcf"
     stop_app
 fi
 
@@ -351,7 +352,7 @@ if want deleted; then
     expect 'selected=true' "a contact is shown"
     chord ctrl e
     expect 'edit=open' "the form opens"
-    typed "Gone"
+    typed " Anne"
     (cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" exec python3 -I tools/rig-cards.py remove $BOOK $UID9) > /dev/null 2>&1
     sleep 1.5
     chord ctrl s
@@ -374,26 +375,32 @@ fi
 # ---- import: a file with a new card, one already in the book, one pointing at a local file and one cut off
 if want import; then
     VCF=$WORK/import.vcf
+    JPEG=/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgICAgICAgI/9k=
     printf '%s\r\n' BEGIN:VCARD VERSION:3.0 'FN:Ottilie Importsdottir' 'TEL:+1 555 0100' END:VCARD \
         BEGIN:VCARD VERSION:3.0 UID:rig-local-00013 'FN:Replaced Person' 'TEL:+1 555 0199' END:VCARD \
         BEGIN:VCARD VERSION:3.0 'FN:Zed Sample' 'PHOTO;VALUE=uri:file:///etc/hostname' END:VCARD \
-        BEGIN:VCARD 'FN:Cut Off' > "$VCF"
+        BEGIN:VCARD 'FN:Cut Off' \
+        BEGIN:VCARD VERSION:2.1 'N;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:F=C3=A4rber;J=C3=B6rn' \
+        'NOTE;ENCODING=QUOTED-PRINTABLE:first=0D=0Asecond, long=' ' line' "PHOTO;JPEG;ENCODING=BASE64:$JPEG" END:VCARD > "$VCF"
     UIDI=rig-local-00013
     card $BOOK $UIDI > "$WORK/before.vcf"
     n0=$(count_cards $BOOK)
     start_import() { LOG=$WORK/app-$RANDOM.log; app_start "$LOG" CONTACTS_TEST_IMPORT="$VCF" --; wait_state "$LOG" 'view=rows' 40 || bad "the list never showed"; sleep 1; }
     start_import
     vdesk sh wtype -M ctrl -M shift -k i -m shift -m ctrl > /dev/null; sleep 0.8
-    expect 'import=confirm cards=3' "Ctrl+Shift+I reads the file and says what is in it"
+    expect 'import=confirm cards=4' "Ctrl+Shift+I reads the file and says what is in it"
     shotn 21-import-confirm
     keys Return
-    expect 'import=done cards=3 added=2 replaced=0 skipped=1 failed=0' "importing adds the new ones and leaves the one there" 40
-    check "the book has two more cards" test "$(count_cards $BOOK)" = "$((n0 + 2))"
+    expect 'import=done cards=4 added=3 replaced=0 skipped=1 failed=0' "importing adds the new ones and leaves the one there" 40
+    check "the book has three more cards" test "$(count_cards $BOOK)" = "$((n0 + 3))"
     card $BOOK $UIDI > "$WORK/after.vcf"
     check "the card already there is untouched" test "$(changed_lines "$WORK/before.vcf" "$WORK/after.vcf")" = ""
     (cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" exec python3 -I tools/rig-cards.py dump $BOOK) 2> /dev/null > "$WORK/dump.txt"
     zed=$(awk -v RS='END:VCARD' '/FN:Zed Sample/' "$WORK/dump.txt")
     check "the imported card with a file link was stored without it" bash -c '[[ $1 == *"Zed Sample"* && $1 != *PHOTO* ]]' _ "$zed"
+    old=$(awk -v RS='END:VCARD' '/long line/' "$WORK/dump.txt")
+    check "a 2.1 card keeps its letters, its joined note and its JPEG picture" \
+        bash -c '[[ $1 == *Färber* && $1 == *"NOTE:first\nsecond\, long line"* && $1 == *PHOTO* ]]' _ "$old"
     shotn 22-import-done
     keys Return
     expect 'import=none' "Enter closes the result"
@@ -406,7 +413,7 @@ if want import; then
     shotn 23-import-replace
     tab 2
     keys Return
-    expect 'import=done cards=3 added=2 replaced=1 ' "Replace writes the file's version over the card" 40
+    expect 'import=done cards=4 added=3 replaced=1 ' "Replace writes the file's version over the card" 40
     card $BOOK $UIDI > "$WORK/after.vcf"
     check "the card holds the file's version" grep -q '^FN:Replaced Person' "$WORK/after.vcf"
     check "the old card was kept" bash -c "grep -q '^UID:$UIDI' '$RIG'/state/cosmic-ext-contacts/replaced-*.vcf"

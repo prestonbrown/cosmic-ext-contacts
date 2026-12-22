@@ -39,6 +39,8 @@ pub enum ImportMsg {
     Update(bool),
     Start,
     Saved(SaveOutcome),
+    /// The book was closed a moment ago: send the same card again.
+    Again,
     Stop,
     Close,
 }
@@ -79,6 +81,21 @@ pub struct Import {
     counts: Counts,
     /// Where replaced cards were kept.
     backup: Option<PathBuf>,
+    /// The card whose stored version was kept last, so a second try does not keep it twice.
+    kept: Option<usize>,
+    /// How often the card being saved found its book closed.
+    waits: u32,
+}
+
+/// A book closes while EDS restarts. The card is sent again this often, this far apart, before it counts as failed.
+const BOOK_WAITS: u32 = 60;
+const BOOK_WAIT: Duration = Duration::from_millis(500);
+
+/// Whether a save wrote nothing because its book was closed or closed under it. A call that ran into its own time
+/// limit is not one: trying it again could take hours.
+fn book_was_closed(o: &SaveOutcome) -> bool {
+    matches!(o, SaveOutcome::NotSaved { reason }
+        if reason == "book-unavailable" || (eds::is_transient(reason) && reason != "timeout"))
 }
 
 impl App {
@@ -153,6 +170,8 @@ impl App {
                     replacing: false,
                     counts: Counts::default(),
                     backup: None,
+                    kept: None,
+                    waits: 0,
                 });
                 return focus_primary();
             }
@@ -180,6 +199,17 @@ impl App {
                 let Some(imp) = &mut self.import else {
                     return Task::none();
                 };
+                if book_was_closed(&o) && imp.waits < BOOK_WAITS {
+                    imp.waits += 1;
+                    return Task::future(async {
+                        tokio::time::sleep(BOOK_WAIT).await;
+                        cosmic::Action::App(Message::Import(ImportMsg::Again))
+                    });
+                }
+                // A book that stayed closed is not waited for again until it takes a card.
+                if !book_was_closed(&o) {
+                    imp.waits = 0;
+                }
                 match o {
                     SaveOutcome::Saved { .. } | SaveOutcome::WaitingToSync { .. } => {
                         if imp.replacing {
@@ -193,6 +223,7 @@ impl App {
                 imp.next += 1;
                 return self.import_next();
             }
+            ImportMsg::Again => return self.import_next(),
             ImportMsg::Stop => {
                 if let Some(imp) = &mut self.import
                     && matches!(imp.stage, Stage::Running { .. })
@@ -238,10 +269,13 @@ impl App {
                         imp.next += 1;
                         continue;
                     }
-                    if keep_replaced(&mut imp.backup, &self.ed.dir, &text).is_err() {
-                        imp.counts.failed += 1;
-                        imp.next += 1;
-                        continue;
+                    if imp.kept != Some(imp.next) {
+                        if keep_replaced(&mut imp.backup, &self.ed.dir, &text).is_err() {
+                            imp.counts.failed += 1;
+                            imp.next += 1;
+                            continue;
+                        }
+                        imp.kept = Some(imp.next);
                     }
                     eds::Save {
                         book: book.clone(),
@@ -508,4 +542,39 @@ async fn choose_path() -> Option<PathBuf> {
         .open_file()
         .await;
     r.ok()?.url().to_file_path().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_closed_book_is_waited_for() {
+        let not_saved = |r: &str| SaveOutcome::NotSaved { reason: r.into() };
+        assert!(book_was_closed(&not_saved("book-unavailable")));
+        assert!(book_was_closed(&not_saved(
+            "org.freedesktop.DBus.Error.NoReply"
+        )));
+        assert!(!book_was_closed(&not_saved("timeout")));
+        assert!(!book_was_closed(&not_saved("not-written")));
+        assert!(!book_was_closed(&SaveOutcome::Interrupted));
+    }
+
+    #[test]
+    fn replaced_cards_are_kept_in_one_private_file_that_imports_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let drafts = dir.path().join("app/drafts");
+        let card = |n: &str| format!("BEGIN:VCARD\r\nUID:{n}\r\nFN:{n}\r\nEND:VCARD\r\n");
+        let mut backup = None;
+        keep_replaced(&mut backup, &drafts, card("a").as_bytes()).unwrap();
+        keep_replaced(&mut backup, &drafts, card("b").as_bytes()).unwrap();
+        let path = backup.unwrap();
+        assert_eq!(path.parent().unwrap(), dir.path().join("app"));
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let read = read_file(&path).unwrap();
+        let uids: Vec<_> = read.cards.iter().map(|c| c.uid.as_str()).collect();
+        assert_eq!(uids, ["a", "b"]);
+    }
 }

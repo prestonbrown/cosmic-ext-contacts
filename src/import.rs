@@ -643,4 +643,23 @@ mod tests {
                 .contains("NOTE;ENCODING=QUOTED-PRINTABLE:caf=C3=A9  and more=21\r\n")
         );
     }
+
+    #[test]
+    fn an_android_label_becomes_one_that_eds_keeps() {
+        let file = card(
+            "VERSION:2.1\r\nFN:Ann\r\nTEL;X-Custom(CHARSET=UTF-8,ENCODING=QUOTED-PRINTABLE,B=C3=BCro):555 0100\r\n\
+             TEL;X-CUSTOM(Boat, blue):555 0101\r\n",
+        );
+        let got = read(file.as_bytes());
+        let text = &got.cards[0].text;
+        assert!(
+            text.contains("android1.TEL:555 0100\r\nandroid1.X-ABLabel:B\u{fc}ro\r\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("android2.TEL:555 0101\r\nandroid2.X-ABLabel:"),
+            "{text}"
+        );
+        assert!(!text.to_uppercase().contains("X-CUSTOM"));
+    }
 }
