@@ -52,7 +52,7 @@ run_scene() {
     local name=$1 re=$2; shift 2
     want "$name" || return 0
     local log=$WORK/scene.log
-    app_start "$log" CONTACTS_TEST_MODE=1 --  "$@"
+    app_start "$log" CONTACTS_TEST_IMPORT="$WORK/friends.vcf" --  "$@"
     wait_state "$log" "$re" 30 || { gsay "FAIL: $name never reached /$re/ at $W $THEME"; tail -3 "$log" >&2; kill "$APP_PID" 2> /dev/null; exit 1; }
     sleep 0.5
     if declare -F "key_$name" > /dev/null; then "key_$name"; sleep 0.5; fi
@@ -66,6 +66,8 @@ key_search() { chord ctrl f; typed "ва"; }
 key_search_latin() { chord ctrl f; typed "alder"; }
 key_no_matches() { chord ctrl f; typed "zzzzqq"; }
 key_settings() { chord ctrl comma; }
+key_edit() { chord ctrl e; sleep 0.5; }
+key_import() { vdesk sh wtype -M ctrl -M shift -k i -m shift -m ctrl > /dev/null; sleep 1; }
 key_shortcuts() { chord ctrl question; }
 key_sidebar() { keys F9; }
 key_read_only() { keys F6; keys F6; keys Down; keys Down; keys Down; }
@@ -90,6 +92,11 @@ main_rig_scenes() {
     run_scene list 'selected=true' show $BOOK show-p00
     run_scene list_none 'view=rows rows=.* selected=false'
     run_scene readme 'selected=true' show $BOOK show-p04
+    run_scene edit 'selected=true' show $BOOK show-p04
+    printf '%s\r\n' BEGIN:VCARD VERSION:3.0 'FN:Ottilie Vantongeren' END:VCARD \
+        BEGIN:VCARD VERSION:3.0 UID:show-p04 'FN:Already Here' END:VCARD \
+        BEGIN:VCARD VERSION:3.0 'FN:Casimir Holloway' END:VCARD > "$WORK/friends.vcf"
+    run_scene import 'view=rows rows=.* selected=false'
     run_scene card_portrait 'selected=true' show $BOOK show-p00
     run_scene card_full 'selected=true' show $BOOK show-full
     run_scene card_ru 'selected=true' show $BOOK show-ru

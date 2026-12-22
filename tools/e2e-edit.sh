@@ -320,7 +320,7 @@ fi
 # ---- denied: the server forbids the write; the banner offers a copy in another account
 if want denied; then
     DAV=rig-dav
-    UID8=rig-dav-00006
+    UID8=rig-dav-00009
     start_app show $DAV $UID8
     expect 'selected=true' "a writable server contact is shown"
     chord ctrl e
