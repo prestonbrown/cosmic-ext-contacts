@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use contacts_core::ContactId;
+use contacts_core::{Card, ContactId};
 use cosmic::app::Task;
 use cosmic::iced::Length;
 use cosmic::widget::{self, button, text};
@@ -129,6 +129,8 @@ impl App {
                 };
                 return self.toast(message, 5);
             }
+            // A second chooser was open: the first file is already on screen or being saved.
+            ImportMsg::Read(Some(_)) if self.import.is_some() => {}
             ImportMsg::Read(Some((file, Ok(parsed)))) => {
                 let (names, books): (Vec<_>, Vec<_>) = self.import_books().into_iter().unzip();
                 let usable: Vec<_> = books
@@ -231,6 +233,11 @@ impl App {
                 }
                 Some(old) => {
                     let text = card_text(old, &read_link);
+                    if import::is_same(&Card::from_bytes(&text), card) {
+                        imp.counts.updated += 1;
+                        imp.next += 1;
+                        continue;
+                    }
                     if keep_replaced(&mut imp.backup, &self.ed.dir, &text).is_err() {
                         imp.counts.failed += 1;
                         imp.next += 1;

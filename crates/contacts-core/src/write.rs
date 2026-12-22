@@ -240,6 +240,14 @@ impl RawLine {
         self.tokens.push(format!("{name}={value}").into_bytes());
     }
 
+    /// The value of the first parameter named `name`, quotes removed.
+    pub fn param(&self, name: &str) -> Option<&[u8]> {
+        self.tokens[1..]
+            .iter()
+            .find(|t| token_name(t).eq_ignore_ascii_case(name.as_bytes()))
+            .map(|t| unquote(token_value(t)))
+    }
+
     pub fn has_param(&self, name: &str) -> bool {
         self.tokens[1..]
             .iter()

@@ -158,7 +158,7 @@ pub fn card_text_as(card: &Card, reader: &dyn PhotoReader, uid: Option<&str>) ->
         {
             if !uid_done {
                 uid_done = true;
-                raw.extend_from_slice(format!("UID:{uid}\r\n").as_bytes());
+                raw.extend_from_slice(format!("UID:{}\r\n", escaped(uid)).as_bytes());
             }
             continue;
         }
@@ -172,6 +172,13 @@ pub fn card_text_as(card: &Card, reader: &dyn PhotoReader, uid: Option<&str>) ->
         out.extend_from_slice(b"\r\n");
     }
     out
+}
+
+/// Text as the value of a property.
+pub(crate) fn escaped(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace(';', "\\;")
+        .replace(',', "\\,")
 }
 
 /// Several cards, one after another.

@@ -4,15 +4,15 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use contacts_core::{Card, Contact, NameSource, NoPhotos, Prop};
+use contacts_core::{Card, Contact, NameSource, NoPhotos, Prop, card_for_eds, repair};
 
-use crate::share::card_text_as;
+use crate::share::{card_text_as, escaped};
 
 /// The largest file read, and the most cards taken from one.
 pub const MAX_FILE: usize = 64 << 20;
 pub const MAX_CARDS: usize = 10_000;
-/// A card larger than this is not imported.
-pub const MAX_CARD: usize = 6 << 20;
+/// A card larger than this is not imported. It has room for the largest picture the app reads, as base64.
+pub const MAX_CARD: usize = 24 << 20;
 /// A longer UID is replaced.
 const MAX_UID: usize = 512;
 
@@ -37,62 +37,69 @@ pub struct Parsed {
     pub unreadable: usize,
 }
 
-/// The file as UTF-8. UTF-16 is known by its byte order mark; other text that is not UTF-8 is read as
-/// Windows-1252, which gives every byte a letter.
-fn decode(bytes: &[u8]) -> String {
-    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+/// The file's bytes with LF or CRLF line ends and no NUL. UTF-16, known by its byte order mark, becomes UTF-8; the
+/// character set of anything else is settled line by line, once the cards are apart.
+fn normalize(bytes: &[u8]) -> Vec<u8> {
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| -> Vec<u8> {
         let units = rest.chunks_exact(2).map(|c| unit([c[0], c[1]]));
         char::decode_utf16(units)
             .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect()
+            .collect::<String>()
+            .into_bytes()
     };
-    let text: String = match bytes {
+    let mut out = match bytes {
         [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
         [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
-        _ => {
-            let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-            match std::str::from_utf8(bytes) {
-                Ok(s) => s.to_string(),
-                Err(_) => encoding_rs::WINDOWS_1252
-                    .decode_without_bom_handling(bytes)
-                    .0
-                    .into_owned(),
-            }
-        }
+        [0xef, 0xbb, 0xbf, rest @ ..] => rest.to_vec(),
+        _ => bytes.to_vec(),
     };
-    text.replace('\0', "")
+    out.retain(|&b| b != 0);
+    // Old Mac exports end lines with a lone CR.
+    if !out.contains(&b'\n') {
+        for b in out.iter_mut().filter(|b| **b == b'\r') {
+            *b = b'\n';
+        }
+    }
+    out
 }
 
-/// The text of each `BEGIN:VCARD` to its `END:VCARD`, and how many never ended. A card inside another stays part
-/// of it.
-fn split(text: &str) -> (Vec<String>, usize) {
+/// The bytes of each `BEGIN:VCARD` to its `END:VCARD`, and how many never ended or were too large. A card that is
+/// the value of an `AGENT` line stays part of the card around it; any other `BEGIN:VCARD` starts a new card, so one
+/// that lost its end does not take the next ones with it.
+fn split(text: &[u8]) -> (Vec<Vec<u8>>, usize) {
     let mut cards = Vec::new();
-    let mut card = String::new();
+    let mut card = Vec::new();
     let mut depth = 0usize;
     let mut cut = 0;
-    // Old Mac exports end lines with a lone CR.
-    let eol = if text.contains('\n') { '\n' } else { '\r' };
-    for line in text.split_inclusive(eol) {
-        let word = line.trim_end_matches(['\r', '\n', ' ', '\t']);
-        let begins = word.eq_ignore_ascii_case("BEGIN:VCARD");
-        if begins {
+    let mut after_agent = false;
+    for line in text.split_inclusive(|&b| b == b'\n') {
+        let word = line.trim_ascii_end();
+        if word.eq_ignore_ascii_case(b"BEGIN:VCARD") {
+            if depth > 0 && !after_agent {
+                cut += 1;
+                card.clear();
+                depth = 0;
+            }
             depth += 1;
         }
         if depth == 0 {
             continue;
         }
-        if card.len() <= MAX_CARD {
-            card.push_str(line);
+        if !word.is_empty() {
+            after_agent = Prop::parse(word).is_some_and(|p| p.is("AGENT") && p.value.is_empty());
         }
-        if word.eq_ignore_ascii_case("END:VCARD") {
+        if card.len() <= MAX_CARD {
+            card.extend_from_slice(line);
+        }
+        if word.eq_ignore_ascii_case(b"END:VCARD") {
             depth -= 1;
             if depth == 0 {
                 if card.len() > MAX_CARD {
                     cut += 1;
+                    card.clear();
                 } else {
                     cards.push(std::mem::take(&mut card));
                 }
-                card.clear();
             }
         }
     }
@@ -110,8 +117,14 @@ fn names_a_local_file(logical: &[u8]) -> bool {
     if !["PHOTO", "LOGO", "SOUND", "KEY"].iter().any(|n| p.is(n)) {
         return false;
     }
-    let value = String::from_utf8_lossy(p.value).trim().to_ascii_lowercase();
-    value.starts_with("file:") || value.starts_with('/')
+    let value = p.text().trim().to_ascii_lowercase();
+    // Base64 can begin with a slash; the base64 of a JPEG always does.
+    let encoded = p.params.iter().any(|p| {
+        ["B", "BASE64"]
+            .iter()
+            .any(|w| p.value.eq_ignore_ascii_case(w.as_bytes()))
+    }) || value.starts_with("/9j/");
+    value.starts_with("file:") || (value.starts_with('/') && !encoded)
 }
 
 fn has_something(c: &Contact) -> bool {
@@ -122,13 +135,15 @@ fn has_something(c: &Contact) -> bool {
         && c.addresses.is_empty())
 }
 
-/// Removes EDS bookkeeping and links to local files, and gives the card `uid`, a version and CRLF line ends.
+/// Removes EDS bookkeeping and links to local files, and gives the card `uid`, a version, a full name and CRLF line
+/// ends.
 fn sanitize(card: &Card, uid: &str) -> String {
-    let kept = card_text_as(card, &NoPhotos, Some(uid));
+    let kept = card_text_as(&repair(card), &NoPhotos, Some(uid));
     let doc = Card::from_bytes(&kept);
     let doc = doc.document();
     let mut has_uid = false;
     let mut has_version = false;
+    let mut has_full_name = false;
     let mut body = Vec::with_capacity(kept.len());
     let mut begin = Vec::new();
     for i in 0..doc.len() {
@@ -141,6 +156,7 @@ fn sanitize(card: &Card, uid: &str) -> String {
         if let Some(p) = Prop::parse(&logical) {
             has_uid |= p.is("UID");
             has_version |= p.is("VERSION");
+            has_full_name |= p.is("FN");
             if begin.is_empty() && p.is("BEGIN") {
                 begin.extend_from_slice(line);
                 continue;
@@ -154,6 +170,15 @@ fn sanitize(card: &Card, uid: &str) -> String {
     if !has_uid {
         begin.extend_from_slice(format!("UID:{uid}\r\n").as_bytes());
     }
+    // vCard asks for it, and servers refuse a card without.
+    if !has_full_name {
+        let c = card.contact();
+        let name = match c.name_source {
+            NameSource::Unnamed => String::new(),
+            _ => c.display_name.replace(['\r', '\n'], " "),
+        };
+        begin.extend_from_slice(format!("FN:{}\r\n", escaped(name.trim())).as_bytes());
+    }
     begin.extend_from_slice(&body);
     String::from_utf8_lossy(&begin).into_owned()
 }
@@ -163,7 +188,7 @@ pub fn parse(bytes: &[u8], mut new_uid: impl FnMut() -> String) -> Result<Parsed
     if bytes.len() > MAX_FILE {
         return Err(ImportError::TooBig);
     }
-    let (texts, cut) = split(&decode(bytes));
+    let (texts, cut) = split(&normalize(bytes));
     if texts.len() > MAX_CARDS {
         return Err(ImportError::TooManyCards);
     }
@@ -173,7 +198,7 @@ pub fn parse(bytes: &[u8], mut new_uid: impl FnMut() -> String) -> Result<Parsed
     };
     let mut seen = HashSet::new();
     for text in texts {
-        let card = Card::parse(&text);
+        let card = Card::from_bytes(&card_for_eds(&text));
         if !has_something(card.contact()) {
             out.unreadable += 1;
             continue;
@@ -195,6 +220,51 @@ pub fn parse(bytes: &[u8], mut new_uid: impl FnMut() -> String) -> Result<Parsed
         return Err(ImportError::NoCards);
     }
     Ok(out)
+}
+
+/// Whether `existing` (pictures inline, EDS bookkeeping removed) already says what the file's card says. Writing it
+/// again would leave a server's ETag as it is, which reads as a refusal.
+pub fn is_same(existing: &Card, incoming: &Incoming) -> bool {
+    let incoming = Card::parse(&incoming.text);
+    lines_of(existing) == lines_of(&incoming) && existing.photo_bytes() == incoming.photo_bytes()
+}
+
+/// What each line says, however its version writes it. Pictures and lines that every writer sets anew are left out.
+fn lines_of(card: &Card) -> Vec<(String, Vec<String>, String)> {
+    let doc = card.document();
+    let mut out: Vec<_> = (0..doc.len())
+        .filter_map(|i| {
+            let logical = doc.logical(i)?;
+            let p = Prop::parse(&logical)?;
+            let name = String::from_utf8_lossy(p.name).to_ascii_uppercase();
+            if ["VERSION", "REV", "PRODID", "PHOTO"].contains(&name.as_str())
+                || name.starts_with("X-EVOLUTION-WEBDAV-")
+            {
+                return None;
+            }
+            let mut params = p.types();
+            params.extend(
+                p.params
+                    .iter()
+                    .filter(|q| {
+                        !["TYPE", "CHARSET", "ENCODING"]
+                            .iter()
+                            .any(|n| q.name.eq_ignore_ascii_case(n.as_bytes()))
+                    })
+                    .map(|q| {
+                        format!(
+                            "{}={}",
+                            String::from_utf8_lossy(q.name).to_uppercase(),
+                            String::from_utf8_lossy(q.value).trim_matches('"')
+                        )
+                    }),
+            );
+            params.sort();
+            Some((name, params, one_line_end(&p.text())))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// The card to write over `existing`: the file's card, with the lines EDS keeps about the stored one (its ETag
@@ -229,6 +299,11 @@ fn digits(s: &str) -> String {
     s.chars().filter(char::is_ascii_digit).collect()
 }
 
+/// Text with every line break as LF.
+fn one_line_end(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 /// Whether the stored card holds what was written: the name, company, phone numbers, addresses of email and notes.
 fn holds(intended: &Contact, stored: &Contact) -> bool {
     let phones = |c: &Contact| {
@@ -243,7 +318,7 @@ fn holds(intended: &Contact, stored: &Contact) -> bool {
     };
     intended.display_name == stored.display_name
         && intended.organization.name == stored.organization.name
-        && intended.notes.trim() == stored.notes.trim()
+        && one_line_end(intended.notes.trim()) == one_line_end(stored.notes.trim())
         && phones(intended) == phones(stored)
         && emails(intended) == emails(stored)
         && intended.addresses.len() == stored.addresses.len()
@@ -398,5 +473,174 @@ mod tests {
             &sent,
             &card("FN:Old\r\nTEL:+1555010\r\nEMAIL:a@example.test\r\n")
         ));
+    }
+
+    #[test]
+    fn a_jpeg_picture_inside_the_card_is_kept() {
+        // Base64 of a JPEG begins with a slash.
+        for head in [
+            "PHOTO;ENCODING=b;TYPE=JPEG",
+            "PHOTO;ENCODING=BASE64;JPEG",
+            "PHOTO;BASE64",
+        ] {
+            let line = format!("{head}:/9j/4AAQSkZJRgABAQEASABIAAD/2wBD\r\n");
+            let got = read(card(&format!("VERSION:3.0\r\nUID:a\r\nFN:Ann\r\n{line}")).as_bytes());
+            assert!(got.cards[0].text.contains(&line), "{head}");
+        }
+    }
+
+    #[test]
+    fn a_link_to_a_local_file_hidden_in_an_encoding_is_dropped() {
+        for line in [
+            "PHOTO;VALUE=url;ENCODING=QUOTED-PRINTABLE:=66ile:///etc/hostname\r\n",
+            "PHOTO;VALUE=uri:\\file:///etc/hostname\r\n",
+        ] {
+            let got = read(card(&format!("UID:a\r\nFN:Ann\r\n{line}")).as_bytes());
+            assert!(!got.cards[0].text.contains("PHOTO"), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_card_without_its_end_does_not_swallow_the_ones_after_it() {
+        let file = format!(
+            "BEGIN:VCARD\r\nFN:Cut\r\n{}{}",
+            card("FN:Ann\r\n"),
+            card("FN:Boris\r\n")
+        );
+        let got = read(file.as_bytes());
+        assert_eq!(got.cards.len(), 2);
+        assert_eq!(got.unreadable, 1);
+        assert!(!got.cards[0].text.contains("Cut"));
+    }
+
+    #[test]
+    fn one_line_in_latin_1_does_not_garble_the_rest_of_the_file() {
+        let mut file = card("FN:Zo\u{eb}\r\n").into_bytes();
+        file.extend_from_slice(b"BEGIN:VCARD\r\nFN:Ren\xe9e\r\nEND:VCARD\r\n");
+        let got = read(&file);
+        assert!(got.cards[0].text.contains("FN:Zo\u{eb}\r\n"));
+        assert!(got.cards[1].text.contains("FN:Ren\u{e9}e\r\n"));
+    }
+
+    #[test]
+    fn a_letter_split_by_a_fold_is_put_together() {
+        let got = read(b"BEGIN:VCARD\r\nFN:Zo\xc3\r\n \xab Sample\r\nEND:VCARD\r\n");
+        assert!(got.cards[0].text.contains("FN:Zo\u{eb} Sample\r\n"));
+    }
+
+    #[test]
+    fn a_character_set_label_does_not_outlive_the_conversion() {
+        let got =
+            read(b"BEGIN:VCARD\r\nVERSION:2.1\r\nFN;CHARSET=ISO-8859-1:Ren\xe9e\r\nEND:VCARD\r\n");
+        let text = &got.cards[0].text;
+        assert!(
+            text.contains("Ren\u{e9}e\r\n") && !text.contains("8859"),
+            "{text}"
+        );
+        let koi = b"BEGIN:VCARD\r\nFN;CHARSET=KOI8-R:\xe1\xce\xce\xc1\r\nEND:VCARD\r\n";
+        assert!(
+            read(koi).cards[0]
+                .text
+                .contains("\u{410}\u{43d}\u{43d}\u{430}\r\n")
+        );
+        // Encoded text keeps its label: it is still in that character set.
+        let qp = b"BEGIN:VCARD\r\nFN;CHARSET=ISO-8859-1;ENCODING=QUOTED-PRINTABLE:Ren=E9e\r\nEND:VCARD\r\n";
+        assert!(
+            read(qp).cards[0]
+                .text
+                .contains("CHARSET=ISO-8859-1;ENCODING=QUOTED-PRINTABLE:Ren=E9e\r\n")
+        );
+    }
+
+    #[test]
+    fn a_file_with_old_mac_line_ends_gets_whole_lines() {
+        let got = read(b"BEGIN:VCARD\rFN:Ann\rTEL:1\rEND:VCARD\r");
+        assert_eq!(
+            got.cards[0].text,
+            card("VERSION:3.0\r\nUID:new-1\r\nFN:Ann\r\nTEL:1\r\n")
+        );
+    }
+
+    #[test]
+    fn a_uid_with_special_characters_names_the_same_contact_after_the_import() {
+        let got = read(card("UID:a\\\\b\\;c\\,d\r\nFN:Ann\r\n").as_bytes());
+        assert_eq!(got.cards[0].uid, "a\\b;c,d");
+        assert_eq!(Card::parse(&got.cards[0].text).contact().uid, "a\\b;c,d");
+        assert!(got.cards[0].text.contains("UID:a\\\\b\\;c\\,d\r\n"));
+    }
+
+    #[test]
+    fn a_card_with_the_largest_picture_the_app_shows_is_imported() {
+        let photo = "A".repeat(crate::photos::MAX_FILE / 3 * 4);
+        let got = read(card(&format!("FN:Ann\r\nPHOTO;ENCODING=b:{photo}\r\n")).as_bytes());
+        assert_eq!((got.cards.len(), got.unreadable), (1, 0));
+    }
+
+    #[test]
+    fn a_card_without_a_full_name_gets_one_because_servers_refuse_it_otherwise() {
+        let one = |lines: &str| read(card(lines).as_bytes()).cards[0].text.clone();
+        assert!(one("N:Quill;Zed;;;\r\n").contains("FN:Zed Quill\r\n"));
+        assert!(one("ORG:Acme\\, Inc;Sales\r\n").contains("FN:Acme\\, Inc\r\n"));
+        assert!(one("EMAIL:a@example.test\r\n").contains("FN:a@example.test\r\n"));
+        assert_eq!(one("FN:Ann\r\nTEL:1\r\n").matches("FN:").count(), 1);
+    }
+
+    #[test]
+    fn a_picture_as_a_data_link_is_written_the_way_eds_keeps_it() {
+        let got = read(
+            card("VERSION:4.0\r\nFN:Ann\r\nPHOTO:data:image/png;base64,iVBORw==\r\n").as_bytes(),
+        );
+        assert!(
+            got.cards[0]
+                .text
+                .contains("PHOTO;ENCODING=b;TYPE=PNG:iVBORw==\r\n")
+        );
+    }
+
+    #[test]
+    fn a_line_break_matches_however_it_is_written() {
+        let sent = card("VERSION:2.1\r\nFN:Ann\r\nNOTE;ENCODING=QUOTED-PRINTABLE:one=0D=0Atwo\r\n");
+        let m = matcher();
+        assert!(m(
+            &sent,
+            &card("VERSION:3.0\r\nFN:Ann\r\nNOTE:one\\ntwo\r\n")
+        ));
+        assert!(!m(
+            &sent,
+            &card("VERSION:3.0\r\nFN:Ann\r\nNOTE:one two\r\n")
+        ));
+    }
+
+    #[test]
+    fn a_stored_card_equal_to_the_files_is_recognized_in_either_version() {
+        let file = |extra: &str| {
+            read(
+                card(&format!(
+                    "VERSION:2.1\r\nUID:a\r\nFN;CHARSET=UTF-8:Zo\u{eb}\r\nEMAIL;INTERNET:z@example.test\r\nPHOTO;JPEG;ENCODING=BASE64:/9j/4AAQ\r\n{extra}"
+                ))
+                .as_bytes(),
+            )
+            .cards
+            .remove(0)
+        };
+        let stored = Card::parse(&card(
+            "VERSION:3.0\r\nUID:a\r\nEMAIL;TYPE=INTERNET:z@example.test\r\nFN:Zo\u{eb}\r\n\
+             PHOTO;ENCODING=b;TYPE=\"image/jpeg\":/9j/4AAQ\r\nREV:2026\r\nX-EVOLUTION-WEBDAV-ETAG:7\r\n",
+        ));
+        assert!(is_same(&stored, &file("")));
+        assert!(!is_same(&stored, &file("TEL:1\r\n")));
+        assert!(!is_same(&stored, &file("EMAIL;HOME:z@example.test\r\n")));
+        let other = Card::parse(&String::from_utf8_lossy(stored.bytes()).replace("4AAQ", "4AAR"));
+        assert!(!is_same(&other, &file("")), "another picture");
+    }
+
+    #[test]
+    fn a_quoted_printable_line_is_joined_because_eds_keeps_its_breaks() {
+        let got = read(card("VERSION:2.1\r\nFN:Ann\r\nNOTE;ENCODING=QUOTED-PRINTABLE:caf=C3=A9 =\r\n and more=\r\n=21\r\n").as_bytes());
+        assert!(
+            got.cards[0]
+                .text
+                .contains("NOTE;ENCODING=QUOTED-PRINTABLE:caf=C3=A9  and more=21\r\n")
+        );
     }
 }
