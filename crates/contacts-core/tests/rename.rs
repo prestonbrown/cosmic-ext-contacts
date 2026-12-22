@@ -93,3 +93,18 @@ fn org_change_leaves_a_custom_fn_alone() {
         "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Jamie Sample\r\nN:Sample;Jamie;Q.;;\r\nORG:Initech\r\nEND:VCARD\r\n"
     );
 }
+
+#[test]
+fn setting_a_birthday_replaces_a_free_text_one() {
+    let c = card("FN:A\r\nBDAY;VALUE=text:circa 1800\r\n");
+    let mut f = Form::from_card(&c);
+    f.birthday = Some(PartialDate {
+        year: Some(1990),
+        month: 4,
+        day: 2,
+    });
+    assert_eq!(
+        text(&apply(&c, &f)),
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:A\r\nBDAY:1990-04-02\r\nEND:VCARD\r\n"
+    );
+}

@@ -367,7 +367,6 @@ impl<'a> Cx<'a> {
             if let Some(i) = existing {
                 self.delete_line(i);
             }
-            self.delete_all("BDAY");
             return;
         };
         let enc = date_enc(&d, self.version);
@@ -381,8 +380,10 @@ impl<'a> Cx<'a> {
                 self.rewrite(i, &rl);
             }
             None => {
-                if let Some(i) = existing {
-                    self.delete_line(i);
+                // A BDAY the form never showed (free text) is replaced: a card holds one.
+                match existing {
+                    Some(i) => self.delete_line(i),
+                    None => self.delete_all("BDAY"),
                 }
                 let mut rl = RawLine::new(None, "BDAY");
                 apply_enc(&mut rl, &enc, self.version);
