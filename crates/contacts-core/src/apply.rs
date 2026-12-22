@@ -264,7 +264,8 @@ impl<'a> Cx<'a> {
             .filter(|u| !u.is_empty())
             .collect();
         let org_name = f.organization.name.trim().to_string();
-        let name_changed = new != c.name;
+        let shown = crate::model::editable_name(c);
+        let name_changed = new != shown;
         let org_changed = org_name != c.organization.name || units != c.organization.units;
 
         if name_changed || org_changed {
@@ -277,10 +278,12 @@ impl<'a> Cx<'a> {
             match c.lines.full_name {
                 Some(i) => {
                     let current = self.raw(i).map(|r| unescape_value(&r)).unwrap_or_default();
-                    if current.trim() == old_display
-                        && new_display != old_display
-                        && !new_display.is_empty()
-                    {
+                    let stale = if name_changed {
+                        current.trim() != new_display
+                    } else {
+                        current.trim() == old_display && new_display != old_display
+                    };
+                    if stale && !new_display.is_empty() {
                         let mut rl = self.raw(i).unwrap_or_else(|| RawLine::new(None, "FN"));
                         rl.set_text(&escape(&new_display, self.version), self.version);
                         self.rewrite(i, &rl);

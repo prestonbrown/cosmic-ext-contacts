@@ -184,7 +184,7 @@ impl Form {
 
     pub(crate) fn from_contact(c: &Contact) -> Form {
         Form {
-            name: c.name.clone(),
+            name: crate::model::editable_name(c),
             nicknames: c.nicknames.clone(),
             organization: c.organization.clone(),
             title: c.title.clone(),
