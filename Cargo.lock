@@ -973,6 +973,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "contacts-core",
+ "cosmic-keylabel",
  "eds",
  "futures",
  "i18n-embed",
@@ -998,6 +999,13 @@ dependencies = [
  "thiserror 2.0.20",
  "tracing",
  "xdg",
+]
+
+[[package]]
+name = "cosmic-keylabel"
+version = "0.1.0"
+dependencies = [
+ "libcosmic",
 ]
 
 [[package]]

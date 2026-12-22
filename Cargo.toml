@@ -7,13 +7,14 @@ description = "Contacts app for the COSMIC desktop"
 repository = "https://github.com/prestonbrown/cosmic-ext-contacts"
 
 [workspace]
-members = [".", "crates/contacts-core", "crates/eds"]
+members = [".", "crates/contacts-core", "crates/eds", "crates/cosmic-keylabel"]
 
 [dependencies]
 contacts-core = { path = "crates/contacts-core" }
 eds = { path = "crates/eds" }
+cosmic-keylabel = { path = "crates/cosmic-keylabel" }
 # Software renderer only: the GPU renderer starts later and uses more memory (docs/DESIGN.md).
-libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["winit", "wayland", "tokio", "multi-window", "desktop", "desktop-systemd-scope", "single-instance", "xdg-portal"] }
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["winit", "wayland", "tokio", "multi-window", "desktop", "desktop-systemd-scope", "single-instance", "xdg-portal", "about"] }
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }
