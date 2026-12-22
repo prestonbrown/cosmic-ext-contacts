@@ -104,11 +104,29 @@ pub fn decode_file(path: &std::path::Path) -> Option<DynamicImage> {
 
 pub fn decode(bytes: &[u8]) -> Option<DynamicImage> {
     // Phone pictures are stored as the sensor saw them, with the way to turn them in the EXIF block.
-    let mut decoder = image::ImageReader::new(Cursor::new(bytes))
+    use crate::photos::{MAX_ALLOC, MAX_PIXELS, MAX_SIDE};
+    // The size comes from the header first: a picture over the caps is never decoded.
+    let (w, h) = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?
-        .into_decoder()
+        .into_dimensions()
         .ok()?;
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS
+    {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_ALLOC);
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+    // The decoded buffer counts against the memory limit before it is allocated.
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
@@ -168,6 +186,20 @@ pub fn handle_of(bytes: &[u8]) -> Option<Handle> {
 mod tests {
     use super::*;
     use image::{Rgb, RgbImage, Rgba, RgbaImage};
+
+    #[test]
+    fn a_picture_over_the_pixel_cap_is_not_decoded() {
+        let mut out = Cursor::new(Vec::new());
+        RgbImage::new(13_000, 4)
+            .write_to(&mut out, ImageFormat::Png)
+            .unwrap();
+        assert!(decode(out.get_ref()).is_none());
+        let mut small = Cursor::new(Vec::new());
+        RgbImage::new(30, 20)
+            .write_to(&mut small, ImageFormat::Png)
+            .unwrap();
+        assert_eq!(decode(small.get_ref()).unwrap().dimensions(), (30, 20));
+    }
 
     #[test]
     fn the_square_slides_along_the_longer_side() {

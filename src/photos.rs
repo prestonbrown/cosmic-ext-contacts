@@ -16,13 +16,13 @@ use image::{DynamicImage, GenericImageView, ImageDecoder, ImageReader, Limits, i
 /// The largest photo file read.
 pub const MAX_FILE: usize = 16 * 1024 * 1024;
 /// The decoded size limit for one photo, in pixels on a side.
-const MAX_SIDE: u32 = 12_000;
+pub(crate) const MAX_SIDE: u32 = 12_000;
 /// The decoded size limit for one photo, in pixels in all.
-const MAX_PIXELS: u64 = 50_000_000;
+pub(crate) const MAX_PIXELS: u64 = 50_000_000;
 /// Pictures with more pixels than this decode one at a time.
 const LARGE_PIXELS: u64 = 2_000_000;
 /// The decoder's memory limit for one picture, in bytes.
-const MAX_ALLOC: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_ALLOC: u64 = 256 * 1024 * 1024;
 static LARGE_DECODE: Mutex<()> = Mutex::new(());
 /// Bytes of decoded pictures kept for the rows.
 pub const CACHE_BUDGET: usize = 24 * 1024 * 1024;
