@@ -70,7 +70,7 @@ key_edit() { chord ctrl e; sleep 0.5; }
 key_import() { vdesk sh wtype -M ctrl -M shift -k i -m shift -m ctrl > /dev/null; sleep 1; }
 key_shortcuts() { chord ctrl question; }
 key_sidebar() { keys F9; }
-key_read_only() { keys F6; keys F6; keys Down; keys Down; keys Down; }
+key_read_only() { keys F6; keys F6; keys Down; keys Down; }
 key_locked_book() { keys F6; keys F6; keys Down; }
 key_group() { keys F6; keys F6; for _ in 1 2 3 4 5 6; do keys Down; done; }
 key_copy_focus() { chord shift Tab; }
@@ -92,6 +92,7 @@ main_rig_scenes() {
     run_scene list 'selected=true' show $BOOK show-p00
     run_scene list_none 'view=rows rows=.* selected=false'
     run_scene readme 'selected=true' show $BOOK show-p04
+    run_scene card 'selected=true' show $BOOK show-p02
     run_scene edit 'selected=true' show $BOOK show-p04
     printf '%s\r\n' BEGIN:VCARD VERSION:3.0 'FN:Ottilie Vantongeren' END:VCARD \
         BEGIN:VCARD VERSION:3.0 UID:show-p04 'FN:Already Here' END:VCARD \
@@ -139,6 +140,8 @@ width_theme_loop() { # runs "$@" for this child's width and theme
 wanted_any() { local n; for n in "$@"; do want "$n" && return 0; done; return 1; }
 
 export RIG_VARIED=1
+# The books are named as people name them: some of these pictures are in the documentation.
+export RIG_NAME_DAV=Family RIG_NAME_RO="Company directory" RIG_NAME_LOCKED=Alumni
 rig_start --local 14 --dav 5 --ro 3
 "$GUI_REPO/tools/test-eds.sh" ctl "$RIG" exec python3 -I "$GUI_REPO/tools/rig-cards.py" showcase > /dev/null
 width_theme_loop main_rig_scenes
@@ -146,7 +149,7 @@ width_theme_loop main_rig_scenes
 if wanted_any book_failed book_failed_rows; then
     # A book that cannot be opened, beside books that can.
     rig_start --local 14 --dav 5 --ro 3
-    printf '[Data Source]\nDisplayName=Broken book\nEnabled=true\n\n[Address Book]\nBackendName=no-such-backend\n' \
+    printf '[Data Source]\nDisplayName=Accounting\nEnabled=true\n\n[Address Book]\nBackendName=no-such-backend\n' \
         > "$RIG/config/evolution/sources/rig-broken.source"
     sleep 5
     failed_scenes() {

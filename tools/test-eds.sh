@@ -38,6 +38,7 @@
 # HOME and every XDG folder are inside it. Missing EDS, D-Bus, Python with gi or Radicale fails with
 # what to install. The Radicale program is $RADICALE, else `radicale` on PATH, else the virtual
 # environment that `setup` makes in ~/.cache/cosmic-ext-contacts/radicale-venv.
+# RIG_NAME_DAV, RIG_NAME_RO and RIG_NAME_LOCKED rename the CardDAV books, for pictures in the documentation.
 # KEEP=1 leaves the scratch folder after `stop` and `run` (the processes are still stopped).
 set -euo pipefail
 
@@ -384,12 +385,12 @@ EOF
     # Sources.
     export XDG_CONFIG_HOME=$d/config
     printf '[Data Source]\nDisplayName=Rig account\nEnabled=true\n' >"$d/config/evolution/sources/rig-acct.source"
-    printf '[Data Source]\nDisplayName=Locked account\nEnabled=true\n' >"$d/config/evolution/sources/rig-locked-acct.source"
+    printf '[Data Source]\nDisplayName=%s\nEnabled=true\n' "${RIG_NAME_LOCKED:-Locked} account" >"$d/config/evolution/sources/rig-locked-acct.source"
     local dav_port=$open_port
     if [ "$proxy" = 1 ]; then dav_port=$(grep PROXY_PORT "$d/ports.env" | cut -d= -f2); fi
-    source_dav rig-dav "Writable" rig-acct "$dav_port" /u/book/ none ""
-    source_dav rig-ro "Read only" rig-acct "$open_port" /u/ro/ none ""
-    source_dav rig-locked "Locked" rig-locked-acct "$locked_port" /u/book/ none ""
+    source_dav rig-dav "${RIG_NAME_DAV:-Writable}" rig-acct "$dav_port" /u/book/ none ""
+    source_dav rig-ro "${RIG_NAME_RO:-Read only}" rig-acct "$open_port" /u/ro/ none ""
+    source_dav rig-locked "${RIG_NAME_LOCKED:-Locked}" rig-locked-acct "$locked_port" /u/book/ none ""
 
     # Radicale: the collections and their cards are written before the servers start.
     radicale_conf "$d" open "$open_port" open

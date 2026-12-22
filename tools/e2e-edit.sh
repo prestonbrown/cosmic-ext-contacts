@@ -67,6 +67,8 @@ start_app() { # [args after --]
 stop_app() { kill "$APP_PID" 2> /dev/null; wait "$APP_PID" 2> /dev/null || true; }
 BOOK=system-address-book
 
+# The books are named as people name them: some of these pictures are in the documentation.
+export RIG_NAME_DAV=Family RIG_NAME_RO="Company directory" RIG_NAME_LOCKED=Alumni
 rig_start --local 20 --dav 12 --ro 3 --proxy --photos 3
 . <(grep -E '^RIG_' "$RIG/ports.env" | sed 's/^/export /')
 echo pass > "$RIG/proxy-mode"
