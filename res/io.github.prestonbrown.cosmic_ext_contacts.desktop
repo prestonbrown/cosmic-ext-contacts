@@ -2,7 +2,7 @@
 Type=Application
 Name=Contacts
 GenericName=Address book
-Comment=Look up the contacts of your online accounts
+Comment=Look up and edit your contacts
 Keywords=contacts;address book;people;phone;email;carddav;
 Exec=cosmic-ext-contacts
 Icon=io.github.prestonbrown.cosmic_ext_contacts

@@ -3,8 +3,8 @@
 Contacts (`cosmic-ext-contacts`) is a contacts app for the COSMIC™ desktop, with the
 scope of macOS Contacts. A small panel applet for quick lookup comes with it.
 
-Status: design written 2026-12-18; version 0.1.0 (the viewer, milestone M1) is built. This document describes the
-whole plan, including editing and the applet, which come later. `docs/PLAN.md` says what each version contains.
+Status: design written 2026-12-18. The viewer, editing and vCard import and export are built. This document describes the
+whole plan, including the applet, which comes later. `docs/PLAN.md` says what each version contains.
 Risks 1, 3 and 4 were tested before the build; the results are folded in below.
 
 ## Intent

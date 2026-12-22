@@ -33,7 +33,7 @@ Left for later: everything under Editing, undo and failed saves; groups other th
 
 The Performance goals in DESIGN.md that apply to a viewer. Search over 5,000 contacts: under 5 ms in `contacts-core`.
 
-# M2: editing
+# M2: editing (done)
 
 Editing in `contacts-core`, proven before any interface exists. No UI, no D-Bus, no threads. The EDS write calls are
 in `eds` (a separate item); the two crates do not depend on each other.
@@ -212,7 +212,7 @@ a state; `tools/rig-proxy.py` is the refusing/offline server for the `offline` a
   parts and an organization name.
 - Nickname and Department edit the first entry only. Year boxes need four digits.
 - Saves waiting to sync are checked again at start, after each refresh of their book and every 15 s.
-- Not in the app: groups, import, export, My Card, merging duplicates, the applet.
+- Not in the app: renaming or deleting a group, My Card, merging duplicates, the applet.
 
 ## App: copy as vCard and export (landed on branch `vcf-share`)
 
@@ -227,3 +227,12 @@ a state; `tools/rig-proxy.py` is the refusing/offline server for the `offline` a
 - The app selects one card at a time, so both actions take one card; `cards_text` joins several for when multiple
   selection lands. There is no list-row context menu yet; add the entries there with it.
 - Tests set `CONTACTS_TEST_EXPORT` (with `CONTACTS_TEST_MODE=1`) to name the file instead of opening the dialog.
+
+## App: help, narrow window, import (done)
+
+- `help.rs`: the context drawer (settings, keyboard shortcuts, About). The shortcuts view is made from `keybinds()`
+  with `crates/cosmic-keylabel`, plus the keys handled outside the map.
+- `import.rs` (pure: decode, split, limits, what is removed from a card) and `import_app.rs` (dialog, one save at a
+  time). A duplicate is a card whose UID the chosen book has. Replacing keeps the old card in
+  `replaced-<time>.vcf` beside the drafts folder and carries the stored card's `X-EVOLUTION-WEBDAV-*` lines.
+- A copy to another account goes to a book that is ready, and closes the form once it reads back as saved.

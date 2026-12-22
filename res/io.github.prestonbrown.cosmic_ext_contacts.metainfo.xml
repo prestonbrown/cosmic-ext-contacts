@@ -6,7 +6,7 @@
   <project_license>GPL-3.0-or-later</project_license>
 
   <name>Contacts</name>
-  <summary>Contacts viewer for the COSMIC™ desktop</summary>
+  <summary>Contacts app for the COSMIC™ desktop</summary>
 
   <developer id="io.github.prestonbrown">
     <name>Preston Brown</name>
@@ -14,18 +14,18 @@
 
   <description>
     <p>
-      Shows the contacts kept by Evolution Data Server: Google, Nextcloud and
-      other CardDAV accounts added in Online Accounts, and local address books.
+      Shows and edits the contacts kept by Evolution Data Server: Google,
+      Nextcloud and other CardDAV accounts added in Online Accounts, and local
+      address books.
     </p>
     <ul>
       <li>Lists every contact, by address book or group, and finds one as you type</li>
-      <li>Shows a contact's phone numbers, email and postal addresses, websites, dates and notes</li>
+      <li>Adds, edits and deletes contacts, with pictures and groups, and can undo</li>
+      <li>Keeps your edit when a save is refused or the contact changed elsewhere</li>
+      <li>Imports vCard files, and copies or exports a contact as a vCard</li>
       <li>Opens an email, phone, message, map or web link from a card, and copies any field</li>
       <li>Follows changes made in other apps while it is open</li>
     </ul>
-    <p>
-      This is an early version. It only reads: it does not edit, add or delete contacts.
-    </p>
   </description>
 
   <launchable type="desktop-id">io.github.prestonbrown.cosmic_ext_contacts.desktop</launchable>
@@ -37,15 +37,19 @@
   <screenshots>
     <screenshot type="default">
       <caption>The contact list and a contact card</caption>
-      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-contacts/v0.1.0/docs/images/list.png</image>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-contacts/main/docs/images/list.png</image>
     </screenshot>
     <screenshot>
-      <caption>A contact card</caption>
-      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-contacts/v0.1.0/docs/images/card.png</image>
+      <caption>Editing a contact</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-contacts/main/docs/images/edit.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Importing a vCard file</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-contacts/main/docs/images/import.png</image>
     </screenshot>
     <screenshot>
       <caption>A narrow window shows one pane at a time</caption>
-      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-contacts/v0.1.0/docs/images/narrow.png</image>
+      <image>https://raw.githubusercontent.com/prestonbrown/cosmic-ext-contacts/main/docs/images/narrow.png</image>
     </screenshot>
   </screenshots>
 
