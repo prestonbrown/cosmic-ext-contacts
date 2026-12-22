@@ -7,7 +7,7 @@ use contacts_core::{ContactId, Heading, Kind};
 use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
 use cosmic::iced::core::text::Wrapping;
 use cosmic::iced::{Alignment, Length};
-use cosmic::widget::menu::{Item, ItemHeight, KeyBind};
+use cosmic::widget::menu::{Item, ItemHeight, ItemWidth, KeyBind};
 use cosmic::widget::{self, button, column, container, icon, mouse_area, row, text};
 use cosmic::{Element, theme};
 use eds::{Status, Unavailable};
@@ -27,6 +27,9 @@ use crate::settings::NameOrder;
 use crate::state::{ListView, Nav};
 
 static MENU_ID: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("contacts-menu"));
+
+/// Menu width in pixels: the longest entry and its shortcut ("Previous contact", "Ctrl + Shift + E") fit on one line.
+const MENU_WIDTH: u16 = 320;
 
 // ---- header
 
@@ -91,6 +94,7 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
     v.push(
         widget::responsive_menu_bar()
             .item_height(ItemHeight::Dynamic(40))
+            .item_width(ItemWidth::Uniform(MENU_WIDTH))
             .into_element(
                 app.core_ref(),
                 app.keybinds_ref(),
