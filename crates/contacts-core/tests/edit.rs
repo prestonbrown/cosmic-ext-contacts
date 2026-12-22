@@ -41,12 +41,26 @@ fn renaming_changes_n_and_the_matching_fn_only() {
 }
 
 #[test]
-fn a_full_name_that_is_not_the_composed_name_is_left_alone() {
+fn renaming_rewrites_a_full_name_that_is_not_the_composed_name() {
     let (c, mut f) = form("05");
     f.name.family = "Changed".into();
     let (old, new) = changed(&c, &apply(&c, &f));
-    assert_eq!(old, lines(&["N:Fixture;Sam;A.,B.;;"]));
-    assert_eq!(new, lines(&["N:Changed;Sam;A.\\,B.;;"]));
+    assert_eq!(
+        old,
+        lines(&[
+            "FN;PREF=1:Sam Fixture",
+            "FN;LANGUAGE=de:Sam Vorlage",
+            "N:Fixture;Sam;A.,B.;;"
+        ])
+    );
+    assert_eq!(
+        new,
+        lines(&[
+            "FN;PREF=1:Sam A.\\,B. Changed",
+            "FN;LANGUAGE=de:Sam Vorlage",
+            "N:Changed;Sam;A.\\,B.;;"
+        ])
+    );
 }
 
 #[test]

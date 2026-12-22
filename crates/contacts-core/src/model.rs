@@ -262,6 +262,8 @@ pub struct Contact {
     pub display_name: String,
     pub name_source: NameSource,
     pub name: NameParts,
+    /// The card's FN text, trimmed.
+    pub full_name: String,
     pub nicknames: Vec<String>,
     pub organization: Organization,
     pub title: String,
@@ -907,8 +909,42 @@ pub fn read(doc: &Document) -> Contact {
     {
         c.kind = Kind::Company;
     }
+    c.full_name = fn_text.clone();
     choose_display_name(&mut c, &fn_text);
     c
+}
+
+/// The name boxes of a person: the card's N, or a guess from FN when N holds nothing.
+pub(crate) fn editable_name(c: &Contact) -> NameParts {
+    if c.name != NameParts::default() || c.kind == Kind::Company {
+        return c.name.clone();
+    }
+    let fn_text = c.full_name.as_str();
+    // With an organization and no N the card reads as a company; its FN is not split into a person's name.
+    if fn_text.is_empty() || !c.organization.name.is_empty() {
+        return NameParts::default();
+    }
+    if let Some((family, given)) = fn_text.split_once(',') {
+        return NameParts {
+            family: family.trim().to_string(),
+            given: given.trim().to_string(),
+            ..NameParts::default()
+        };
+    }
+    let words: Vec<&str> = fn_text.split_whitespace().collect();
+    match words.as_slice() {
+        [] => NameParts::default(),
+        [one] => NameParts {
+            given: one.to_string(),
+            ..NameParts::default()
+        },
+        [first, middle @ .., last] => NameParts {
+            given: first.to_string(),
+            additional: middle.join(" "),
+            family: last.to_string(),
+            ..NameParts::default()
+        },
+    }
 }
 
 pub(crate) fn join_name(n: &NameParts) -> String {

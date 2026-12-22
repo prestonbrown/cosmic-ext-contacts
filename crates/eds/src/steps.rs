@@ -131,6 +131,13 @@ pub fn is_refusal_code(code: &str) -> bool {
         .is_some_and(is_refusal_status)
 }
 
+/// True when the D-Bus error name of a write call says EDS refused it as not permitted (the book is read-only
+/// for this account): `E_CLIENT_ERROR_PERMISSION_DENIED`, code 8 of the client error domain.
+pub fn is_permission_denied(code: &str) -> bool {
+    code.split_once("e_2dclient_2derror_2dquark.Code")
+        .is_some_and(|(_, n)| n == "8")
+}
+
 /// True for errors that mean the book or EDS is going away or coming back, where waiting can help.
 pub fn is_transient(code: &str) -> bool {
     code == "io"
@@ -186,7 +193,9 @@ pub enum Input {
 
 /// Every property line of a card, unfolded, with its parameters sorted, and the lines ordered by property
 /// name. Lines of one property keep their order: it is the order of phone numbers or addresses. EDS
-/// reorders parameters between the view and a direct read, so two texts of one card can differ.
+/// reorders parameters between the view and a direct read, so two texts of one card can differ. What EDS
+/// computes itself is left out, because the view and a direct read disagree on it: the `X-EVOLUTION-FILE-AS`
+/// line and the `X-EVOLUTION-E164` parameter of phone numbers.
 fn canonical(card: &str) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for raw in card.split('\n') {
@@ -199,11 +208,14 @@ fn canonical(card: &str) -> Vec<String> {
             lines.push(raw.to_string());
         }
     }
+    lines.retain(|l| !property_name(l).eq_ignore_ascii_case("X-EVOLUTION-FILE-AS"));
     for l in &mut lines {
         if let Some((head, value)) = l.split_once(':') {
             let mut parts = head.split(';');
             let name = parts.next().unwrap_or("").to_ascii_uppercase();
-            let mut params: Vec<&str> = parts.collect();
+            let mut params: Vec<&str> = parts
+                .filter(|p| !p.to_ascii_uppercase().starts_with("X-EVOLUTION-E164="))
+                .collect();
             params.sort_unstable();
             let mut out = name;
             for p in params {
@@ -962,6 +974,22 @@ mod tests {
     }
 
     #[test]
+    fn permission_denied_is_the_client_error_code_eds_sends_for_a_read_only_book() {
+        assert!(is_permission_denied(
+            "org.gtk.GDBus.UnmappedGError.Quark._e_2dclient_2derror_2dquark.Code8"
+        ));
+        for other in [
+            "org.gtk.GDBus.UnmappedGError.Quark._e_2dclient_2derror_2dquark.Code80",
+            "org.gtk.GDBus.UnmappedGError.Quark._e_2dclient_2derror_2dquark.Code19",
+            "org.gtk.GDBus.UnmappedGError.Quark._soup_2dsession_2derror_2dquark.Code8",
+            "permission-denied",
+            "",
+        ] {
+            assert!(!is_permission_denied(other), "{other}");
+        }
+    }
+
+    #[test]
     fn a_refused_call_with_nothing_newer_is_not_saved_with_the_reason() {
         let (mut j, _) = modify(true);
         to_read_back(&mut j, Err("permission-denied".into()));
@@ -1503,6 +1531,10 @@ mod tests {
         assert!(!same_card(a, &b.replace("+1 555", "+1 556")));
         assert!(!same_card(a, &b.replace("TYPE=CELL", "TYPE=HOME")));
         assert!(same_card("A:1\r\nB:x\r\n y\r\n", "B:xy\r\nA:1"));
+        let direct = "FN:A\r\nTEL;TYPE=CELL;X-EVOLUTION-E164=5550001,\"+1\":+1 555 0001\r\n";
+        let view = "FN:A\r\nTEL;TYPE=CELL:+1 555 0001\r\nX-EVOLUTION-FILE-AS:A\r\n";
+        assert!(same_card(direct, view));
+        assert!(!same_card(direct, &view.replace("0001", "0002")));
     }
 
     #[test]

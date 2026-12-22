@@ -125,6 +125,12 @@ fn text_of(card: &Card) -> String {
     String::from_utf8_lossy(card.bytes()).into_owned()
 }
 
+/// The text to create a card from: pictures stored as links to local files are inlined, because EDS deletes
+/// those files with the card they belong to, and refuses a create whose link points at a file that is gone.
+pub(crate) fn creatable_text(card: &Card, uid: Option<&str>) -> String {
+    String::from_utf8_lossy(&crate::share::card_text_as(card, &read_link, uid)).into_owned()
+}
+
 /// The matcher EDS asks "is every change of mine in the stored card?" with.
 pub fn matcher_for(edit: Edit) -> eds::Matcher {
     Arc::new(move |_intended, stored| edit.missing(&Card::parse(stored), &read_link).is_empty())
@@ -409,10 +415,15 @@ impl App {
         let edit = s.edit.clone();
         let card = repair(&edit.card());
         let original = (!s.is_new && !s.force_new).then(|| s.original_text.clone());
+        let edited = if original.is_some() {
+            text_of(&card)
+        } else {
+            creatable_text(&card, None)
+        };
         let save = eds::Save {
             book: s.book.clone(),
             original,
-            edited: text_of(&card),
+            edited,
             matcher: matcher_for(edit),
         };
         let rx = self.eds.save(save);
@@ -497,7 +508,7 @@ impl App {
                 Step::Created {
                     key: key.clone(),
                     name: name.clone(),
-                    text: text.clone(),
+                    text: creatable_text(&saved, None),
                 }
             } else {
                 Step::Edit {
@@ -605,13 +616,12 @@ impl App {
             return self.toast(fl!("edit-no-other-book"), 4);
         };
         let fresh = Session::create(&book);
-        let text = text_of(&repair(&s.edit.card()))
-            .replace(&format!("UID:{}", s.uid), &format!("UID:{}", fresh.uid));
+        let text = creatable_text(&repair(&s.edit.card()), Some(&fresh.uid));
         let save = eds::Save {
             book,
             original: None,
             edited: text,
-            matcher: matcher_for(fresh.edit),
+            matcher: matcher_for(s.edit.clone()),
         };
         let rx = self.eds.save(save);
         await_save(rx, |o| Message::Edit(EditMsg::CopyDone(o)))

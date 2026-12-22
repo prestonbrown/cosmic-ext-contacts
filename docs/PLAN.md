@@ -131,6 +131,11 @@ with the `raw` feature, which the crate's own tests turn on. The app must not.
   parameter nobody can see lands on the other entry.
 - ISO-2022-JP text (its escape bytes include `;`) and a Shift_JIS letter whose second byte is a backslash are not read
   correctly.
+- Editing a card's notes or nicknames merges several NOTE or NICKNAME lines into one; parameters such as LANGUAGE on
+  the later lines are dropped. The text is kept.
+- A card with only an FN and an organization is treated as a company: its name boxes stay empty rather than splitting
+  the FN.
+- Deletes still waiting when the window closes are given up to 15 s; one that is slower is not kept for the next start.
 
 ## Decisions
 

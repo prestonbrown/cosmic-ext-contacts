@@ -127,6 +127,13 @@ fn local_picture(logical: &[u8], v4: bool, reader: &dyn PhotoReader) -> Option<V
 /// The vCard text of one card: its lines minus EDS-internal ones, ending in a line break. A picture stored as a
 /// link to a local file is written inline (read through `reader`) or left out; no `file:` link leaves the app.
 pub fn card_text(card: &Card, reader: &dyn PhotoReader) -> Vec<u8> {
+    card_text_as(card, reader, None)
+}
+
+/// `card_text` for a card about to be created: with `uid`, the card's UID line (however it is written or
+/// folded) becomes `UID:<uid>`.
+pub fn card_text_as(card: &Card, reader: &dyn PhotoReader, uid: Option<&str>) -> Vec<u8> {
+    let mut uid_done = false;
     let doc = card.document();
     let mut raw = Vec::with_capacity(doc.bytes().len());
     let v4 = (0..doc.len())
@@ -144,6 +151,15 @@ pub fn card_text(card: &Card, reader: &dyn PhotoReader) -> Vec<u8> {
             continue;
         };
         if is_internal(&logical) {
+            continue;
+        }
+        if let Some(uid) = uid
+            && contacts_core::Prop::parse(&logical).is_some_and(|p| p.is("UID"))
+        {
+            if !uid_done {
+                uid_done = true;
+                raw.extend_from_slice(format!("UID:{uid}\r\n").as_bytes());
+            }
             continue;
         }
         match local_picture(&logical, v4, reader) {
@@ -249,6 +265,39 @@ mod tests {
     const ANN_OUT: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ann-1\r\nFN:Ann Placeholder\r\nN:Placeholder;Ann;;;\r\n\
         NOTE:A long note that is folded onto a second line because it\r\n  runs past the limit\r\n\
         X-EVOLUTION-SPOUSE:Bob\r\nREV:2026-12-01T10:00:00Z\r\nEND:VCARD\r\n";
+
+    #[test]
+    fn a_created_copy_gets_the_new_uid_whatever_the_old_uid_line_looked_like() {
+        for old in [
+            "UID:ann-1\r\n",
+            "uid;VALUE=text:ann-1\r\n",
+            "UID:ann-1-with-a-long-tail-that-gets\r\n  folded\r\n",
+        ] {
+            let c = Card::parse(&format!(
+                "BEGIN:VCARD\r\nVERSION:3.0\r\n{old}FN:Ann\r\nEND:VCARD\r\n"
+            ));
+            assert_eq!(
+                String::from_utf8(card_text_as(&c, &NoPhotos, Some("new-9"))).unwrap(),
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:new-9\r\nFN:Ann\r\nEND:VCARD\r\n"
+            );
+        }
+    }
+
+    #[test]
+    fn a_created_copy_carries_the_picture_inline_with_a_plain_type() {
+        let c = Card::parse(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Ann\r\n\
+             PHOTO;VALUE=uri:file:///x/photos/a_photo-file0.image-2FPNG\r\nEND:VCARD\r\n",
+        );
+        let png: Vec<u8> = b"\x89PNG\r\n\x1a\n\0\0\0\0".to_vec();
+        let reader = |l: &str| (l.ends_with("image-2FPNG")).then(|| png.clone());
+        let out = String::from_utf8(card_text_as(&c, &reader, None)).unwrap();
+        assert_eq!(
+            out,
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\r\nFN:Ann\r\n\
+             PHOTO;ENCODING=b;TYPE=PNG:iVBORw0KGgoAAAAA\r\nEND:VCARD\r\n"
+        );
+    }
 
     #[test]
     fn strips_internal_lines_and_keeps_the_rest_byte_for_byte() {

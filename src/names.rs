@@ -136,6 +136,9 @@ pub fn strip_entries(headings: &[Heading]) -> Vec<(char, Heading)> {
             continue;
         }
         let script = script_of(c);
+        if script == "latin" {
+            continue;
+        }
         if !seen.contains(&script) {
             seen.push(script);
             out.push((script_letter(script).unwrap_or(c), *h));
@@ -185,9 +188,9 @@ fn script_of(c: char) -> &'static str {
         }
         0x0900..=0x097F => "devanagari",
         0x0E00..=0x0E7F => "thai",
-        0x1100..=0x11FF | 0xAC00..=0xD7AF => "hangul",
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF => "hangul",
         0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF => "cjk",
-        0x00C0..=0x024F => "latin",
+        0x00C0..=0x02AF => "latin",
         _ => "other",
     }
 }
@@ -392,13 +395,13 @@ mod tests {
         let heads = [
             h('A'),
             h('B'),
-            h('Ä'),
             h('Α'),
             h('Б'),
             h('В'),
             h('ל'),
             h('ก'),
             h('ข'),
+            h('ㄱ'),
             h('文'),
             h('#'),
         ];
@@ -406,11 +409,11 @@ mod tests {
         let letters: String = got.iter().map(|e| e.0).collect();
         assert_eq!(
             letters,
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZ\u{c4}\u{3A9}\u{42F}\u{5D0}\u{E01}\u{6587}#"
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ\u{3A9}\u{42F}\u{5D0}\u{E01}\u{D55C}\u{6587}#"
         );
         assert_eq!(got[2], ('C', h('C')));
-        assert_eq!(got[27], ('\u{3A9}', h('Α')));
-        assert_eq!(got[28], ('\u{42F}', h('Б')));
+        assert_eq!(got[26], ('\u{3A9}', h('Α')));
+        assert_eq!(got[27], ('\u{42F}', h('Б')));
         assert_eq!(got[32], ('#', Heading::SYMBOLS));
         let none: String = strip_entries(&[]).iter().map(|e| e.0).collect();
         assert_eq!(none, "ABCDEFGHIJKLMNOPQRSTUVWXYZ#");

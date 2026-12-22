@@ -264,7 +264,8 @@ impl<'a> Cx<'a> {
             .filter(|u| !u.is_empty())
             .collect();
         let org_name = f.organization.name.trim().to_string();
-        let name_changed = new != c.name;
+        let shown = crate::model::editable_name(c);
+        let name_changed = new != shown;
         let org_changed = org_name != c.organization.name || units != c.organization.units;
 
         if name_changed || org_changed {
@@ -277,10 +278,12 @@ impl<'a> Cx<'a> {
             match c.lines.full_name {
                 Some(i) => {
                     let current = self.raw(i).map(|r| unescape_value(&r)).unwrap_or_default();
-                    if current.trim() == old_display
-                        && new_display != old_display
-                        && !new_display.is_empty()
-                    {
+                    let stale = if name_changed {
+                        current.trim() != new_display
+                    } else {
+                        current.trim() == old_display && new_display != old_display
+                    };
+                    if stale && !new_display.is_empty() {
                         let mut rl = self.raw(i).unwrap_or_else(|| RawLine::new(None, "FN"));
                         rl.set_text(&escape(&new_display, self.version), self.version);
                         self.rewrite(i, &rl);
@@ -364,7 +367,6 @@ impl<'a> Cx<'a> {
             if let Some(i) = existing {
                 self.delete_line(i);
             }
-            self.delete_all("BDAY");
             return;
         };
         let enc = date_enc(&d, self.version);
@@ -378,8 +380,10 @@ impl<'a> Cx<'a> {
                 self.rewrite(i, &rl);
             }
             None => {
-                if let Some(i) = existing {
-                    self.delete_line(i);
+                // A BDAY the form never showed (free text) is replaced: a card holds one.
+                match existing {
+                    Some(i) => self.delete_line(i),
+                    None => self.delete_all("BDAY"),
                 }
                 let mut rl = RawLine::new(None, "BDAY");
                 apply_enc(&mut rl, &enc, self.version);

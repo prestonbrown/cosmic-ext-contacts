@@ -164,10 +164,10 @@ fn a_read_only_collection_refuses_a_new_card_and_an_edit_and_the_server_is_untou
     let uid = f.s.model.cards[RO].keys().next().unwrap().clone();
     let orig = f.card(RO, &uid);
     let created = f.save(RO, None, &card("rig-ro-new1", "Newly Made"));
-    assert!(
-        matches!(created, SaveOutcome::NotSaved { .. }),
-        "{created:?}"
-    );
+    match &created {
+        SaveOutcome::NotSaved { reason } => assert!(eds::is_permission_denied(reason), "{reason}"),
+        other => panic!("{other:?}"),
+    }
     let edited = f.save(RO, Some(&orig), &with_note(&orig, "edit"));
     assert!(matches!(edited, SaveOutcome::NotSaved { .. }), "{edited:?}");
     assert_eq!(f.rig.server_files(), before);
@@ -359,4 +359,52 @@ fn every_write_call_carries_the_fail_on_conflict_flag_and_only_that() {
         );
     }
     assert!(seen.iter().all(|(_, n)| n == "1"), "{seen:?}");
+}
+
+/// The card with its picture line written inline (a one-pixel PNG).
+fn with_inline_picture(card: &str) -> String {
+    let mut out = String::new();
+    for l in card.split("\r\n").filter(|l| !l.is_empty()) {
+        if l.starts_with("PHOTO") {
+            out.push_str(
+                "PHOTO;ENCODING=b;TYPE=PNG:iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4\r\n \
+                 nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==\r\n",
+            );
+        } else {
+            out.push_str(&format!("{l}\r\n"));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_deleted_card_with_a_picture_comes_back_only_when_the_picture_is_inline() {
+    let f = Fixture::new();
+    let (uid, seen) = f.s.model.cards[LOCAL]
+        .iter()
+        .find(|(_, c)| c.contains("PHOTO;VALUE=uri:file:"))
+        .map(|(u, c)| (u.clone(), c.clone()))
+        .expect("a photo card in the local book");
+    let out = recv(&f.s.handle.delete(LOCAL, &seen), 120);
+    assert!(matches!(out, DeleteOutcome::Deleted), "{out:?}");
+    let linked = f.save(LOCAL, None, &seen);
+    assert!(matches!(linked, SaveOutcome::NotSaved { .. }), "{linked:?}");
+    let inline = f.save(LOCAL, None, &with_inline_picture(&seen));
+    let card = saved_card(inline);
+    assert!(card.contains(&format!("UID:{uid}")), "{card}");
+    assert!(card.contains("PHOTO;VALUE=uri:file:"), "{card}");
+}
+
+#[test]
+fn a_second_save_from_the_views_updated_text_is_not_a_conflict() {
+    let mut f = Fixture::new();
+    let first = f.card(DAV, UID);
+    let note = |n: &str| with_note(&first, n);
+    saved_card(f.save(DAV, Some(&first), &note("one")));
+    f.s.wait("the view to show the first save", 30, |m| {
+        m.cards[DAV][UID].contains("NOTE:one")
+    });
+    let second = f.card(DAV, UID);
+    saved_card(f.save(DAV, Some(&second), &with_note(&second, "two")));
+    assert_eq!(f.server_note("book", UID).as_deref(), Some("two"));
 }
