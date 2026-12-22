@@ -103,7 +103,7 @@ impl cosmic::app::CosmicFlags for Cli {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MenuAction {
     Find,
     ToggleSidebar,
@@ -127,6 +127,8 @@ pub enum MenuAction {
     CopyVcard,
     Export,
     Accounts,
+    Shortcuts,
+    About,
 }
 
 impl menu::Action for MenuAction {
@@ -173,6 +175,9 @@ pub fn keybinds() -> HashMap<KeyBind, MenuAction> {
     bind(vec![Ctrl, Shift], ch("d"), MenuAction::Unsaved);
     bind(vec![Ctrl, Shift], ch("c"), MenuAction::CopyVcard);
     bind(vec![Ctrl, Shift], ch("e"), MenuAction::Export);
+    for kb in cosmic_keylabel::help_binds() {
+        m.insert(kb, MenuAction::Shortcuts);
+    }
     m
 }
 
@@ -220,7 +225,7 @@ pub enum Message {
     /// A `show` request waited long enough for its book.
     ShowTimeout,
     CloseToast(ToastId),
-    CloseSettings,
+    CloseDrawer,
     SetSort(usize),
     SetNames(usize),
     SetMap(usize),
@@ -257,6 +262,9 @@ pub struct App {
     keybinds: HashMap<KeyBind, MenuAction>,
     /// `keybinds` relabeled for the menus' shortcut text.
     menu_keys: HashMap<KeyBind, MenuAction>,
+    /// What the context drawer shows while it is open.
+    drawer: crate::help::Drawer,
+    about: cosmic::widget::about::About,
     pub(crate) toasts: Toasts<Message>,
     pub(crate) ed: EditHost,
     cache: Cache<widget::image::Handle>,
@@ -667,7 +675,9 @@ impl Application for App {
             core,
             state,
             keybinds: keybinds(),
-            menu_keys: crate::keylabel::for_menus(&keybinds()),
+            menu_keys: crate::help::menu_keys(&keybinds()),
+            drawer: crate::help::Drawer::Settings,
+            about: crate::help::about(),
             toasts: Toasts::new(Message::CloseToast),
             ed: EditHost::new(),
             cache: Cache::new(photos::CACHE_BUDGET),
@@ -751,6 +761,10 @@ impl Application for App {
         if self.ed.session.is_some() {
             return Task::none();
         }
+        if self.core.window.show_context {
+            self.core.set_show_context(false);
+            return Task::none();
+        }
         match self.state.escape() {
             Some(out) => {
                 self.want_photos();
@@ -801,13 +815,7 @@ impl Application for App {
         if !self.core.window.show_context {
             return None;
         }
-        Some(
-            cosmic::app::context_drawer::context_drawer(
-                view::settings(self),
-                Message::CloseSettings,
-            )
-            .title(fl!("settings-title")),
-        )
+        Some(crate::help::drawer(self, self.drawer))
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -1002,6 +1010,10 @@ impl App {
             } => {
                 let editing = self.ed.session.is_some();
                 if editing && matches!(key, Key::Named(Named::Escape)) {
+                    if self.core.window.show_context {
+                        self.core.set_show_context(false);
+                        return Task::none();
+                    }
                     return self.escape_edit().unwrap_or_else(Task::none);
                 }
                 if matches!(key, Key::Named(Named::Enter))
@@ -1044,6 +1056,7 @@ impl App {
                         a,
                         MenuAction::Save
                             | MenuAction::Settings
+                            | MenuAction::Shortcuts
                             | MenuAction::CloseWindow
                             | MenuAction::Quit
                     );
@@ -1112,7 +1125,7 @@ impl App {
                 self.state.give_up_show();
             }
             Message::CloseToast(id) => self.toasts.remove(id),
-            Message::CloseSettings => self.core.set_show_context(false),
+            Message::CloseDrawer => self.core.set_show_context(false),
             Message::SetSort(i) => {
                 let v = if i == 1 { SortBy::Last } else { SortBy::First };
                 self.save(|c, h| {
@@ -1326,11 +1339,9 @@ impl App {
                     },
                 }
             }
-            MenuAction::Settings => {
-                let show = !self.core.window.show_context;
-                self.core.set_show_context(show);
-                Task::none()
-            }
+            MenuAction::Settings => self.toggle_drawer(crate::help::Drawer::Settings),
+            MenuAction::Shortcuts => self.toggle_drawer(crate::help::Drawer::Shortcuts),
+            MenuAction::About => self.toggle_drawer(crate::help::Drawer::About),
             MenuAction::CloseWindow | MenuAction::Quit => self.on_edit(EditMsg::CloseWindow),
             MenuAction::Edit => self.on_edit(EditMsg::Begin),
             MenuAction::NewContact => self.on_edit(EditMsg::New),
@@ -1345,7 +1356,18 @@ impl App {
         }
     }
 
+    /// Opens the drawer on `which`, or closes it when it already shows that.
+    fn toggle_drawer(&mut self, which: crate::help::Drawer) -> Task<Message> {
+        let show = !(self.core.window.show_context && self.drawer == which);
+        self.drawer = which;
+        self.core.set_show_context(show);
+        Task::none()
+    }
+
     // Read access for the views.
+    pub fn about_ref(&self) -> &cosmic::widget::about::About {
+        &self.about
+    }
     pub fn handlers(&self) -> Handlers {
         self.handlers
     }

@@ -66,6 +66,7 @@ key_search() { chord ctrl f; typed "ва"; }
 key_search_latin() { chord ctrl f; typed "alder"; }
 key_no_matches() { chord ctrl f; typed "zzzzqq"; }
 key_settings() { chord ctrl comma; }
+key_shortcuts() { chord ctrl question; }
 key_sidebar() { keys F9; }
 key_read_only() { keys F6; keys F6; keys Down; keys Down; keys Down; }
 key_locked_book() { keys F6; keys F6; keys Down; }
@@ -111,6 +112,7 @@ main_rig_scenes() {
     run_scene search_latin 'view=rows rows=.* selected=false'
     run_scene no_matches 'view=rows rows=.* selected=false'
     run_scene settings 'view=rows rows=.* selected=false'
+    run_scene shortcuts 'view=rows rows=.* selected=false'
     run_scene sidebar 'view=rows rows=.* selected=false'
     run_scene read_only 'view=rows rows=.* selected=false'
     run_scene locked_book 'view=rows rows=.* selected=false'

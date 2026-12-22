@@ -90,6 +90,10 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
         Item::Divider,
         Item::Button(fl!("menu-settings"), None, MenuAction::Settings),
     ];
+    let help = vec![
+        Item::Button(fl!("menu-shortcuts"), None, MenuAction::Shortcuts),
+        Item::Button(fl!("menu-about"), None, MenuAction::About),
+    ];
     // Each entry takes its own height, as in libcosmic's context menus, so a divider is a line, not an entry-high bar.
     v.push(
         widget::responsive_menu_bar()
@@ -104,6 +108,7 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
                     (fl!("menu-file"), file),
                     (fl!("menu-edit-title"), edit),
                     (fl!("menu-view"), view),
+                    (fl!("menu-help"), help),
                 ],
             ),
     );
@@ -191,7 +196,7 @@ pub fn header_center(app: &App) -> Vec<Element<'_, Message>> {
 }
 
 /// Text on one line, cut with an ellipsis at the end of its width.
-fn one_line<'a>(t: widget::Text<'a, cosmic::Theme>) -> widget::Text<'a, cosmic::Theme> {
+pub(crate) fn one_line<'a>(t: widget::Text<'a, cosmic::Theme>) -> widget::Text<'a, cosmic::Theme> {
     t.wrapping(Wrapping::None)
         .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
 }

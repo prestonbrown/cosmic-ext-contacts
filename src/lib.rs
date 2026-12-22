@@ -14,7 +14,7 @@ pub mod fl;
 pub mod focus;
 pub mod form_row;
 pub mod guard;
-pub mod keylabel;
+pub mod help;
 pub mod layout;
 pub mod list;
 pub mod names;

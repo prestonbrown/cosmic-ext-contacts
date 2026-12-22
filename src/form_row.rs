@@ -117,15 +117,16 @@ pub fn pane<'a>(
     let mut bar = row::with_capacity(4)
         .spacing(sp.space_xs)
         .align_y(Alignment::Center);
-    if let Some(t) = title {
-        bar = bar.push(text::title4(t));
-    }
-    bar = bar.push(widget::space::horizontal().width(Length::Fill));
+    // The title takes what the buttons leave, so a narrow window cuts the title and never a button.
+    bar = bar.push(match title {
+        Some(t) => Element::from(crate::view::one_line(text::title4(t)).width(Length::Fill)),
+        None => widget::space::horizontal().width(Length::Fill).into(),
+    });
     for b in buttons {
         bar = bar.push(b);
     }
     widget::column::with_capacity(2)
-        .push(container(bar).padding([sp.space_xs, sp.space_m]))
+        .push(container(bar).padding([sp.space_xs, sp.space_s]))
         .push(
             widget::scrollable(container(body).padding([
                 sp.space_xs,
