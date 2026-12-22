@@ -7,8 +7,8 @@ Evolution Data Server (EDS) holds for your online accounts and on this computer.
 
 ## What it does
 
-- Lists every contact, by address book or group, and finds one as you type: names, nicknames, companies, addresses,
-  notes, and phone numbers by their digits.
+- Lists every contact, by address book or group, and finds one as you type: names, nicknames, companies, email and
+  postal addresses, notes, and phone numbers by their digits.
 - Opens email, phone, message, map and web links from a card, and copies any field.
 - Adds, edits and deletes contacts, including pictures and groups. Deletions can be undone for 10 seconds, and saved
   changes can be undone while the app is open.
@@ -21,12 +21,15 @@ Evolution Data Server (EDS) holds for your online accounts and on this computer.
 
 ## Install
 
-The `0.1.0` package on the [releases page](https://github.com/prestonbrown/cosmic-ext-contacts/releases) is older than
-this page: it only reads contacts. For editing and import, build from source (see [Building](#building)), then:
+On Ubuntu 24.04, Debian 13 or another system that uses .deb packages, download
+`cosmic-ext-contacts_0.2.0_amd64.deb` from the
+[releases page](https://github.com/prestonbrown/cosmic-ext-contacts/releases) and install it:
 
 ```sh
-sudo just install
+sudo apt install ./cosmic-ext-contacts_0.2.0_amd64.deb
 ```
+
+Version 0.1.0 only reads contacts. To install from source, see [Building](#building), then run `sudo just install`.
 
 It needs `evolution-data-server`. `gnome-online-accounts-gtk` adds online accounts, and `xdg-utils` opens links.
 

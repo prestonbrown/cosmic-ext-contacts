@@ -31,5 +31,5 @@ a real COSMIC session, with a real account where one is named. Each line gives t
 20. Change the sort order in Settings: the list reorders at once, and the choice survives a restart.
 21. With Contacts open, stop the `evolution-addressbook-factory` process (D-Bus starts it again on demand): the list keeps
     its contacts, and Contacts reconnects by itself.
-22. Run `cosmic-ext-contacts --version`: prints `cosmic-ext-contacts 0.1.0`.
+22. Run `cosmic-ext-contacts --version`: prints `cosmic-ext-contacts 0.2.0`.
 23. Open the idle window and watch `top` for a minute: CPU stays near zero.

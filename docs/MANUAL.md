@@ -49,8 +49,8 @@ In a narrow window there is one pane at a time, with a Back button on the card.
 
 ## Finding a contact
 
-Press Ctrl+F and type. The search looks at names, nicknames, companies, addresses, notes and phone numbers. Phone
-numbers match by their digits, however they are written. If you are looking inside one book or group and nothing
+Press Ctrl+F and type. The search looks at names, nicknames, companies, email and postal addresses, notes and phone
+numbers. Phone numbers match by their digits, however they are written. If you are looking inside one book or group and nothing
 matches, **Search all contacts** widens the search.
 
 With the list focused, typing letters jumps to the name that starts with them. The letters beside the list jump to
@@ -79,7 +79,8 @@ Press **New** (Ctrl+N) for a new contact, or **Edit** (Ctrl+E) to change the one
 - Choose a field's label from the menu above it, or write your own.
 - The star marks the preferred phone or email. The trash button removes a field.
 
-A new contact goes into the book you are looking at, otherwise the one chosen under **Save in** in Settings. The form
+A new contact goes into the book you are looking at if it can take one, otherwise the one chosen under **Save in** in
+Settings. The form
 also lets you pick.
 
 Changes are kept as a draft while you type, so they survive a crash. **Cancel** asks whether to discard them or keep
@@ -117,7 +118,7 @@ Your edit is kept in all of these cases. A banner above the form says what happe
 | Someone else changed this contact too | Pick **Mine** or **Theirs** for each field, then **Done** |
 | This contact was deleted | **Save as new**, or **Discard** |
 | Your change was replaced by a newer version | **Review** it |
-| The change was not saved, or the book does not allow changes | **Try again**, or **Copy to another account** |
+| The change was refused or not saved, or the book does not allow changes | **Try again**, or **Copy to another account** |
 | Contacts could not confirm the save | **Check again** |
 
 ![A contact deleted elsewhere while it was being edited](images/save-failed.png)
@@ -139,6 +140,12 @@ the old card had. The old cards are first saved to a file, and the result names 
 and choose **Replace**.
 
 A card without an identifier counts as new, so importing such a file twice adds its contacts twice.
+
+If the result says that some contacts could not be saved, and the contacts in the file have identifiers, import it again
+and choose **Keep what is there** to add only the missing ones. Some servers refuse a contact whose identifier holds a colon or a comma; such a contact can go into a
+book on this computer.
+
+A card that is cut off, or has no name, company, phone, email or postal address, is not imported. The dialog counts these.
 
 Links in a file that point at files on your computer are dropped. Files over 64 MiB or with more than 10,000 contacts
 are refused. **Stop** ends a long import; contacts already added stay.

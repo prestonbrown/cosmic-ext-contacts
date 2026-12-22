@@ -232,7 +232,9 @@ a state; `tools/rig-proxy.py` is the refusing/offline server for the `offline` a
 
 - `help.rs`: the context drawer (settings, keyboard shortcuts, About). The shortcuts view is made from `keybinds()`
   with `crates/cosmic-keylabel`, plus the keys handled outside the map.
-- `import.rs` (pure: decode, split, limits, what is removed from a card) and `import_app.rs` (dialog, one save at a
+- `import.rs` (pure: split, limits, what is removed from or added to a card; `contacts_core::card_for_eds` settles character
+  sets, quoted-printable breaks and Android labels) and `import_app.rs` (dialog, one save at a
   time). A duplicate is a card whose UID the chosen book has. Replacing keeps the old card in
   `replaced-<time>.vcf` beside the drafts folder and carries the stored card's `X-EVOLUTION-WEBDAV-*` lines.
-- A copy to another account goes to a book that is ready, and closes the form once it reads back as saved.
+- A book that closes during an import is waited for, up to 30 s. A stored card that says what the file says is not written.
+- A copy to another account goes to a book that is ready, keeps its UID on a second try, and closes the form once it reads back as saved.

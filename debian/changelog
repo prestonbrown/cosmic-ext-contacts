@@ -1,3 +1,16 @@
+cosmic-ext-contacts (0.2.0) unstable; urgency=medium
+
+  * Adds, edits and deletes contacts, with pictures and groups. Deletions and
+    saved changes can be undone.
+  * Keeps unsaved changes as drafts, also when a save is refused or the
+    contact changed elsewhere, and can copy the edit to another account.
+  * Imports vCard files, and exports or copies a contact as a vCard.
+  * Adds a Help menu with the keyboard shortcuts and an About page.
+  * New layout of the list and the card. The panes can be resized.
+  * Accounts entries in the sidebar and the File menu open Online Accounts.
+
+ -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Tue, 22 Dec 2026 12:00:00 -0500
+
 cosmic-ext-contacts (0.1.0) unstable; urgency=medium
 
   * First public release. An early version that only reads: it changes no
