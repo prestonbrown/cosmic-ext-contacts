@@ -70,7 +70,7 @@ fresh
 before=$(starts)
 click 82 23
 shotn accounts-1-file-menu
-click 110 163
+click 110 199
 check "the File menu entry starts the accounts tool" test "$(starts)" = $((before + 1))
 sleep 1
 check "the app is still running after a File menu entry" app_alive
@@ -100,13 +100,13 @@ check "Close dismisses the dialog" state_is 'accounts_dialog=false'
 
 fresh PATH="$NOTOOL:/nonexistent"
 click 82 23
-click 110 163
+click 110 199
 check "the File menu entry shows the dialog too" state_is 'accounts_dialog=true'
 
 # Quit in the File menu still ends the app.
 fresh
 click 82 23
-click 92 236
+click 92 272
 for _ in $(seq 50); do app_alive || break; sleep 0.1; done
 check "File, Quit ends the app" bash -c "! kill -0 $APP_PID 2> /dev/null"
 

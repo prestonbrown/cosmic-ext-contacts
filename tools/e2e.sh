@@ -76,7 +76,8 @@ expect_state 'selected=true gone=false' "the card stays shown after the change"
 rm -f "$RIG/config/evolution/sources/rig-ro.source"
 expect_state 'contacts=36 books=3' "removing a book removes its contacts (36 left)" 30
 
-# ---- 7. copy: Shift+Tab twice reaches the last field's copy button (the notes text is the last stop)
+# ---- 7. copy: from the end, Shift+Tab passes the notes text and the email's mail button to its copy button
+chord shift Tab
 chord shift Tab
 chord shift Tab
 keys Return
