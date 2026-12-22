@@ -155,6 +155,19 @@ pub fn is_transient(code: &str) -> bool {
         .any(|t| code.contains(t))
 }
 
+/// True when the D-Bus error name of a write call says the book's server could not be reached: a network error of
+/// `GIOErrorEnum`, a failed name lookup, or a gateway's 502, 503 or 504.
+pub fn is_unreachable(code: &str) -> bool {
+    let number = |domain: &str| {
+        let (_, n) = code.split_once(domain)?;
+        n.parse::<u16>().ok()
+    };
+    // Timed out, host not found, cut off half way, unreachable, refused, the proxy errors, closed, not connected.
+    number("g_2dio_2derror_2dquark.Code").is_some_and(|n| matches!(n, 24 | 28 | 34 | 37..=45))
+        || number("g_2dresolver_2derror_2dquark.Code").is_some()
+        || number("soup_2dsession_2derror_2dquark.Code").is_some_and(|n| matches!(n, 502..=504))
+}
+
 /// The refresh was not clean only because the server refused uploads.
 pub fn is_rejected(returned: bool, watch: RefreshWatch, online: bool, connection: &str) -> bool {
     returned
@@ -742,6 +755,24 @@ impl DeleteJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_server_that_cannot_be_reached_is_told_from_one_that_refuses() {
+        let gio =
+            |n: u16| format!("org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code{n}");
+        let soup = |n: u16| {
+            format!(
+                "org.gtk.GDBus.UnmappedGError.Quark._e_2dsoup_2dsession_2derror_2dquark.Code{n}"
+            )
+        };
+        // Connection refused, network unreachable, timed out.
+        assert!([39, 38, 24].iter().all(|n| is_unreachable(&gio(*n))));
+        // No space, permission denied, canceled.
+        assert!(![12, 14, 19].iter().any(|n| is_unreachable(&gio(*n))));
+        assert!(is_unreachable(&soup(503)));
+        assert!(!is_unreachable(&soup(400)) && !is_unreachable(&soup(403)));
+        assert!(!is_unreachable("timeout"));
+    }
 
     const ETAG: &str = "X-EVOLUTION-WEBDAV-ETAG:";
 

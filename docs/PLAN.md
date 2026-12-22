@@ -135,7 +135,8 @@ with the `raw` feature, which the crate's own tests turn on. The app must not.
   the later lines are dropped. The text is kept.
 - A card with only an FN and an organization is treated as a company: its name boxes stay empty rather than splitting
   the FN.
-- Deletes still waiting when the window closes are given up to 15 s; one that is slower is not kept for the next start.
+- Deletes without an answer when the window closes go to a second process without a window (`leave.rs`), which tries for
+  60 s; one that is slower is not kept for the next start. The app ends with `leave()`, never by closing the event loop.
 
 ## Decisions
 
@@ -203,7 +204,7 @@ book; tested row by row against DESIGN.md), `editor.rs` (the `Session`: the form
 `edit_app.rs` (glue: `EditHost` in `App.ed`, `EditMsg`), `edit_ops.rs` (delete queue, undo/redo, closing),
 `edit_view.rs` (form widgets), `draft_io.rs` (draft files, written by one thread), `picture.rs` and `picture_ui.rs`
 (crop, scale, encode). `tools/e2e-edit.sh` drives the whole thing in vdesk against the private rig (scenes `edit new
-delete draft conflict offline refused picture`); `tools/recipe.sh` runs a list of keys and screenshots for looking at
+delete draft conflict offline refused picture import-server`); `tools/recipe.sh` runs a list of keys and screenshots for looking at
 a state; `tools/rig-proxy.py` is the refusing/offline server for the `offline` and `refused` scenes.
 
 - Drafts live in `$XDG_STATE_HOME/cosmic-ext-contacts/drafts`, mode 0600 in a 0700 folder, written within 1 s of a
@@ -236,5 +237,6 @@ a state; `tools/rig-proxy.py` is the refusing/offline server for the `offline` a
   sets, quoted-printable breaks and Android labels) and `import_app.rs` (dialog, one save at a
   time). A duplicate is a card whose UID the chosen book has. Replacing keeps the old card in
   `replaced-<time>.vcf` beside the drafts folder and carries the stored card's `X-EVOLUTION-WEBDAV-*` lines.
-- A book that closes during an import is waited for, up to 30 s. A stored card that says what the file says is not written.
+- A book that closes during an import is waited for up to 30 s, an unreachable server up to 5 s; then the import stops and
+  can go on from there. A new card whose UID a server refuses is sent again under `plain_uid`. A stored card that says what the file says is not written.
 - A copy to another account goes to a book that is ready, keeps its UID on a second try, and closes the form once it reads back as saved.

@@ -30,6 +30,35 @@ pub struct Incoming {
     pub text: String,
 }
 
+impl Incoming {
+    /// The card under another UID.
+    pub fn renamed(&self, uid: &str) -> Incoming {
+        let text = card_text_as(&Card::parse(&self.text), &NoPhotos, Some(uid));
+        Incoming {
+            uid: uid.to_string(),
+            text: String::from_utf8_lossy(&text).into_owned(),
+        }
+    }
+}
+
+/// The UID to try when a server refuses a card's own: some servers use the UID as a file name and refuse a colon or a
+/// comma in it. The same UID always gives the same answer, so a second import finds the card. `None` when the UID is
+/// plain already.
+pub fn plain_uid(uid: &str) -> Option<String> {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.@".contains(&b);
+    // Groups name their members with or without this prefix, so they still find the card.
+    let short = uid.strip_prefix("urn:uuid:").unwrap_or(uid);
+    let mut out = String::with_capacity(short.len());
+    for b in short.bytes() {
+        if plain(b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("-{b:02x}"));
+        }
+    }
+    (out != uid && !out.is_empty()).then_some(out)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Parsed {
     pub cards: Vec<Incoming>,
@@ -337,6 +366,28 @@ pub fn matcher() -> eds::Matcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_uid_has_one_plain_form() {
+        assert_eq!(plain_uid("urn:uuid:5f1c-22").as_deref(), Some("5f1c-22"));
+        assert_eq!(plain_uid("a,b:c").as_deref(), Some("a-2cb-3ac"));
+        assert_eq!(plain_uid("5f1c-22@host.example"), None);
+        assert_eq!(plain_uid("urn:uuid:"), None);
+    }
+
+    #[test]
+    fn a_renamed_card_changes_nothing_but_its_uid() {
+        let card = Incoming {
+            uid: "a,b".into(),
+            text: "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a\\,b\r\nFN:Ann Placeholder\r\nPHOTO;TYPE=JPEG;ENCODING=b:/9j/4AAQ\r\nEND:VCARD\r\n".into(),
+        };
+        let got = card.renamed("a-2cb");
+        assert_eq!(got.uid, "a-2cb");
+        assert_eq!(
+            got.text,
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:a-2cb\r\nFN:Ann Placeholder\r\nPHOTO;TYPE=JPEG;ENCODING=b:/9j/4AAQ\r\nEND:VCARD\r\n"
+        );
+    }
 
     fn read(text: &[u8]) -> Parsed {
         let mut n = 0;

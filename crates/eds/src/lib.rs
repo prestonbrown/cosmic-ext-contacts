@@ -35,7 +35,7 @@ pub use photo::{PhotoError, PhotoRoots, read_photo, read_photo_in};
 pub use steps::{
     Action, DeleteJob, DeleteOutcome, Input, Matcher, RefreshWatch, Refreshed, SaveJob,
     SaveOutcome, etag_of, is_clean, is_permission_denied, is_put_refusal, is_refusal_code,
-    is_rejected, is_transient, same_card, without_etag,
+    is_rejected, is_transient, is_unreachable, same_card, without_etag,
 };
 pub use vcard::card_uid;
 

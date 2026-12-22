@@ -39,8 +39,10 @@ pub enum ImportMsg {
     Update(bool),
     Start,
     Saved(SaveOutcome),
-    /// The book was closed a moment ago: send the same card again.
+    /// The book was closed or its server away a moment ago: send the same card again.
     Again,
+    /// Go on after the book could not be reached.
+    Resume,
     Stop,
     Close,
 }
@@ -63,7 +65,15 @@ pub struct Counts {
 enum Stage {
     Confirm,
     Running { stopping: bool },
-    Done { stopped: bool },
+    Done(End),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    Finished,
+    Stopped,
+    /// The book or its server went away and did not come back.
+    Lost,
 }
 
 pub struct Import {
@@ -79,23 +89,90 @@ pub struct Import {
     /// The save in flight replaces a card.
     replacing: bool,
     counts: Counts,
+    /// The names of the cards that could not be saved.
+    failed: Vec<String>,
+    /// The card whose own UID was refused and that is sent under its plain one.
+    renamed: Option<usize>,
     /// Where replaced cards were kept.
     backup: Option<PathBuf>,
     /// The card whose stored version was kept last, so a second try does not keep it twice.
     kept: Option<usize>,
-    /// How often the card being saved found its book closed.
+    /// How often the card being saved found its book closed or its server away.
     waits: u32,
 }
 
-/// A book closes while EDS restarts. The card is sent again this often, this far apart, before it counts as failed.
+/// A book closes while EDS restarts, and a connection can drop for a moment. The card is sent again this often, this
+/// far apart, before the import stops.
 const BOOK_WAITS: u32 = 60;
-const BOOK_WAIT: Duration = Duration::from_millis(500);
+const SERVER_WAITS: u32 = 10;
+const WAIT: Duration = Duration::from_millis(500);
 
-/// Whether a save wrote nothing because its book was closed or closed under it. A call that ran into its own time
-/// limit is not one: trying it again could take hours.
-fn book_was_closed(o: &SaveOutcome) -> bool {
-    matches!(o, SaveOutcome::NotSaved { reason }
-        if reason == "book-unavailable" || (eds::is_transient(reason) && reason != "timeout"))
+/// How many failed cards the result names.
+const NAMED: usize = 5;
+/// A longer name is cut in the result.
+const NAME_CHARS: usize = 40;
+
+/// What the answer to one card leads to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum After {
+    Stored,
+    Failed,
+    /// Send it again in a moment.
+    Wait,
+    /// The server refused it, perhaps for its UID: send it under its plain one.
+    Rename,
+    /// The book or its server is gone: end the import with this card not imported.
+    Lost,
+}
+
+/// `waits` is how often this card was sent again already, `can_rename` whether a plain UID is left to try.
+fn after_save(o: &SaveOutcome, waits: u32, can_rename: bool) -> After {
+    let wait = |limit| {
+        if waits < limit {
+            After::Wait
+        } else {
+            After::Lost
+        }
+    };
+    match o {
+        SaveOutcome::Saved { .. } | SaveOutcome::WaitingToSync { .. } => After::Stored,
+        // The call ran into its own long time limit, and the next card would too.
+        SaveOutcome::NotSaved { reason } if reason == "timeout" => After::Lost,
+        SaveOutcome::NotSaved { reason }
+            if reason == "book-unavailable" || eds::is_transient(reason) =>
+        {
+            wait(BOOK_WAITS)
+        }
+        SaveOutcome::NotSaved { reason } if eds::is_unreachable(reason) => wait(SERVER_WAITS),
+        SaveOutcome::NotSaved { reason } if can_rename && eds::is_refusal_code(reason) => {
+            After::Rename
+        }
+        SaveOutcome::RefusedByServer {
+            local_copy_removed: true,
+            ..
+        } if can_rename => After::Rename,
+        _ => After::Failed,
+    }
+}
+
+/// The first names, separated by commas, and how many more there are.
+fn first_names(names: &[String]) -> (String, usize) {
+    let short = |n: &String| match n.char_indices().nth(NAME_CHARS) {
+        Some((cut, _)) => format!("{}…", n[..cut].trim_end()),
+        None => n.clone(),
+    };
+    let shown: Vec<_> = names.iter().take(NAMED).map(short).collect();
+    (shown.join(", "), names.len().saturating_sub(NAMED))
+}
+
+impl Import {
+    /// Counts the card at hand as one that could not be saved, and keeps its name.
+    fn fail(&mut self, order: crate::settings::NameOrder) {
+        self.counts.failed += 1;
+        let card = Card::parse(&self.parsed.cards[self.next].text);
+        self.failed
+            .push(crate::names::display_name(card.contact(), order));
+    }
 }
 
 impl App {
@@ -169,6 +246,8 @@ impl App {
                     next: 0,
                     replacing: false,
                     counts: Counts::default(),
+                    failed: Vec::new(),
+                    renamed: None,
                     backup: None,
                     kept: None,
                     waits: 0,
@@ -199,29 +278,39 @@ impl App {
                 let Some(imp) = &mut self.import else {
                     return Task::none();
                 };
-                if book_was_closed(&o) && imp.waits < BOOK_WAITS {
-                    imp.waits += 1;
-                    return Task::future(async {
-                        tokio::time::sleep(BOOK_WAIT).await;
-                        cosmic::Action::App(Message::Import(ImportMsg::Again))
-                    });
-                }
-                // A book that stayed closed is not waited for again until it takes a card.
-                if !book_was_closed(&o) {
-                    imp.waits = 0;
-                }
-                match o {
-                    SaveOutcome::Saved { .. } | SaveOutcome::WaitingToSync { .. } => {
-                        if imp.replacing {
-                            imp.counts.updated += 1;
-                        } else {
-                            imp.counts.added += 1;
-                        }
+                let card = &imp.parsed.cards[imp.next];
+                let can_rename = !imp.replacing
+                    && imp.renamed != Some(imp.next)
+                    && import::plain_uid(&card.uid).is_some();
+                match after_save(&o, imp.waits, can_rename) {
+                    After::Wait => {
+                        imp.waits += 1;
+                        return Task::future(async {
+                            tokio::time::sleep(WAIT).await;
+                            cosmic::Action::App(Message::Import(ImportMsg::Again))
+                        });
                     }
-                    _ => imp.counts.failed += 1,
+                    After::Lost => return self.end_import(End::Lost),
+                    After::Rename => {
+                        imp.renamed = Some(imp.next);
+                        return self.import_next();
+                    }
+                    After::Stored if imp.replacing => imp.counts.updated += 1,
+                    After::Stored => imp.counts.added += 1,
+                    After::Failed => imp.fail(self.state.config.name_order),
                 }
+                imp.waits = 0;
                 imp.next += 1;
                 return self.import_next();
+            }
+            ImportMsg::Resume => {
+                if let Some(imp) = &mut self.import
+                    && imp.stage == Stage::Done(End::Lost)
+                {
+                    imp.stage = Stage::Running { stopping: false };
+                    imp.waits = 0;
+                    return Task::batch([self.import_next(), focus_primary()]);
+                }
             }
             ImportMsg::Again => return self.import_next(),
             ImportMsg::Stop => {
@@ -247,8 +336,22 @@ impl App {
         let parsed = imp.parsed.clone();
         let book = imp.books[imp.book].clone();
         while let Some(card) = parsed.cards.get(imp.next).filter(|_| !stopping) {
-            let id = ContactId::new(&book, &card.uid);
-            let existing = self.state.directory().get(&id).map(|e| e.card());
+            let own = |uid: &str| {
+                self.state
+                    .directory()
+                    .get(&ContactId::new(&book, uid))
+                    .map(|e| e.card())
+            };
+            // An earlier import may have stored the card under its plain UID.
+            let plain = import::plain_uid(&card.uid);
+            let (existing, stored_plain) = match (own(&card.uid), plain.as_deref().and_then(own)) {
+                (None, Some(c)) => (Some(c), true),
+                (c, _) => (c, false),
+            };
+            let renamed = plain
+                .filter(|_| stored_plain || imp.renamed == Some(imp.next))
+                .map(|uid| card.renamed(&uid));
+            let card = renamed.as_ref().unwrap_or(card);
             imp.replacing = existing.is_some();
             let save = match existing {
                 None => eds::Save {
@@ -271,7 +374,7 @@ impl App {
                     }
                     if imp.kept != Some(imp.next) {
                         if keep_replaced(&mut imp.backup, &self.ed.dir, &text).is_err() {
-                            imp.counts.failed += 1;
+                            imp.fail(self.state.config.name_order);
                             imp.next += 1;
                             continue;
                         }
@@ -288,16 +391,27 @@ impl App {
             let rx = self.eds.save(save);
             return await_save(rx, |o| Message::Import(ImportMsg::Saved(o)));
         }
+        self.end_import(if stopping {
+            End::Stopped
+        } else {
+            End::Finished
+        })
+    }
+
+    fn end_import(&mut self, end: End) -> Task<Message> {
+        let Some(imp) = &mut self.import else {
+            return Task::none();
+        };
         let c = imp.counts;
         eprintln!(
-            "{} import: added {} replaced {} skipped {} failed {}",
+            "{} import: {end:?} added {} replaced {} skipped {} failed {}",
             crate::clock(),
             c.added,
             c.updated,
             c.skipped,
             c.failed
         );
-        imp.stage = Stage::Done { stopped: stopping };
+        imp.stage = Stage::Done(end);
         focus_primary()
     }
 
@@ -323,7 +437,8 @@ impl App {
         let stage = match i.stage {
             Stage::Confirm => "confirm",
             Stage::Running { .. } => "running",
-            Stage::Done { .. } => "done",
+            Stage::Done(End::Lost) => "lost",
+            Stage::Done(_) => "done",
         };
         format!(
             "import={stage} cards={} added={} replaced={} skipped={} failed={}",
@@ -355,10 +470,11 @@ impl App {
                     .cards
                     .iter()
                     .filter(|card| {
-                        self.state
-                            .directory()
-                            .get(&ContactId::new(book, &card.uid))
-                            .is_some()
+                        let has = |uid: &str| {
+                            let id = ContactId::new(book, uid);
+                            self.state.directory().get(&id).is_some()
+                        };
+                        has(&card.uid) || import::plain_uid(&card.uid).is_some_and(|u| has(&u))
                     })
                     .count();
                 let mut found = vec![fl!("import-found", count = total)];
@@ -429,36 +545,61 @@ impl App {
                     )
                     .into()
             }
-            Stage::Done { stopped } => {
-                let mut out = vec![fl!("import-added", count = c.added)];
-                for (n, line) in [
-                    (c.updated, fl!("import-updated", count = c.updated)),
-                    (c.skipped, fl!("import-skipped", count = c.skipped)),
-                    (c.failed, fl!("import-failed", count = c.failed)),
-                ] {
-                    if n > 0 {
-                        out.push(line);
-                    }
+            Stage::Done(end) => {
+                let mut out = Vec::new();
+                if end == End::Lost {
+                    out.push(fl!("import-lost", book = imp.names[imp.book].clone()));
                 }
-                if stopped && total > imp.next {
+                out.push(fl!("import-added", count = c.added));
+                if c.updated > 0 {
+                    out.push(fl!("import-updated", count = c.updated));
+                }
+                if c.skipped > 0 {
+                    out.push(fl!("import-skipped", count = c.skipped));
+                }
+                if c.failed > 0 {
+                    let (names, more) = first_names(&imp.failed);
+                    out.push(match more {
+                        0 => fl!("import-failed", count = c.failed, names = names),
+                        _ => fl!(
+                            "import-failed-more",
+                            count = c.failed,
+                            names = names,
+                            more = more
+                        ),
+                    });
+                }
+                if end != End::Finished && total > imp.next {
                     out.push(fl!("import-not-done", count = (total - imp.next)));
                 }
                 if let Some(p) = &imp.backup {
                     out.push(fl!("import-backup", file = home_short(p)));
                 }
-                widget::dialog()
-                    .title(if stopped {
-                        fl!("import-stopped-title")
-                    } else {
-                        fl!("import-done-title")
-                    })
-                    .control(lines(out))
-                    .primary_action(
-                        button::suggested(fl!("close"))
-                            .id(PRIMARY.clone())
-                            .on_press(msg(ImportMsg::Close)),
-                    )
-                    .into()
+                let title = match end {
+                    End::Finished => fl!("import-done-title"),
+                    End::Stopped | End::Lost => fl!("import-stopped-title"),
+                };
+                let dialog = widget::dialog().title(title).control(lines(out));
+                if end == End::Lost {
+                    dialog
+                        .primary_action(
+                            button::suggested(fl!("import-resume"))
+                                .id(PRIMARY.clone())
+                                .on_press(msg(ImportMsg::Resume)),
+                        )
+                        .secondary_action(
+                            button::standard(fl!("close")).on_press(msg(ImportMsg::Close)),
+                        )
+                        .into()
+                } else {
+                    dialog
+                        .primary_action(
+                            button::suggested(fl!("close"))
+                                .id(PRIMARY.clone())
+                                .on_press(msg(ImportMsg::Close)),
+                        )
+                        .into()
+                }
             }
         })
     }
@@ -548,16 +689,59 @@ async fn choose_path() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    const REFUSED: &str =
+        "org.gtk.GDBus.UnmappedGError.Quark._e_2dsoup_2dsession_2derror_2dquark.Code400";
+    const NO_SERVER: &str = "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code39";
+
     #[test]
-    fn only_a_closed_book_is_waited_for() {
-        let not_saved = |r: &str| SaveOutcome::NotSaved { reason: r.into() };
-        assert!(book_was_closed(&not_saved("book-unavailable")));
-        assert!(book_was_closed(&not_saved(
-            "org.freedesktop.DBus.Error.NoReply"
-        )));
-        assert!(!book_was_closed(&not_saved("timeout")));
-        assert!(!book_was_closed(&not_saved("not-written")));
-        assert!(!book_was_closed(&SaveOutcome::Interrupted));
+    fn a_book_or_server_that_goes_away_is_waited_for_and_then_ends_the_import() {
+        let after =
+            |r: &str, waits| after_save(&SaveOutcome::NotSaved { reason: r.into() }, waits, true);
+        assert_eq!(after("book-unavailable", 0), After::Wait);
+        assert_eq!(after("org.freedesktop.DBus.Error.NoReply", 59), After::Wait);
+        assert_eq!(after("book-unavailable", 60), After::Lost);
+        assert_eq!(after(NO_SERVER, 9), After::Wait);
+        assert_eq!(after(NO_SERVER, 10), After::Lost);
+        assert_eq!(after("timeout", 0), After::Lost);
+        assert_eq!(after("not-written", 0), After::Failed);
+        assert_eq!(
+            after_save(&SaveOutcome::Interrupted, 0, true),
+            After::Failed
+        );
+    }
+
+    #[test]
+    fn only_a_refused_card_is_tried_once_under_its_plain_uid() {
+        let refused = SaveOutcome::NotSaved {
+            reason: REFUSED.into(),
+        };
+        assert_eq!(after_save(&refused, 0, true), After::Rename);
+        assert_eq!(after_save(&refused, 0, false), After::Failed);
+        let kept = |local_copy_removed| SaveOutcome::RefusedByServer {
+            card: String::new(),
+            local_copy_removed,
+        };
+        assert_eq!(after_save(&kept(true), 0, true), After::Rename);
+        assert_eq!(
+            after_save(&kept(false), 0, true),
+            After::Failed,
+            "the refused card is still in the book, so a second one would be a copy"
+        );
+    }
+
+    #[test]
+    fn the_result_names_five_cards_and_counts_the_rest() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            first_names(&names(&["Ann", "Boris"])),
+            ("Ann, Boris".to_string(), 0)
+        );
+        assert_eq!(
+            first_names(&names(&["A", "B", "C", "D", "E", "F", "G"])),
+            ("A, B, C, D, E".to_string(), 2)
+        );
+        let long = "é".repeat(41);
+        assert_eq!(first_names(&[long]), (format!("{}…", "é".repeat(40)), 0));
     }
 
     #[test]

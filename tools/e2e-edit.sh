@@ -3,7 +3,7 @@
 # card back from the rig's server or book and checks which lines changed. Made-up people only.
 #
 #   tools/e2e-edit.sh [SCENE...]     scenes: edit new delete close quit draft conflict offline refused
-#                                      denied deleted import picture
+#                                      denied deleted import picture import-server
 #
 # BIN defaults to the debug build; SHOT_DIR keeps the screenshots (default target/shots).
 set -uo pipefail
@@ -80,8 +80,12 @@ export RIG_NAME_DAV=Family RIG_NAME_RO="Company directory" RIG_NAME_LOCKED=Alumn
 rig_start --local 20 --dav 12 --ro 3 --proxy --photos 3
 . <(grep -E '^RIG_' "$RIG/ports.env" | sed 's/^/export /')
 echo pass > "$RIG/proxy-mode"
-python3 -I "$GUI_REPO/tools/rig-proxy.py" "$RIG_PROXY_PORT" "$RIG_RADICALE_OPEN_PORT" "$RIG/proxy-mode" &
-GUI_PIDS+=($!)
+proxy_start() {
+    python3 -I "$GUI_REPO/tools/rig-proxy.py" "$RIG_PROXY_PORT" "$RIG_RADICALE_OPEN_PORT" "$RIG/proxy-mode" &
+    PROXY_PID=$!
+    GUI_PIDS+=("$PROXY_PID")
+}
+proxy_start
 vd_start 1080x720
 
 # ---- edit: change one field, everything else stays byte for byte
@@ -547,6 +551,64 @@ PY
     expect 'edit=none notice=none drafts=0' "the removal saves" 25
     card $BOOK $UID7 > "$WORK/after2.vcf"
     check "the card has no picture again" bash -c "! grep -q '^PHOTO' '$WORK/after2.vcf'"
+    stop_app
+fi
+
+# ---- import-server: identifiers a server refuses, cards it refuses, and a server that goes away in the middle
+if want import-server; then
+    VCF=$WORK/server.vcf
+    vcard_with() { printf '%s\r\n' BEGIN:VCARD VERSION:3.0 "UID:$1" "FN:$2" "EMAIL:$3@example.test" END:VCARD; }
+    # import_to_family TABS: opens the file, picks Family, above the chosen book, and starts. TABS lead back to Import.
+    import_to_family() {
+        LOG=$WORK/app-$RANDOM.log
+        app_start "$LOG" CONTACTS_TEST_IMPORT="$VCF" --
+        wait_state "$LOG" 'view=rows' 40 || bad "the list never showed"
+        sleep 1
+        vdesk sh wtype -M ctrl -M shift -k i -m shift -m ctrl > /dev/null; sleep 0.8
+        expect 'import=confirm' "the file is read"
+        for _ in 1 2 3; do chord shift Tab; done # Cancel, Personal, Family
+        keys Return
+        tab "$1"
+        keys Return
+    }
+    { vcard_with urn:uuid:5f1c2a00-1111 "Colette Marchetti" colette; vcard_with 'left\,right' "Osric Pemberton" osric
+      vcard_with plain-1 "Wilma Thornfield" wilma; } > "$VCF"
+    n0=$(count_cards rig-dav)
+    import_to_family 3
+    expect 'import=done cards=3 added=3 replaced=0 skipped=0 failed=0' "a server takes cards whose identifiers it refuses as they are" 40
+    check "the server's book has three more" test "$(count_cards rig-dav)" = "$((n0 + 3))"
+    check "a refused identifier lost only what the server refuses" test -n "$(card rig-dav 5f1c2a00-1111)"
+    check "an identifier that was not refused is kept" test -n "$(card rig-dav plain-1)"
+    stop_app
+    import_to_family 5 # past the two choices for cards already there
+    expect 'import=done cards=3 added=0 replaced=0 skipped=3 failed=0' "importing again finds all three" 40
+    stop_app
+
+    i=0
+    for n in "Ada Winslow" "Bruno Castellan" "Cleo Marchbanks" "Dorian Achterberg" "Edda Ravnsborg" "Felix Oduya" "Gwen Tarrant"; do
+        i=$((i + 1)); vcard_with "refused-$i" "$n" "refused$i"
+    done > "$VCF"
+    echo refuse > "$RIG/proxy-mode"
+    import_to_family 3
+    expect 'import=done cards=7 added=0 replaced=0 skipped=0 failed=7' "refused cards are counted" 60
+    shotn 24-import-refused
+    stop_app
+    echo pass > "$RIG/proxy-mode"
+
+    for i in $(seq 400); do vcard_with "many-$i" "Person Number$i" "many$i"; done > "$VCF"
+    n0=$(count_cards rig-dav)
+    import_to_family 3
+    for _ in $(seq 100); do grep -Eq 'import=running .*added=[1-9]' "$LOG" && break; sleep 0.05; done
+    kill "$PROXY_PID"
+    expect 'import=lost cards=400 .*failed=0' "the import stops when the server is gone" 40
+    added=$(grep ' state ' "$LOG" | tail -1 | grep -o 'added=[0-9]*' | cut -d= -f2)
+    check "it stopped part way ($added of 400)" test "$added" -gt 0 -a "$added" -lt 400
+    shotn 25-import-lost
+    proxy_start
+    sleep 1
+    keys Return
+    expect 'import=done cards=400 added=400 replaced=0 skipped=0 failed=0' "Try again adds the rest" 90
+    check "the server's book has all 400" test "$(count_cards rig-dav)" = "$((n0 + 400))"
     stop_app
 fi
 

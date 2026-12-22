@@ -106,6 +106,9 @@ least one contact has it.
 Press Delete, or the **Delete** button on a card. The contact disappears and a message offers **Undo** for 10 seconds.
 After that it is deleted from the address book. A server book has to be online for this.
 
+If you quit before the 10 seconds are over, the contact is deleted right away, without a window. A server that does not
+answer within a minute keeps the contact.
+
 Ctrl+Z undoes a saved edit or a new contact, and Ctrl+Shift+Z redoes it. This covers the last 20 made while the app
 has been open. It will not overwrite a change made to the contact since.
 
@@ -141,9 +144,14 @@ and choose **Replace**.
 
 A card without an identifier counts as new, so importing such a file twice adds its contacts twice.
 
-If the result says that some contacts could not be saved, and the contacts in the file have identifiers, import it again
-and choose **Keep what is there** to add only the missing ones. Some servers refuse a contact whose identifier holds a colon or a comma; such a contact can go into a
-book on this computer.
+The result says how many contacts were added and names the first few that could not be saved. If the contacts in the file
+have identifiers, import it again and choose **Keep what is there** to add only the missing ones.
+
+If the address book cannot be reached, the import stops and says how many contacts went in. **Try again** goes on with
+the rest.
+
+Some servers refuse a contact whose identifier holds a colon or a comma. The contact is then saved there under a changed
+identifier, and importing the same file again still finds it.
 
 A card that is cut off, or has no name, company, phone, email or postal address, is not imported. The dialog counts these.
 
