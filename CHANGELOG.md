@@ -1,0 +1,14 @@
+# Contacts changelog
+
+## 0.2.0 (2026-12-22)
+
+- Add, edit and delete contacts, with pictures and groups, and undo.
+- Unsaved changes are kept as drafts, also when a save is refused or the contact changed elsewhere.
+- Import vCard files, and export or copy a contact as a vCard.
+- A new layout for the list and the card, and panes that can be resized.
+- An Accounts entry opens Online Accounts.
+- A list of keyboard shortcuts and an About page in the View menu.
+
+## 0.1.0 (2026-12-19)
+
+- First release. Shows and searches the contacts in your online accounts and on your computer, without changing them.
