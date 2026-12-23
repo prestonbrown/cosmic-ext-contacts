@@ -1,0 +1,307 @@
+//! Account health against the private EDS and a fake Online Accounts (`tools/test-eds.sh test`).
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::Rig;
+use eds_calendar::Config;
+use eds_calendar::health::{self, Account, State, Watch};
+use zbus::blocking::{Connection, connection};
+use zbus::zvariant::OwnedObjectPath;
+
+/// Waits for a report whose one account is in `want`.
+fn reaches(watch: &Watch, want: impl Fn(&State) -> bool) -> Account {
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut last = None;
+    while Instant::now() < end {
+        if let Ok(accounts) = watch.reports().try_recv() {
+            if accounts.len() == 1 && want(&accounts[0].state) {
+                return accounts[0].clone();
+            }
+            last = Some(accounts);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("not reached; the last report was {last:?}");
+}
+
+fn config(rig: &Rig) -> Config {
+    Config {
+        bus_address: Some(rig.bus.clone()),
+        call_timeout: Duration::from_secs(30),
+        ..Config::default()
+    }
+}
+
+/// Has the registry announce that `uid` could not sign in, as a failed fetch does.
+fn announce(conn: &Connection, uid: &str, reason: &str, message: &str) {
+    let manager = zbus::blocking::Proxy::new(
+        conn,
+        "org.gnome.evolution.dataserver.Sources5",
+        "/org/gnome/evolution/dataserver/SourceManager",
+        "org.freedesktop.DBus.ObjectManager",
+    )
+    .unwrap();
+    type Objects = std::collections::HashMap<
+        OwnedObjectPath,
+        std::collections::HashMap<
+            String,
+            std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+        >,
+    >;
+    let objects: Objects = manager.call("GetManagedObjects", &()).unwrap();
+    let path = objects
+        .iter()
+        .find(|(_, i)| {
+            i.get("org.gnome.evolution.dataserver.Source")
+                .and_then(|p| p.get("UID"))
+                .is_some_and(|v| <&str>::try_from(v).is_ok_and(|v| v == uid))
+        })
+        .map(|(p, _)| p.clone())
+        .expect("the source is listed");
+    zbus::blocking::Proxy::new(
+        conn,
+        "org.gnome.evolution.dataserver.Sources5",
+        path,
+        "org.gnome.evolution.dataserver.Source",
+    )
+    .unwrap()
+    .call_method(
+        "InvokeCredentialsRequired",
+        &(reason, "", "", "org.example.Error", message),
+    )
+    .unwrap();
+}
+
+#[test]
+fn signing_out_and_in_again_is_reported_while_watching() {
+    let rig = Rig::with_account();
+    let watch = health::watch(&config(&rig));
+    let account = reaches(&watch, |s| *s == State::Fine);
+    assert_eq!(account.uid, "rig-acct");
+    assert_eq!(account.provider, "Google");
+
+    rig.set_attention(true);
+    reaches(&watch, |s| *s == State::NeedsSignIn);
+    rig.set_attention(false);
+    reaches(&watch, |s| *s == State::Fine);
+}
+
+#[test]
+fn an_announced_failure_is_reported_with_its_words_until_forgotten() {
+    let rig = Rig::with_account();
+    let watch = health::watch(&config(&rig));
+    reaches(&watch, |s| *s == State::Fine);
+    let conn = connection::Builder::address(rig.bus.as_str())
+        .unwrap()
+        .build()
+        .unwrap();
+    announce(
+        &conn,
+        "rig-chores",
+        "error",
+        "No credentials found in the keyring",
+    );
+    reaches(&watch, |s| {
+        *s == State::Error("No credentials found in the keyring".into())
+    });
+    watch.forget();
+    reaches(&watch, |s| *s == State::Fine);
+}
+
+#[test]
+fn without_online_accounts_the_accounts_are_still_reported() {
+    let rig = Rig::start();
+    let watch = health::watch(&config(&rig));
+    // The seeded account holds no Online Accounts section here, so it has no provider.
+    let account = reaches(&watch, |s| *s == State::Fine);
+    assert_eq!(account.provider, "");
+}
+
+/// Fails when any report within `time` has an account in another state than `want`.
+fn stays(watch: &Watch, time: Duration, want: &State) {
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        if let Ok(accounts) = watch.reports().try_recv() {
+            assert!(accounts.iter().all(|a| a.state == *want), "{accounts:?}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Adds a CalDAV calendar "rig-remote" to the account. Nothing listens on port 1 of this computer.
+fn write_refusing_calendar(rig: &Rig) {
+    std::fs::write(
+        rig.dir.join("config/evolution/sources/rig-remote.source"),
+        "[Data Source]\nDisplayName=Remote\nParent=rig-acct\nEnabled=true\n\n[Calendar]\nBackendName=caldav\n\n\
+         [Authentication]\nHost=127.0.0.1\nPort=1\nMethod=none\nUser=river\n\n[Security]\nMethod=none\n\n[WebDAV Backend]\nResourcePath=/cal/\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_calendar_whose_server_refuses_the_connection_makes_the_account_unreachable() {
+    let rig = Rig::start();
+    write_refusing_calendar(&rig);
+    let watch = health::watch(&config(&rig));
+    reaches(&watch, |s| *s == State::Fine);
+    let client = rig.client();
+    let end = Instant::now() + Duration::from_secs(20);
+    let remote = loop {
+        if let Some(s) = client
+            .sources()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.uid == "rig-remote")
+        {
+            break s;
+        }
+        assert!(Instant::now() < end, "the new source was not listed");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let _ = client.refresh(&remote);
+    reaches(&watch, |s| *s == State::Unreachable);
+}
+
+/// Stands in for an open calendar: the property that names its source.
+struct Backend;
+
+#[zbus::interface(name = "org.gnome.evolution.dataserver.Calendar")]
+impl Backend {
+    #[zbus(property)]
+    fn cache_dir(&self) -> String {
+        "/nowhere/evolution/calendar/rig-work".into()
+    }
+}
+
+#[test]
+fn a_calendars_error_signal_counts_for_its_account() {
+    let rig = Rig::start();
+    let watch = health::watch(&config(&rig));
+    reaches(&watch, |s| *s == State::Fine);
+    let conn = connection::Builder::address(rig.bus.as_str())
+        .unwrap()
+        .serve_at("/org/example/Calendar", Backend)
+        .unwrap()
+        .build()
+        .unwrap();
+    conn.emit_signal(
+        None::<&str>,
+        "/org/example/Calendar",
+        "org.gnome.evolution.dataserver.Calendar",
+        "Error",
+        &"Server said 500",
+    )
+    .unwrap();
+    reaches(&watch, |s| *s == State::Error("Server said 500".into()));
+}
+
+/// Opens the calendar and has it fetched. It stays open as long as the connection does.
+fn hold_open(rig: &Rig, uid: &str) -> Connection {
+    let conn = connection::Builder::address(rig.bus.as_str())
+        .unwrap()
+        .build()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    let (path, name): (String, String) = loop {
+        let opened = conn.call_method(
+            Some("org.gnome.evolution.dataserver.Calendar8"),
+            "/org/gnome/evolution/dataserver/CalendarFactory",
+            Some("org.gnome.evolution.dataserver.CalendarFactory"),
+            "OpenCalendar",
+            &uid,
+        );
+        match opened {
+            Ok(m) => break m.body().deserialize().unwrap(),
+            Err(e) => assert!(Instant::now() < end, "not opened: {e}"),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    for method in ["Open", "Refresh"] {
+        conn.call_method(
+            Some(name.as_str()),
+            path.as_str(),
+            Some("org.gnome.evolution.dataserver.Calendar"),
+            method,
+            &(),
+        )
+        .unwrap();
+    }
+    conn
+}
+
+#[test]
+fn a_watcher_that_starts_late_agrees_with_one_that_was_there() {
+    let rig = Rig::start();
+    write_refusing_calendar(&rig);
+    let early = health::watch(&config(&rig));
+    reaches(&early, |s| *s == State::Fine);
+    let _open = hold_open(&rig, "rig-remote");
+    reaches(&early, |s| *s == State::Unreachable);
+    let late = health::watch(&config(&rig));
+    let first = late.reports().recv_blocking().unwrap();
+    assert_eq!(first[0].state, State::Unreachable);
+    stays(&late, Duration::from_secs(12), &State::Unreachable);
+}
+
+#[test]
+fn online_accounts_going_away_does_not_end_a_sign_out() {
+    let rig = Rig::with_account();
+    let watch = health::watch(&config(&rig));
+    reaches(&watch, |s| *s == State::Fine);
+    rig.set_attention(true);
+    reaches(&watch, |s| *s == State::NeedsSignIn);
+    let pid = std::fs::read_to_string(rig.dir.join("pids/fake-goa")).unwrap();
+    let killed = std::process::Command::new("kill")
+        .arg(pid.trim())
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    stays(&watch, Duration::from_secs(5), &State::NeedsSignIn);
+}
+
+/// Stands in for NetworkManager on the rig's own bus.
+struct Network(u32);
+
+#[zbus::interface(name = "org.freedesktop.NetworkManager")]
+impl Network {
+    #[zbus(property)]
+    fn state(&self) -> u32 {
+        self.0
+    }
+}
+
+#[test]
+fn the_network_coming_and_going_is_followed() {
+    let rig = Rig::with_account();
+    let conn = connection::Builder::address(rig.bus.as_str())
+        .unwrap()
+        .serve_at("/org/freedesktop/NetworkManager", Network(20))
+        .unwrap()
+        .name("org.freedesktop.NetworkManager")
+        .unwrap()
+        .build()
+        .unwrap();
+    // SAFETY: the rig tests run one at a time, and no other thread of this one reads the environment now.
+    unsafe { std::env::set_var("DBUS_SYSTEM_BUS_ADDRESS", &rig.bus) };
+    let watch = health::watch(&config(&rig));
+    reaches(&watch, |s| *s == State::Unreachable);
+    let say = |state: u32| {
+        conn.emit_signal(
+            None::<&str>,
+            "/org/freedesktop/NetworkManager",
+            "org.freedesktop.NetworkManager",
+            "StateChanged",
+            &state,
+        )
+        .unwrap();
+    };
+    say(70);
+    reaches(&watch, |s| *s == State::Fine);
+    say(10);
+    reaches(&watch, |s| *s == State::Unreachable);
+    // Without NetworkManager nothing says there is no network.
+    conn.release_name("org.freedesktop.NetworkManager").unwrap();
+    reaches(&watch, |s| *s == State::Fine);
+}

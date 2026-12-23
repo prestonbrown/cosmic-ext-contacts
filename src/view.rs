@@ -11,6 +11,7 @@ use cosmic::widget::menu::{Item, ItemHeight, ItemWidth, KeyBind};
 use cosmic::widget::{self, button, column, container, icon, mouse_area, row, text};
 use cosmic::{Element, theme};
 use eds::{Status, Unavailable};
+use eds_calendar::sign_in::Lists;
 
 use crate::actions::Launch;
 use crate::app::{App, CARD_PHOTO, MenuAction, Message, ROW_PHOTO};
@@ -420,6 +421,7 @@ fn sidebar(app: &App, width: f32) -> Element<'_, Message> {
         col = col.push(section_heading(fl!("nav-books")));
     }
     for b in books {
+        let link = st.sign_in_link(&b.book.uid);
         let trailing = match b.book.status {
             Status::NeedsSignIn => Trailing::Warning("dialog-warning-symbolic"),
             Status::Error => Trailing::Warning("dialog-error-symbolic"),
@@ -441,6 +443,13 @@ fn sidebar(app: &App, width: f32) -> Element<'_, Message> {
             nav,
             Some(app.keybinds_ref()),
         ));
+        if link {
+            col =
+                col.push(
+                    container(button::link(fl!("sign-in")).on_press(Message::OpenAccounts))
+                        .padding([0, sp.space_xs, sp.space_xxs, sp.space_l]),
+                );
+        }
     }
     if !st.groups().is_empty() {
         col = col.push(section_heading(fl!("nav-groups")));
@@ -509,21 +518,24 @@ fn section_heading<'a>(label: String) -> Element<'a, Message> {
 fn banners(app: &App) -> Vec<Element<'_, Message>> {
     let st = &app.state;
     let mut out = Vec::new();
-    // A book with nothing in it that needs a sign-in says so in the empty state instead.
+    // With nothing but signed-out books in scope, the empty state says so instead.
     let in_empty_scope = st.list_view() == ListView::EmptyScope;
-    for b in st.sign_in_books() {
+    for n in st.sign_in_bars() {
         if in_empty_scope {
-            continue;
+            break;
         }
-        let account = account_name(&b.book);
-        let text = if st.book_count(&b.book.uid) > 0 {
-            fl!("sign-in-banner", account = account)
-        } else {
-            fl!("sign-in-banner-empty", account = account)
+        let stale = match n.what {
+            Lists::Missing => fl!("account-contacts-missing"),
+            Lists::Saved | Lists::None => fl!("account-contacts-saved"),
         };
-        out.push(banner(
-            text,
-            Some((fl!("sign-in-open"), Message::OpenAccounts)),
+        let message = format!(
+            "{} {stale}",
+            fl!("account-signed-out", name = n.name.as_str())
+        );
+        out.push(banner_with(
+            message,
+            Some((fl!("sign-in"), Message::OpenAccounts)),
+            Some((fl!("close"), Message::CloseSignIn(n.uid))),
         ));
     }
     if !st.failed_books().is_empty() && st.list_view() != ListView::BookFailed {
@@ -580,7 +592,7 @@ fn message(app: &App) -> Option<Element<'static, Message>> {
             "dialog-warning-symbolic",
             fl!("empty-sign-in"),
             fl!("empty-sign-in-body"),
-            Some((fl!("sign-in-open"), Message::OpenAccounts)).filter(|_| app.accounts_installed()),
+            Some((fl!("sign-in"), Message::OpenAccounts)).filter(|_| app.accounts_installed()),
         ),
         ListView::EmptyScope => placeholder(
             "system-users-symbolic",
@@ -653,14 +665,6 @@ fn message_pane(app: &App) -> Element<'_, Message> {
     }
     col.push(message(app).expect("there is a message when there are no rows"))
         .into()
-}
-
-fn account_name(b: &eds::Book) -> String {
-    if b.account.is_empty() {
-        b.name.clone()
-    } else {
-        b.account.clone()
-    }
 }
 
 fn unavailable_text(u: Unavailable) -> String {

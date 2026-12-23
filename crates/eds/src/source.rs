@@ -21,6 +21,9 @@ pub struct BookSource {
     pub uid: String,
     pub name: String,
     pub account: String,
+    /// The UID of the source at the top of the book's parents that is no built-in template: the account's,
+    /// or the book's own.
+    pub account_uid: String,
     pub status: String,
     /// True when the book or one of its parents waits for a new sign-in.
     pub needs_sign_in: bool,
@@ -97,6 +100,7 @@ pub fn address_books(sources: &[RawSource]) -> Vec<BookSource> {
                 .unwrap_or(&s.uid)
                 .to_string(),
             account,
+            account_uid: account_source.map_or(&s.uid, |a| &a.uid).clone(),
             status: s.status.clone(),
             needs_sign_in,
             backend: key_value(&s.data, "Address Book", "BackendName")
@@ -163,6 +167,7 @@ mod tests {
         assert_eq!(books.len(), 1);
         assert_eq!(books[0].name, "Personal");
         assert_eq!(books[0].account, "ana@example.test");
+        assert_eq!(books[0].account_uid, "acct");
     }
 
     #[test]
@@ -179,7 +184,9 @@ mod tests {
                 "",
             ),
         ];
-        assert_eq!(address_books(&sources)[0].account, "");
+        let books = address_books(&sources);
+        assert_eq!(books[0].account, "");
+        assert_eq!(books[0].account_uid, "system-address-book");
     }
 
     #[test]

@@ -1,0 +1,66 @@
+//! Calendars and task lists from Evolution Data Server (EDS) over D-Bus.
+//!
+//! - [`source`]: the registry's sources as [`Source`]s with colors, enabled state and account.
+//! - [`Client`]: a blocking connection that lists sources and reads one calendar's events for a time
+//!   range, recurrences expanded ([`recur`]).
+//! - [`start`]: a worker thread around a `Client` for a UI: send [`Request`]s, read [`Reply`]s.
+//!
+//! Task lists (VTODO) are sources of [`Kind::TaskList`]; their tasks travel as whole VTODO texts ([`todo`]),
+//! read with [`Client::read_tasks`] and written with [`Client::create_task`], [`Client::modify_task`] and
+//! [`Client::remove_task`]. Task lists themselves are created, renamed, recolored and removed through the
+//! registry ([`Client::create_task_list`] and friends).
+//!
+//! Whether each online account works is followed by [`health`].
+//!
+//! Events are written with [`Client::create_event`], [`Client::modify_event`] and [`Client::remove_event`]
+//! (see [`write`]); [`Request::Watch`] reports changes other programs make.
+
+mod accounts;
+pub mod alerts;
+mod client;
+pub mod clock;
+mod gate;
+pub mod health;
+pub mod ical;
+pub mod invite;
+mod lists;
+mod log;
+pub mod recur;
+#[cfg(feature = "rig")]
+pub mod rig;
+pub mod sign_in;
+pub mod source;
+pub mod split;
+pub mod text;
+pub mod todo;
+mod watch;
+mod winzones;
+mod worker;
+pub mod write;
+
+pub use accounts::{ACCOUNTS_INSTALL_COMMAND, online_accounts_installed, open_online_accounts};
+pub use async_channel::Receiver;
+pub use chrono_tz::Tz;
+pub use client::{CalendarRead, Client, Error, Modified, Removed, Saved};
+pub use ical::{Event, Person, Reply as Answer, Status};
+pub use log::{LogSink, clock, discard};
+pub use source::{Kind, RawSource, Source};
+pub use todo::{RawTodo, TaskRead};
+pub use worker::{
+    Config, EventsReply, Handle, Op, Reply, Request, Requester, read_all_tasks, start,
+};
+pub use write::{Draft, Repeat, Scope};
+
+/// The computer's time zone: `TZ` when it names a zone, else the system's, else UTC.
+pub fn local_zone() -> Tz {
+    let from_env = std::env::var("TZ")
+        .ok()
+        .and_then(|v| v.trim_start_matches(':').parse::<Tz>().ok());
+    from_env
+        .or_else(|| {
+            iana_time_zone::get_timezone()
+                .ok()
+                .and_then(|n| n.parse().ok())
+        })
+        .unwrap_or(Tz::UTC)
+}

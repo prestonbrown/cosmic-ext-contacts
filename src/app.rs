@@ -18,6 +18,7 @@ use cosmic::widget::toaster::{Toast, ToastId, Toasts};
 use cosmic::{Application, Element};
 use eds::Event;
 
+use crate::accounts;
 use crate::actions::{Handlers, Launch};
 use crate::card::{self, CardView};
 use crate::edit_app::{EditHost, EditMsg};
@@ -186,6 +187,10 @@ pub fn keybinds() -> HashMap<KeyBind, MenuAction> {
 #[derive(Clone, Debug)]
 pub enum Message {
     Eds(Vec<Event>),
+    /// Whether each online account works.
+    Accounts(Vec<eds_calendar::health::Account>),
+    /// Close on the bar of the account with this UID.
+    CloseSignIn(String),
     Photos(Vec<photos::Done>),
     Search(String),
     SearchClear,
@@ -275,6 +280,8 @@ pub struct App {
     big: Option<(ContactId, u32, widget::image::Handle)>,
     loader: Loader,
     pub(crate) eds: eds::Handle,
+    /// Runs for as long as the window does.
+    _account_watch: eds_calendar::health::Watch,
     handlers: Handlers,
     hover: Option<usize>,
     pub scroll_id: widget::Id,
@@ -681,6 +688,7 @@ impl Application for App {
             ..eds::Config::default()
         });
         *EVENTS.lock().expect("events lock") = Some(eds.events().clone());
+        let account_watch = accounts::watch();
         let loader = Loader::start(3);
         let mut app = App {
             core,
@@ -696,6 +704,7 @@ impl Application for App {
             big: None,
             loader,
             eds,
+            _account_watch: account_watch,
             handlers: Handlers::default(),
             hover: None,
             scroll_id: widget::Id::new("contact-list"),
@@ -886,6 +895,7 @@ impl Application for App {
                     Some((Message::Eds(batch), rx))
                 })
             }),
+            accounts::reports(),
             photos::results().map(Message::Photos),
             self.core
                 .watch_config::<Config>(crate::APP_ID)
@@ -1136,6 +1146,13 @@ impl App {
                 }
             }
             Message::CloseAccountsDialog => self.accounts_missing = false,
+            Message::Accounts(list) => {
+                if self.state.set_accounts(list) {
+                    log("an account works again");
+                    self.eds.refresh();
+                }
+            }
+            Message::CloseSignIn(uid) => self.state.close_sign_in(&uid),
             Message::Retry => self.eds.retry(),
             Message::Handlers(h) => self.handlers = h,
             Message::LoadingLabel => self.show_loading_label = true,

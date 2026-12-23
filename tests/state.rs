@@ -8,12 +8,15 @@ use cosmic_ext_contacts::list::{Line, ROW_H};
 use cosmic_ext_contacts::settings::{Config, SortBy};
 use cosmic_ext_contacts::state::{ListView, Nav, Service, State};
 use eds::{Book, CardBatch, Event, Status, Unavailable};
+use eds_calendar::health::{Account, State as Health};
+use eds_calendar::sign_in::Lists;
 
 fn book(uid: &str, name: &str, writable: bool, status: Status) -> Book {
     Book {
         uid: uid.into(),
         name: name.into(),
         account: String::new(),
+        account_uid: format!("acct-{uid}"),
         writable,
         status,
     }
@@ -979,4 +982,91 @@ fn a_saved_contact_that_has_not_arrived_yet_is_waited_for_not_called_gone() {
     assert!(!s.card_gone);
     s.apply_events([cards("p", vec![card("new", "New", "Person", "")])]);
     assert_eq!(s.selected(), Some(&id("p", "new")));
+}
+
+fn account(uid: &str, state: Health) -> Account {
+    Account {
+        uid: uid.into(),
+        name: "river@example.test".into(),
+        provider: "Google".into(),
+        state,
+    }
+}
+
+/// `loaded()` with books "p" and "w" in the one account "acct".
+fn with_account(state: Health) -> State {
+    let mut s = loaded();
+    let in_account = |uid: &str, name: &str, status| {
+        let mut b = book(uid, name, true, status);
+        b.account_uid = "acct".into();
+        b.account = "river@example.test".into();
+        Event::BookChanged(b)
+    };
+    s.apply_events([
+        in_account("p", "Personal", Status::Ready),
+        in_account("w", "Work", Status::Ready),
+    ]);
+    s.set_accounts(vec![account("acct", state)]);
+    s
+}
+
+fn statuses(s: &State) -> Vec<Status> {
+    s.books().iter().map(|b| b.book.status).collect()
+}
+
+#[test]
+fn a_signed_out_account_marks_its_books_and_has_one_bar() {
+    let mut s = with_account(Health::NeedsSignIn);
+    assert_eq!(statuses(&s), [Status::NeedsSignIn, Status::NeedsSignIn]);
+    let bars = s.sign_in_bars();
+    assert_eq!(bars.len(), 1);
+    assert_eq!(bars[0].name, "Google");
+    assert_eq!(bars[0].what, Lists::Saved);
+    assert_eq!(s.signed_out_account("w").as_deref(), Some("Google"));
+    // What the worker says of the book meanwhile does not clear the mark.
+    let mut b = book("p", "Personal", true, Status::Offline);
+    b.account_uid = "acct".into();
+    s.apply_events([Event::BookChanged(b)]);
+    assert_eq!(statuses(&s), [Status::NeedsSignIn, Status::NeedsSignIn]);
+    assert!(s.set_accounts(vec![account("acct", Health::Fine)]));
+    assert_eq!(statuses(&s), [Status::Offline, Status::Ready]);
+    assert!(s.sign_in_bars().is_empty());
+    assert_eq!(s.signed_out_account("w"), None);
+}
+
+#[test]
+fn the_sidebar_offers_sign_in_once_and_only_after_the_bar_is_closed() {
+    let mut s = with_account(Health::NeedsSignIn);
+    assert!(!s.sign_in_link("p") && !s.sign_in_link("w"));
+    assert!(s.bar_offers_sign_in("w"));
+    s.close_sign_in("acct");
+    assert!(s.sign_in_bars().is_empty());
+    assert!(s.sign_in_link("p"));
+    assert!(!s.sign_in_link("w"));
+    assert!(!s.bar_offers_sign_in("w"));
+}
+
+#[test]
+fn a_book_that_waits_for_credentials_while_connecting_is_not_signed_out() {
+    let mut s = with_account(Health::Fine);
+    let mut b = book("w", "Work", true, Status::NeedsSignIn);
+    b.account_uid = "acct".into();
+    s.apply_events([Event::BookChanged(b)]);
+    assert_eq!(statuses(&s), [Status::Ready, Status::Ready]);
+    assert!(s.sign_in_bars().is_empty());
+}
+
+#[test]
+fn a_book_of_no_reported_account_is_taken_at_the_workers_word() {
+    let mut s = loaded();
+    s.set_accounts(Vec::new());
+    s.apply_events([Event::BookChanged(book(
+        "w",
+        "Work",
+        false,
+        Status::NeedsSignIn,
+    ))]);
+    let bars = s.sign_in_bars();
+    assert_eq!(bars.len(), 1);
+    assert_eq!(bars[0].name, "Work");
 }

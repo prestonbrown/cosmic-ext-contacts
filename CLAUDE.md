@@ -3,6 +3,8 @@
 A contacts app for the COSMIC desktop, in Rust with libcosmic, over Evolution Data Server (EDS).
 
 - `docs/DESIGN.md`: what it does and why.
+- `vendor/eds-calendar`: a copy of code shared with other apps (account health and sign-in rules). Never edit it here;
+  see `vendor/README.md` and `tools/sync-shared.sh`.
 
 ## Build and check
 
@@ -12,6 +14,7 @@ cargo test --workspace
 cargo fmt --check
 cargo clippy --workspace --all-targets --all-features   # no new warnings
 tools/test-eds.sh test   # the EDS tests, about 80 s; `cargo test` does not run them
+tools/account-check.sh   # a fake account signed out and in under the release window
 tools/e2e-accounts.sh   # the Accounts entries in vdesk with a stub accounts tool; THEME=light for the light theme
 ```
 

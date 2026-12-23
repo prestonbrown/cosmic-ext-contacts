@@ -103,6 +103,7 @@ impl BookEntry {
             uid: self.src.uid.clone(),
             name: self.src.name.clone(),
             account: self.src.account.clone(),
+            account_uid: self.src.account_uid.clone(),
             writable: self.writable,
             status: self.status(),
         }
@@ -945,6 +946,7 @@ mod tests {
             uid: "u".into(),
             name: "n".into(),
             account: "".into(),
+            account_uid: "u".into(),
             status: "".into(),
             needs_sign_in: false,
             backend: "local".into(),

@@ -115,8 +115,19 @@ step is the app's.
 | No account | Not an error. The built-in book is called "This computer" and works at once |
 | No search results | "No matches in Book club", with a button to search all contacts |
 | Read-only book | Lock in the sidebar. The card has no Edit, and offers "Copy to another account" |
-| Account needs sign-in | A banner naming the account, with Open Online Accounts. Cached cards still show |
+| Account needs sign-in | See below |
 | EDS missing or not answering | "Contacts service isn't available", what to install, and Try again |
+
+**Accounts that need a sign-in.** `eds_calendar::health` (vendored, shared with other apps) reports each online account
+and `eds_calendar::sign_in` holds which bar shows and where "Sign in…" goes:
+
+- A warning sign marks each address book of the account. Its cached cards still show.
+- A bar over the list names the account: its contacts show the last saved copy, or are missing. It has "Sign in…",
+  which opens Online Accounts, and Close, which hides it until the account has worked again.
+- After Close, "Sign in…" is under the account's first book in the sidebar. It is never there beside the bar.
+- The edit form says that a change cannot reach the account. Saving is still allowed: a save that fails keeps the
+  draft. With a refused CardDAV password a save or delete fails after one to two minutes.
+- When an account works again the books are read again.
 
 Widgets to use, all present in the libcosmic checkout Sextant builds against: `nav_bar`, `menu`,
 `search_input`, `context_menu`, `context_drawer` (settings, import preview), `dialog`, `toaster` (a toast

@@ -1,0 +1,49 @@
+[package]
+name = "eds-calendar"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[features]
+# The tests that need the private EDS from tools/test-eds.sh. Run them with `tools/test-eds.sh test`.
+rig = []
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+chrono-tz = "0.10"
+zbus = "5"
+async-channel = "2"
+iana-time-zone = "0.1"
+
+[[test]]
+name = "rig"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_tasks"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_following"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_watch"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_undo"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_invite"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_series"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_health"
+required-features = ["rig"]

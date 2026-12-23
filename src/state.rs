@@ -1,11 +1,13 @@
 //! Everything the window shows, as plain data: books, contacts, scope, search, selection, the list and its scroll
 //! position, and the layout. No widgets and no threads; `app.rs` draws it and feeds it events.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use contacts_core::{Batch, Card, ContactId, Directory, Entry, Heading, Row, Scope, SortOrder};
 use eds::{Book, Event, Status, Unavailable};
+use eds_calendar::health::{Account, State as Health};
+use eds_calendar::sign_in::{Lists, Notice, SignIns};
 
 use crate::layout::{Layout, Pane, Zone};
 use crate::list::{Line, Lines, TypeAhead};
@@ -42,6 +44,8 @@ pub struct BookInfo {
     pub book: Book,
     /// The book's first load has finished.
     pub loaded: bool,
+    /// The status as the EDS worker reported it; `book.status` also weighs what is known of the account.
+    reported: Status,
 }
 
 /// What the list pane shows.
@@ -74,6 +78,9 @@ pub struct Outcome {
 pub struct State {
     dir: Directory,
     books: HashMap<String, BookInfo>,
+    /// The accounts as `eds_calendar::health` last reported them; None until it has.
+    health: Option<Vec<Account>>,
+    sign_ins: SignIns,
     pub service: Service,
     pub nav: Nav,
     pub query: String,
@@ -111,6 +118,8 @@ impl State {
         State {
             dir,
             books: HashMap::new(),
+            health: None,
+            sign_ins: SignIns::default(),
             service: Service::Starting,
             nav: Nav::All,
             query: String::new(),
@@ -272,6 +281,119 @@ impl State {
             .collect()
     }
 
+    /// Takes a report on the accounts. True when one works that did not, so the books are worth reading
+    /// again.
+    pub fn set_accounts(&mut self, list: Vec<Account>) -> bool {
+        self.health = Some(list);
+        self.weigh_accounts()
+    }
+
+    /// Marks the books of signed-out accounts, and only those. EDS has every book wait for credentials for a
+    /// moment while it connects, so for an account in the report only the report counts. A book whose account
+    /// is not in it, such as one added by itself, is taken at the worker's word.
+    fn weigh_accounts(&mut self) -> bool {
+        let Some(health) = &self.health else {
+            return false;
+        };
+        let mut all = health.clone();
+        let mut own: BTreeMap<&str, Account> = BTreeMap::new();
+        for info in self.books.values_mut() {
+            let book = &mut info.book;
+            let state = match health.iter().find(|a| a.uid == book.account_uid) {
+                Some(a) => {
+                    book.status = match info.reported {
+                        _ if a.state == Health::NeedsSignIn => Status::NeedsSignIn,
+                        Status::NeedsSignIn => Status::Ready,
+                        other => other,
+                    };
+                    continue;
+                }
+                None => match info.reported {
+                    Status::NeedsSignIn => Health::NeedsSignIn,
+                    Status::Ready => Health::Fine,
+                    _ => Health::Unreachable,
+                },
+            };
+            book.status = info.reported;
+            let name = if book.account.is_empty() {
+                &book.name
+            } else {
+                &book.account
+            };
+            let account = own.entry(&book.account_uid).or_insert_with(|| Account {
+                uid: book.account_uid.clone(),
+                name: name.clone(),
+                provider: String::new(),
+                state: state.clone(),
+            });
+            if state == Health::NeedsSignIn {
+                account.state = state;
+            }
+        }
+        all.extend(own.into_values());
+        self.sign_ins.set(all)
+    }
+
+    /// How the books of an account stand, over the books `of` picks; None when it has none of them.
+    fn lists_of(&self, account: &str, of: impl Fn(&str) -> bool) -> Option<Lists> {
+        let counts = self
+            .books
+            .values()
+            .filter(|b| b.book.account_uid == account && of(&b.book.uid))
+            .map(|b| self.book_count(&b.book.uid));
+        Some(Lists::of(counts)).filter(|l| *l != Lists::None)
+    }
+
+    /// The signed-out accounts with a bar over the list: those with a book in the current scope.
+    pub fn sign_in_bars(&self) -> Vec<Notice<Lists>> {
+        self.sign_ins.bars(|account| {
+            self.lists_of(account, |book| match &self.nav {
+                Nav::Book(uid) => uid == book,
+                _ => true,
+            })
+        })
+    }
+
+    pub fn close_sign_in(&mut self, account: &str) {
+        self.sign_ins.close(account);
+    }
+
+    /// Whether the sidebar offers "Sign in…" under this book: once per signed-out account, under the first
+    /// of its books, after the account's bar was closed.
+    pub fn sign_in_link(&self, book: &str) -> bool {
+        let Some(info) = self.books.get(book) else {
+            return false;
+        };
+        let account = &info.book.account_uid;
+        let bars = self.sign_ins.bars(|a| self.lists_of(a, |_| true));
+        self.sign_ins.link(account, &bars)
+            && self
+                .books()
+                .iter()
+                .find(|b| b.book.account_uid == *account)
+                .is_some_and(|b| b.book.uid == book)
+    }
+
+    /// Whether a bar over the list already offers "Sign in…" for the account of `book`. A narrow window has
+    /// the form in place of the list.
+    pub fn bar_offers_sign_in(&self, book: &str) -> bool {
+        self.layout != Layout::Narrow
+            && self.books.get(book).is_some_and(|b| {
+                self.sign_in_bars()
+                    .iter()
+                    .any(|n| n.uid == b.book.account_uid)
+            })
+    }
+
+    /// What to call the account of `book` when it is signed out.
+    pub fn signed_out_account(&self, book: &str) -> Option<String> {
+        let account = &self.books.get(book)?.book.account_uid;
+        self.sign_ins
+            .signed_out(|a| (a == account).then_some(()))
+            .pop()
+            .map(|n| n.name)
+    }
+
     pub fn sort_order(&self) -> SortOrder {
         self.dir.sort_order()
     }
@@ -318,8 +440,13 @@ impl State {
                 Event::Unavailable(u) => self.service = Service::Unavailable(u),
                 Event::BookFound(b) | Event::BookChanged(b) => {
                     let loaded = self.books.get(&b.uid).is_some_and(|i| i.loaded);
-                    self.books
-                        .insert(b.uid.clone(), BookInfo { book: b, loaded });
+                    let reported = b.status;
+                    let info = BookInfo {
+                        book: b,
+                        loaded,
+                        reported,
+                    };
+                    self.books.insert(info.book.uid.clone(), info);
                 }
                 Event::BookGone { uid } => {
                     self.books.remove(&uid);
@@ -361,6 +488,7 @@ impl State {
             }
         }
         self.recount();
+        self.weigh_accounts();
         if let Some(sel) = self.selected.clone()
             && self.dir.get(&sel).is_none()
         {

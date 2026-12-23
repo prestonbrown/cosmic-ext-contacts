@@ -1,0 +1,325 @@
+use super::*;
+
+fn raw(uid: &str, data: &str, status: &str) -> RawSource {
+    RawSource {
+        uid: uid.into(),
+        data: data.into(),
+        status: status.into(),
+    }
+}
+
+/// An Online Accounts account `acct` with a calendar `work` and a task list `tasks`, beside a local calendar.
+fn sources(work_status: &str) -> Vec<RawSource> {
+    vec![
+        raw(
+            "acct",
+            "[Data Source]\nDisplayName=river@example.test\n[Collection]\nBackendName=google\n[GNOME Online Accounts]\nAccountId=g1\n",
+            "",
+        ),
+        raw(
+            "work",
+            "[Data Source]\nDisplayName=Work\nParent=acct\n[Calendar]\nBackendName=caldav\n",
+            work_status,
+        ),
+        raw(
+            "tasks",
+            "[Data Source]\nDisplayName=Chores\nParent=acct\n[Task List]\nBackendName=gtasks\n",
+            "disconnected",
+        ),
+        raw(
+            "local",
+            "[Data Source]\nDisplayName=Personal\nParent=local-stub\n[Calendar]\nBackendName=local\n",
+            "",
+        ),
+        raw(
+            "local-stub",
+            "[Data Source]\nDisplayName=On This Computer\n",
+            "",
+        ),
+    ]
+}
+
+fn goa(attention: bool) -> Vec<Goa> {
+    vec![Goa {
+        id: "g1".into(),
+        provider: "Google".into(),
+        attention,
+    }]
+}
+
+/// The start of a test's clock; `at(n)` is n seconds later.
+struct Clock(Instant);
+
+impl Clock {
+    fn at(&self, seconds: u64) -> Instant {
+        self.0 + Duration::from_secs(seconds)
+    }
+}
+
+fn book() -> (Book, Clock) {
+    let clock = Clock(Instant::now());
+    let mut b = Book::default();
+    b.set_sources(sources("disconnected"), clock.at(0));
+    b.set_goa(goa(false), clock.at(0));
+    (b, clock)
+}
+
+/// The same sources in an account with its own password, which Online Accounts does not hold.
+fn password_book(work_status: &str) -> (Book, Clock) {
+    let clock = Clock(Instant::now());
+    let mut all = sources(work_status);
+    all[0].data = all[0]
+        .data
+        .replace("[GNOME Online Accounts]\nAccountId=g1\n", "");
+    let mut b = Book::default();
+    b.set_sources(all, clock.at(0));
+    (b, clock)
+}
+
+fn state(b: &Book, now: Instant) -> State {
+    b.accounts(now)[0].state.clone()
+}
+
+const NO_KEY: &str =
+    "Failed to obtain an access token for \"river\": No credentials found in the keyring";
+const REFUSED: &str = "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code39";
+const OTHER: &str = "org.example.Error";
+
+#[test]
+fn only_accounts_are_listed_and_a_disconnected_source_is_not_a_fault() {
+    let (b, t) = book();
+    let all = b.accounts(t.at(0));
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].uid, "acct");
+    assert_eq!(all[0].name, "river@example.test");
+    assert_eq!(all[0].provider, "Google");
+    assert_eq!(all[0].state, State::Fine);
+}
+
+#[test]
+fn attention_needed_means_signed_out_until_it_clears() {
+    let (mut b, t) = book();
+    b.error("work", NO_KEY, t.at(1));
+    b.set_goa(goa(true), t.at(1));
+    assert_eq!(state(&b, t.at(1)), State::NeedsSignIn);
+    // Signing in again drops what was announced while signed out.
+    b.set_goa(goa(false), t.at(2));
+    assert_eq!(state(&b, t.at(2)), State::Fine);
+}
+
+#[test]
+fn after_signing_in_a_source_eds_has_not_tried_again_is_given_a_minute() {
+    let (mut b, t) = book();
+    b.set_status("work", "awaiting-credentials", t.at(1));
+    b.credentials_required("work", "rejected", OTHER, "Unauthorized", t.at(1));
+    b.set_goa(goa(true), t.at(2));
+    b.set_goa(goa(false), t.at(10));
+    assert_eq!(state(&b, t.at(10)), State::Fine);
+    assert_eq!(state(&b, t.at(69)), State::Fine);
+    assert_eq!(state(&b, t.at(70)), State::NeedsSignIn);
+    b.set_status("work", "connecting", t.at(71));
+    b.set_status("work", "connected", t.at(72));
+    assert_eq!(state(&b, t.at(72)), State::Fine);
+}
+
+#[test]
+fn an_error_of_a_calendar_or_a_refresh_is_kept_with_its_words() {
+    let (mut b, t) = book();
+    b.error("work", "Server said 500", t.at(1));
+    assert_eq!(state(&b, t.at(1)), State::Error("Server said 500".into()));
+    let (mut b, t) = book();
+    b.credentials_required("tasks", "error", OTHER, NO_KEY, t.at(1));
+    assert_eq!(state(&b, t.at(1)), State::Error(NO_KEY.into()));
+}
+
+#[test]
+fn a_rejected_password_needs_a_sign_in_and_a_later_error_does_not_hide_it() {
+    let (mut b, t) = book();
+    b.credentials_required("work", "rejected", "", "", t.at(1));
+    b.error("work", "Authentication failed", t.at(1));
+    assert_eq!(state(&b, t.at(1)), State::NeedsSignIn);
+    // The next attempt has begun, and says nothing yet.
+    b.set_status("work", "connecting", t.at(2));
+    assert_eq!(state(&b, t.at(2)), State::NeedsSignIn);
+}
+
+#[test]
+fn a_password_that_is_asked_for_counts_once_the_wait_has_lasted() {
+    let (b, t) = password_book("awaiting-credentials");
+    assert_eq!(b.accounts(t.at(0))[0].provider, "");
+    assert_eq!(state(&b, t.at(9)), State::Fine);
+    assert_eq!(state(&b, t.at(10)), State::NeedsSignIn);
+
+    // EDS found the password itself.
+    let (mut b, t) = password_book("disconnected");
+    b.set_status("work", "awaiting-credentials", t.at(1));
+    b.set_status("work", "connecting", t.at(3));
+    b.set_status("work", "connected", t.at(4));
+    assert_eq!(state(&b, t.at(60)), State::Fine);
+}
+
+#[test]
+fn waiting_for_online_accounts_to_give_a_token_is_not_a_sign_out() {
+    let (mut b, t) = book();
+    b.set_status("work", "awaiting-credentials", t.at(1));
+    assert_eq!(state(&b, t.at(300)), State::Fine);
+}
+
+#[test]
+fn a_failed_token_request_is_an_error_though_the_source_still_waits() {
+    let (mut b, t) = book();
+    b.set_status("work", "awaiting-credentials", t.at(1));
+    b.credentials_required("work", "error", OTHER, "Server said 503", t.at(2));
+    assert_eq!(state(&b, t.at(2)), State::Error("Server said 503".into()));
+    assert_eq!(state(&b, t.at(300)), State::Error("Server said 503".into()));
+}
+
+#[test]
+fn a_server_that_is_not_reached_is_not_an_error() {
+    let (mut b, t) = book();
+    b.error("work", "Could not resolve host: example.test", t.at(1));
+    assert_eq!(state(&b, t.at(1)), State::Unreachable);
+    b.error("tasks", "Server said 500", t.at(1));
+    assert_eq!(state(&b, t.at(1)), State::Error("Server said 500".into()));
+}
+
+#[test]
+fn without_a_network_accounts_are_unreachable_but_a_known_sign_out_still_shows() {
+    let (mut b, t) = book();
+    b.set_online(false, t.at(1));
+    assert_eq!(state(&b, t.at(1)), State::Unreachable);
+    b.error("work", "Server said 500", t.at(1));
+    assert_eq!(state(&b, t.at(1)), State::Unreachable);
+    b.set_goa(goa(true), t.at(2));
+    assert_eq!(state(&b, t.at(2)), State::NeedsSignIn);
+    b.set_goa(goa(false), t.at(3));
+    // What failed while offline is gone once the network is back.
+    b.error("work", "Server said 500", t.at(3));
+    b.set_online(true, t.at(4));
+    assert_eq!(state(&b, t.at(4)), State::Fine);
+}
+
+#[test]
+fn connecting_drops_the_error_and_staying_connected_keeps_it() {
+    let (mut b, t) = book();
+    b.error("work", "Server said 500", t.at(1));
+    b.set_sources(sources("connected"), t.at(2));
+    assert_eq!(state(&b, t.at(2)), State::Fine);
+    b.error("work", "Server said 500", t.at(3));
+    b.set_sources(sources("connected"), t.at(4));
+    assert_eq!(state(&b, t.at(4)), State::Error("Server said 500".into()));
+    b.forget(t.at(5));
+    assert_eq!(state(&b, t.at(5)), State::Fine);
+}
+
+#[test]
+fn an_error_that_is_not_announced_again_passes_after_two_fetches() {
+    // Fetched each hour unless the source says otherwise: 2 x 60 + 5 minutes, and 2 x 15 + 5.
+    for (every, minutes) in [("", 125), ("[Refresh]\nIntervalMinutes=15\n", 35)] {
+        let (_, t) = book();
+        let mut all = sources("connected");
+        all[1].data.push_str(every);
+        let mut b = Book::default();
+        b.set_sources(all, t.at(0));
+        b.error("work", "Operation timed out", t.at(0));
+        b.expire(t.at(minutes * 60 - 1));
+        assert_eq!(state(&b, t.at(minutes * 60 - 1)), State::Unreachable);
+        b.expire(t.at(minutes * 60));
+        assert_eq!(state(&b, t.at(minutes * 60)), State::Fine);
+    }
+    // A sign-out does not pass by itself.
+    let (mut b, t) = book();
+    b.credentials_required("work", "rejected", "", "", t.at(0));
+    b.expire(t.at(1_000_000));
+    assert_eq!(state(&b, t.at(1_000_000)), State::NeedsSignIn);
+}
+
+#[test]
+fn a_disabled_account_is_left_out() {
+    let mut all = sources("");
+    all[0].data = all[0]
+        .data
+        .replace("[Collection]", "Enabled=false\n[Collection]");
+    let t = Instant::now();
+    let mut b = Book::default();
+    b.set_sources(all, t);
+    assert_eq!(b.accounts(t), []);
+}
+
+#[test]
+fn a_refused_connection_that_eds_calls_rejected_is_not_a_sign_out_in_any_language() {
+    for (name, message) in [
+        (OTHER, "Could not connect to 127.0.0.1: Connection refused"),
+        (REFUSED, "Verbindungsaufbau abgelehnt"),
+    ] {
+        let (mut b, t) = password_book("awaiting-credentials");
+        b.credentials_required("work", "rejected", name, message, t.at(1));
+        assert_eq!(state(&b, t.at(1)), State::Unreachable);
+        // Trying again, or the network coming back, does not turn it into one.
+        b.forget(t.at(20));
+        assert_eq!(state(&b, t.at(20)), State::Fine);
+        assert_eq!(state(&b, t.at(90)), State::Unreachable);
+        b.set_online(false, t.at(100));
+        b.set_online(true, t.at(110));
+        assert_eq!(state(&b, t.at(200)), State::Unreachable);
+    }
+}
+
+#[test]
+fn a_refresh_token_eds_reports_as_a_refused_connection_is_a_sign_out() {
+    let (_, t) = password_book("");
+    let mut all = sources("awaiting-credentials");
+    all[0].data = all[0]
+        .data
+        .replace("[GNOME Online Accounts]\nAccountId=g1\n", "");
+    all[1].data.push_str("[Authentication]\nMethod=Google\n");
+    let mut b = Book::default();
+    b.set_sources(all, t.at(0));
+    let message = "Failed to refresh access token. Sign to the server again, please.";
+    b.credentials_required("work", "rejected", REFUSED, message, t.at(1));
+    assert_eq!(state(&b, t.at(1)), State::NeedsSignIn);
+}
+
+#[test]
+fn two_accounts_of_one_provider_are_told_apart() {
+    let account = |uid: &str, name: &str, provider: &str| Account {
+        uid: uid.into(),
+        name: name.into(),
+        provider: provider.into(),
+        state: State::Fine,
+    };
+    let all = [
+        account("a", "river@example.test", "Google"),
+        account("b", "work@example.test", "Google"),
+        account("c", "river", "Nextcloud"),
+        account("d", "Old server", ""),
+    ];
+    let labels: Vec<String> = all.iter().map(|a| label(a, &all)).collect();
+    assert_eq!(
+        labels,
+        [
+            "Google (river@example.test)",
+            "Google (work@example.test)",
+            "Nextcloud",
+            "Old server"
+        ]
+    );
+}
+
+#[test]
+fn a_source_that_waits_after_a_failure_keeps_it_however_long_it_takes() {
+    let (mut b, t) = password_book("awaiting-credentials");
+    b.credentials_required("work", "rejected", REFUSED, "Refused", t.at(1));
+    b.expire(t.at(1_000_000));
+    assert_eq!(state(&b, t.at(1_000_000)), State::Unreachable);
+}
+
+#[test]
+fn a_request_for_a_password_replaces_an_older_error_and_outranks_a_later_one() {
+    let (mut b, t) = password_book("disconnected");
+    b.error("work", "Server said 500", t.at(1));
+    b.set_status("work", "awaiting-credentials", t.at(2));
+    b.credentials_required("work", "required", OTHER, "Password not found", t.at(2));
+    b.error("work", "Authentication required", t.at(3));
+    assert_eq!(state(&b, t.at(12)), State::NeedsSignIn);
+}

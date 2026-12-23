@@ -1,5 +1,6 @@
 //! Contacts for the COSMIC desktop: a viewer over Evolution Data Server.
 
+pub mod accounts;
 pub mod actions;
 pub mod app;
 pub mod card;

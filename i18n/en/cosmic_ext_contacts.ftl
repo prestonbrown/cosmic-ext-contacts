@@ -80,11 +80,13 @@ unavailable-not-installed = Contacts needs Evolution Data Server. Install the ev
 unavailable-no-bus = Contacts could not find the desktop's message bus. Start it from a desktop session, then try again.
 unavailable-not-responding = Evolution Data Server did not answer. Try again in a moment.
 unavailable-lost = The contacts service stopped. Contacts shows what it had and reconnects by itself.
-sign-in-banner-empty = { $account } needs you to sign in again.
+sign-in = Sign in…
+account-signed-out = { $name } needs you to sign in again.
+account-contacts-saved = Contacts show the last saved copy.
+account-contacts-missing = Its contacts are missing.
+account-edit-waits = A change can’t reach the account until then. If saving fails, your edit is kept here: save it again after you sign in.
 empty-sign-in = Sign in to see these contacts
 empty-sign-in-body = This address book needs you to sign in again.
-sign-in-banner = { $account } needs you to sign in again. Its saved contacts are shown.
-sign-in-open = Open Online Accounts
 
 subtitle-list = Mailing list
 subtitle-group = Group

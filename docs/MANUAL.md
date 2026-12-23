@@ -215,8 +215,13 @@ The identifiers are those of EDS.
 
 **"Contacts service isn't available".** Install the `evolution-data-server` package and press **Try again**.
 
-**A banner says an account needs you to sign in.** Open Online Accounts from the banner and sign in. The saved contacts
-stay visible meanwhile.
+**"… needs you to sign in again".** The account's sign-in ran out, or the system lost it. Press **Sign in…** and sign
+in in Online Accounts.
+
+- The saved contacts stay visible, or are missing if none were saved.
+- A change to one of the account's contacts cannot reach it. A save or delete can take a minute or two to fail.
+- If a save fails, your edit is kept on this computer. Save it again after you sign in.
+- **Close** hides the bar. **Sign in…** then shows under the account's first address book.
 
 **A new account's contacts do not appear.** Check that contacts are switched on for the account in Online Accounts.
 

@@ -768,6 +768,18 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
         .spacing(TILE_GAP)
         .width(Length::Fill)
         .max_width(FORM_W);
+    if let Some(account) = app.state.signed_out_account(&s.book) {
+        col = col.push(crate::view::banner_with(
+            format!(
+                "{} {}",
+                fl!("account-signed-out", name = account.as_str()),
+                fl!("account-edit-waits")
+            ),
+            (!app.state.bar_offers_sign_in(&s.book))
+                .then(|| (fl!("sign-in"), Message::OpenAccounts)),
+            None,
+        ));
+    }
     if let Some(b) = notice_banner(app, s, &name) {
         col = col.push(b);
     }

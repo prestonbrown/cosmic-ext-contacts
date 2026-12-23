@@ -21,10 +21,13 @@
 #       --ro N      cards in the read-only CardDAV book (default 3)
 #       --proxy     point the "dav" book at a port nothing listens on yet (RIG_PROXY_PORT in ports.env); the
 #                   test starts a forwarding proxy there that can refuse, delay or cut requests
+#       --account   the account of the "dav" and "ro" books, river@example.test, is one of a fake Online
+#                   Accounts (vendor/fake-goa.py, needs python3-gi); there is no "locked" book
 #       --no-eds    leave out EDS's bus service files (EDS "not installed"); `ctl install-eds` adds them
 #   test-eds.sh env DIR                the scratch folder's environment as VAR=value lines
 #   test-eds.sh ctl DIR COMMAND        eds-stop (SIGTERM), eds-kill (SIGKILL), factory-kill, install-eds,
 #                                      radicale-stop|radicale-start open|locked, pids
+#   test-eds.sh ctl DIR attention true|false   the fake account needs a new sign-in (with --account)
 #   test-eds.sh ctl DIR network up|down  tell EDS the network is up or down (a stand-in portal answers)
 #   test-eds.sh ctl DIR exec PROGRAM ARGS...   run a program in a started rig's environment
 #   test-eds.sh stop DIR               stop every process by pid and delete the scratch folder
@@ -270,6 +273,24 @@ start_network() {
     sleep 0.3
 }
 
+# Turns the "Rig account" source into the fake Online Accounts' account "rig_goa".
+seed_account() { # SOURCES_DIR
+    rm "$1/rig-locked.source" "$1/rig-locked-acct.source"
+    printf '[Data Source]\nDisplayName=river@example.test\nEnabled=true\n\n[Collection]\nBackendName=none\nContactsEnabled=true\n\n[GNOME Online Accounts]\nAccountId=rig_goa\n' \
+        >"$1/rig-acct.source"
+}
+
+start_goa() { # DIR
+    local d=$1 i args=()
+    while IFS= read -r line; do args+=("$line"); done < <(env_lines "$d")
+    nohup setsid env -i PATH="$PATH" "${args[@]}" \
+        python3 -I -W ignore "$REPO/vendor/fake-goa.py" rig_goa=Google >"$d/fake-goa.log" 2>&1 </dev/null &
+    echo $! >"$d/pids/fake-goa"
+    for ((i = 0; i < 100; i++)); do grep -q ready "$d/fake-goa.log" && return 0; sleep 0.05; done
+    cat "$d/fake-goa.log" >&2
+    die "the fake Online Accounts did not start"
+}
+
 free_port() { python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 
 # ---------------------------------------------------------------------------------------------
@@ -318,7 +339,7 @@ EOF
 }
 
 cmd_start() {
-    local local_n=12 dav_n=12 ro_n=3 locked_n=1 no_eds=0 photos_n=0 proxy=0
+    local local_n=12 dav_n=12 ro_n=3 locked_n=1 no_eds=0 photos_n=0 proxy=0 account=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --local) local_n=$2; shift 2 ;;
@@ -327,6 +348,7 @@ cmd_start() {
             --ro) ro_n=$2; shift 2 ;;
             --proxy) proxy=1; shift ;;
             --no-eds) no_eds=1; shift ;;
+            --account) account=1; shift ;;
             *) die "unknown start option $1" ;;
         esac
     done
@@ -392,6 +414,8 @@ EOF
     source_dav rig-ro "${RIG_NAME_RO:-Read only}" rig-acct "$open_port" /u/ro/ none ""
     source_dav rig-locked "${RIG_NAME_LOCKED:-Locked}" rig-locked-acct "$locked_port" /u/book/ none ""
 
+    [ "$account" = 0 ] || seed_account "$d/config/evolution/sources"
+
     # Radicale: the collections and their cards are written before the servers start.
     radicale_conf "$d" open "$open_port" open
     radicale_conf "$d" locked "$locked_port" locked
@@ -422,6 +446,8 @@ EOF
 
     start_radicale "$d" open
     start_radicale "$d" locked
+    # Before EDS, so the registry finds the account it belongs to.
+    [ "$account" = 0 ] || start_goa "$d"
     if [ "$no_eds" = 0 ]; then start_network "$d"; fi
 
     # Seed the local book; this also leaves EDS running (warm).
@@ -457,6 +483,9 @@ cmd_ctl() {
         exec) shift; run_in_env "$d" "$@" ;;
         install-eds) write_services "$d" ;;
         network) echo "$2" >"$d/net-state" ;;
+        attention)
+            run_in_env "$d" busctl --user call org.gnome.OnlineAccounts /org/cosmic_ext/FakeGoa \
+                org.cosmic_ext.FakeGoa SetAttention sb rig_goa "$2" >/dev/null ;;
         pids)
             local f
             for f in "$d"/pids/*; do echo "$(basename "$f") $(cat "$f")"; done

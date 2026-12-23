@@ -8,6 +8,8 @@ pub struct Book {
     pub name: String,
     /// The account the book belongs to, such as an email address; empty for books on this computer.
     pub account: String,
+    /// The account's source UID, or the book's own when it has no account above it.
+    pub account_uid: String,
     pub writable: bool,
     pub status: Status,
 }
