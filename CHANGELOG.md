@@ -1,5 +1,9 @@
 # Contacts changelog
 
+## 0.2.1 (not released yet)
+
+- The package now includes the licenses of the fonts built into it.
+
 ## 0.2.0 (2026-12-22)
 
 - Add, edit and delete contacts, with pictures and groups, and undo.
