@@ -69,7 +69,7 @@ It starts `xdg-open` for a link you click, `xdg-mime` to see whether an app hand
 - Groups are changed one contact at a time. They cannot be renamed or deleted as a whole.
 - Mailing lists and Apple-style groups are shown but not edited. Chat accounts and social profiles are too.
 - Export and copy take one contact at a time.
-- [`docs/PLAN.md`](docs/PLAN.md) lists limits in how some unusual cards are read and written.
+- [`docs/DESIGN.md`](docs/DESIGN.md#known-limits) lists limits in how some unusual cards are read and written.
 
 ## Building
 

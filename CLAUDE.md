@@ -2,8 +2,7 @@
 
 A contacts app for the COSMIC desktop, in Rust with libcosmic, over Evolution Data Server (EDS).
 
-- `docs/DESIGN.md`: what it does and why. `docs/PLAN.md`: work items, their state and the interfaces between them.
-  Update PLAN.md when an item lands.
+- `docs/DESIGN.md`: what it does and why.
 
 ## Build and check
 

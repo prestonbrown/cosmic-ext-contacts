@@ -4,7 +4,7 @@ Contacts (`cosmic-ext-contacts`) is a contacts app for the COSMIC™ desktop, wi
 scope of macOS Contacts. A small panel applet for quick lookup comes with it.
 
 Status: design written 2026-12-18. The viewer, editing and vCard import and export are built. This document describes the
-whole plan, including the applet, which comes later. `docs/PLAN.md` says what each version contains.
+whole plan, including the applet, which comes later.
 Risks 1, 3 and 4 were tested before the build; the results are folded in below.
 
 ## Intent
@@ -556,3 +556,17 @@ In order. Each is a small throwaway test.
 - GNOME Contacts development manifest, `build-aux/flatpak/org.gnome.Contacts.Devel.json`, main branch
 - Sextant: `docs/DESIGN.md`, `src/accounts/`, `tools/eds-check.sh`
 - libcosmic checkout 1f8d878, `src/widget`, `src/core.rs`, `src/app/mod.rs`
+
+## Known limits
+
+- Hidden parameters can move between entries when two entries hold the same number in different formats and the
+  server reorders them, and when undoing an edit that swapped numbers between entries. The numbers are right; a
+  parameter nobody can see lands on the other entry.
+- ISO-2022-JP text (its escape bytes include `;`) and a Shift_JIS letter whose second byte is a backslash are not read
+  correctly.
+- Editing a card's notes or nicknames merges several NOTE or NICKNAME lines into one; parameters such as LANGUAGE on
+  the later lines are dropped. The text is kept.
+- A card with only an FN and an organization is treated as a company: its name boxes stay empty rather than splitting
+  the FN.
+- Deletes without an answer when the window closes go to a second process without a window (`leave.rs`), which tries for
+  60 s; one that is slower is not kept for the next start. The app ends with `leave()`, never by closing the event loop.
