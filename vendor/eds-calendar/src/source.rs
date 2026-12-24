@@ -27,7 +27,7 @@ pub enum Kind {
 
 impl Kind {
     /// The key file section that marks a source of this kind.
-    fn section(self) -> &'static str {
+    pub(crate) fn section(self) -> &'static str {
         match self {
             Kind::Calendar => "Calendar",
             Kind::TaskList => "Task List",

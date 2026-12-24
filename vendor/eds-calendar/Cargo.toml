@@ -21,6 +21,14 @@ name = "rig"
 required-features = ["rig"]
 
 [[test]]
+name = "rig_color"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_evolution"
+required-features = ["rig"]
+
+[[test]]
 name = "rig_tasks"
 required-features = ["rig"]
 

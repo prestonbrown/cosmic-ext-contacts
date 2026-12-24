@@ -41,6 +41,11 @@ impl Default for Config {
 
 /// A change to write.
 pub enum Op {
+    /// Set a calendar's or task list's color; see [`Client::set_color`].
+    Color {
+        source: Source,
+        color: Option<String>,
+    },
     Create {
         source: Source,
         draft: Draft,
@@ -378,6 +383,7 @@ fn error_replies(
 /// Runs one write; a removal or a change also returns what was stored, taken just before.
 fn write(c: &Client, op: Op) -> (Result<(), Error>, Option<Saved>) {
     match op {
+        Op::Color { source, color } => (c.set_color(&source, color.as_deref()), None),
         Op::Create { source, draft } => (c.create_event(&source, &draft).map(|_| ()), None),
         Op::Modify {
             source,

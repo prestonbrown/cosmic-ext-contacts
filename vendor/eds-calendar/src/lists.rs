@@ -175,12 +175,19 @@ impl Client {
         })
     }
 
-    /// Sets a task list's color (`#rrggbb`), or clears it.
-    pub fn set_task_list_color(&self, source: &Source, color: Option<&str>) -> Result<(), Error> {
+    /// Sets a calendar's or task list's color (`#rrggbb`), or clears it, where every program that uses EDS
+    /// reads it. Fails when the registry does not let the source be written. The color stays on this
+    /// computer: an account's server is not told, and a later color from the server does not replace it.
+    pub fn set_color(&self, source: &Source, color: Option<&str>) -> Result<(), Error> {
         let color = color.and_then(source::parse_color);
         self.edit_source(&source.uid, |d| {
-            with_key(d, "Task List", "Color", color.as_deref())
+            with_key(d, source.kind.section(), "Color", color.as_deref())
         })
+    }
+
+    /// [`Client::set_color`] under the name the task list manager uses.
+    pub fn set_task_list_color(&self, source: &Source, color: Option<&str>) -> Result<(), Error> {
+        self.set_color(source, color)
     }
 
     /// Removes a task list and its tasks. Fails with an error code when the registry does not allow it.
