@@ -78,7 +78,7 @@ fn width_of(width: Length) -> f32 {
 }
 
 /// A button that opens a list to pick from. Both the button and the list are reachable with Tab.
-fn choice<'a>(
+pub(crate) fn choice<'a>(
     app: &App,
     id: MenuId,
     shown: String,
@@ -275,6 +275,14 @@ fn date_controls<'a>(
 ) -> Element<'a, Message> {
     let sp = theme::spacing();
     let months: Vec<String> = (1..=12).map(month_name).collect();
+    let month = match d.month {
+        0 => fl!("edit-month"),
+        m => month_name(m),
+    };
+    let day = match d.day {
+        0 => fl!("edit-day"),
+        x => x.to_string(),
+    };
     let days: Vec<String> = (1..=crate::editor::days_in(d.month))
         .map(|x| x.to_string())
         .collect();
@@ -292,7 +300,7 @@ fn date_controls<'a>(
         .push(choice(
             app,
             MenuId::Month(of),
-            month_name(d.month),
+            month,
             months,
             Length::Fixed(96.0),
             false,
@@ -301,9 +309,9 @@ fn date_controls<'a>(
         .push(choice(
             app,
             MenuId::Day(of),
-            d.day.to_string(),
+            day,
             days,
-            Length::Fixed(52.0),
+            Length::Fixed(72.0),
             false,
             move |x| op(Op::Day(of, x)),
         ))
@@ -470,9 +478,7 @@ fn clash_panel<'a>(app: &'a App, s: &'a Session) -> Option<Element<'a, Message>>
         return None;
     }
     let sp = theme::spacing();
-    let mut col = column::with_capacity(s.clashes.len() + 1)
-        .spacing(sp.space_xs)
-        .push(text::body(fl!("clash-intro")));
+    let mut col = column::with_capacity(s.clashes.len()).spacing(sp.space_xs);
     for (n, c) in s.clashes.iter().enumerate() {
         let theirs = s.theirs.contains(&c.field);
         let pick = |label: String, value: &'a str, is_theirs: bool| {
@@ -649,19 +655,9 @@ pub fn slots(s: &Session) -> Vec<Slot> {
     plan(s).into_iter().map(|t| t.slot(s)).collect()
 }
 
-/// A button that picks Person or Company.
+/// The row that picks Person or Company.
 fn kind_button<'a>(s: &Session, label: String, company: bool) -> Element<'a, Message> {
-    let sp = theme::spacing();
-    let on = s.company == company;
-    button::custom(text::body(label))
-        .padding([sp.space_xxs, sp.space_s])
-        .class(if on {
-            theme::Button::Suggested
-        } else {
-            theme::Button::Standard
-        })
-        .on_press(op(Op::Company(company)))
-        .into()
+    crate::form_row::radio(label, s.company == company, op(Op::Company(company)))
 }
 
 /// The name inputs under the picture, and the Person and Company buttons under them.
@@ -912,7 +908,12 @@ fn framed_form<'a>(
     body: Element<'a, Message>,
 ) -> Element<'a, Message> {
     let busy = s.saving;
-    let done = button::suggested(fl!("edit-done")).on_press_maybe(
+    let done_label = if s.is_new {
+        fl!("edit-add")
+    } else {
+        fl!("menu-save")
+    };
+    let done = button::suggested(done_label).on_press_maybe(
         (!busy && !s.problem()).then_some(Message::Edit(crate::edit_app::EditMsg::Done)),
     );
     let cancel = button::standard(fl!("edit-cancel"))

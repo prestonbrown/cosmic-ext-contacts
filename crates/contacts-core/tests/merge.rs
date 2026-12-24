@@ -428,3 +428,23 @@ fn a_photo_moved_to_a_link_still_counts_but_a_missing_one_does_not() {
     });
     assert!(!edit_present(&o, &e, &other));
 }
+
+#[test]
+fn a_birthday_not_fully_picked_does_not_clash_with_theirs() {
+    let base = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Ann\r\nEND:VCARD\r\n";
+    let theirs =
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Ann\r\nBDAY:1980-04-02\r\nEND:VCARD\r\n";
+    let mut edit =
+        contacts_core::Edit::begin(&contacts_core::Card::parse(base), &contacts_core::NoPhotos);
+    edit.form.birthday = Some(contacts_core::PartialDate {
+        year: None,
+        month: 3,
+        day: 0,
+    });
+    let merged = edit.merge(
+        &contacts_core::Card::parse(theirs),
+        &contacts_core::NoPhotos,
+    );
+    assert!(merged.is_clean());
+    assert_eq!(merged.form.birthday.map(|d| (d.month, d.day)), Some((4, 2)));
+}

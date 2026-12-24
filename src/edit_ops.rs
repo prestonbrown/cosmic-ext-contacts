@@ -38,6 +38,9 @@ impl App {
             name: name.clone(),
         };
         self.ed.deletes.start(id.clone(), seen, Instant::now());
+        if let Some(a) = &mut self.ed.aside {
+            a.latest = false;
+        }
         let y = self.state.hide(id);
         self.want_photos();
         let toast = self
@@ -114,6 +117,9 @@ impl App {
     pub(crate) fn history_run(&mut self, redo: bool) -> Task<Message> {
         if self.ed.session.is_some() || self.ed.history_job.is_some() {
             return Task::none();
+        }
+        if !redo && let Some(reopened) = self.take_back(None) {
+            return reopened;
         }
         if !redo && !self.ed.deletes.is_empty() {
             return self.undo_delete();

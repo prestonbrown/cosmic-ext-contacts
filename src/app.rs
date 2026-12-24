@@ -23,6 +23,7 @@ use crate::actions::{Handlers, Launch};
 use crate::card::{self, CardView};
 use crate::edit_app::{EditHost, EditMsg};
 use crate::fl;
+use crate::layers::Top;
 use crate::layout::{self, Divider, Layout, Pane, Zone};
 use crate::photos::{self, Cache, Loader, Source};
 use crate::probe;
@@ -221,6 +222,8 @@ pub enum Message {
     OpenAccounts,
     /// Closes the "tool is not installed" dialog.
     CloseAccountsDialog,
+    /// Puts the keyboard on the main button of the dialog that is up.
+    FocusDialog,
     Retry,
     Handlers(Handlers),
     LoadingLabel,
@@ -278,6 +281,8 @@ pub struct App {
     pub(crate) import: Option<crate::import_app::Import>,
     cache: Cache<widget::image::Handle>,
     big: Option<(ContactId, u32, widget::image::Handle)>,
+    /// The contact in the card pane, and whether the form is there: a change scrolls the pane to its top.
+    card_shown: (Option<ContactId>, bool),
     loader: Loader,
     pub(crate) eds: eds::Handle,
     /// Runs for as long as the window does.
@@ -415,13 +420,13 @@ impl App {
                 Task::batch([cosmic::iced::clipboard::write(text), toast])
             }
             Launch::Show(id) => {
-                if !self.leave_edit() {
+                let Some(left) = self.leave_edit() else {
                     return Task::none();
-                }
+                };
                 let y = self.state.show(id);
                 self.want_big();
                 self.want_photos();
-                Task::batch([self.scroll_task(y), show_timeout()])
+                Task::batch([left, self.scroll_task(y), show_timeout()])
             }
         }
     }
@@ -702,6 +707,7 @@ impl Application for App {
             import: None,
             cache: Cache::new(photos::CACHE_BUDGET),
             big: None,
+            card_shown: (None, false),
             loader,
             eds,
             _account_watch: account_watch,
@@ -775,25 +781,6 @@ impl Application for App {
         self.state.resize(width);
         self.state.view_h = (height - HEADER_H).max(100.0);
         self.want_photos();
-    }
-
-    fn on_escape(&mut self) -> Task<Message> {
-        // While a form is open the key press itself (see `Message::Key`) answers Escape.
-        if self.ed.session.is_some() || self.import.is_some() {
-            return Task::none();
-        }
-        if self.core.window.show_context {
-            self.core.set_show_context(false);
-            return Task::none();
-        }
-        match self.state.escape() {
-            Some(out) => {
-                self.want_photos();
-                self.want_big();
-                self.scroll_task(out.scroll)
-            }
-            None => Task::none(),
-        }
     }
 
     fn on_context_drawer(&mut self) -> Task<Message> {
@@ -935,8 +922,21 @@ impl Application for App {
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.update_inner(message);
         let owed = self.state.take_owed_scroll();
+        // Each contact's card, and the form, starts at its top: the two share one scrollable.
+        let shown = (self.state.selected().cloned(), self.ed.session.is_some());
+        let top = (shown != self.card_shown).then(|| {
+            self.card_shown = shown;
+            self.hover = None;
+            cosmic::iced::widget::operation::scroll_to(
+                self.card_scroll_id.clone(),
+                AbsoluteOffset {
+                    x: None,
+                    y: Some(0.0),
+                },
+            )
+        });
         self.mark_state();
-        Task::batch([task, self.scroll_task(owed)])
+        Task::batch([task, self.scroll_task(owed)].into_iter().chain(top))
     }
 
     fn dbus_activation(&mut self, msg: cosmic::dbus_activation::Message) -> Task<Message> {
@@ -960,7 +960,7 @@ impl Application for App {
 }
 
 impl App {
-    fn update_inner(&mut self, message: Message) -> Task<Message> {
+    pub(crate) fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Eds(events) => return self.on_eds(events),
             Message::Photos(done) => {
@@ -1016,13 +1016,13 @@ impl App {
             Message::Share(m) => return self.share_msg(m),
             Message::Import(m) => return self.import_msg(m),
             Message::Select(id) => {
-                if !self.leave_edit() {
+                let Some(left) = self.leave_edit() else {
                     return Task::none();
-                }
+                };
                 let y = self.state.select(id, true);
                 self.state.zone = Zone::List;
                 self.after_selection();
-                return self.scroll_task(y);
+                return Task::batch([left, self.scroll_task(y)]);
             }
             Message::Scrolled(v) => {
                 self.state
@@ -1041,21 +1041,22 @@ impl App {
                 text,
                 captured,
             } => {
-                // The import dialog is modal: only Escape reaches the window.
-                if self.import.is_some() {
-                    if matches!(key, Key::Named(Named::Escape)) {
-                        return self.escape_import();
+                if matches!(key, Key::Named(Named::Escape)) {
+                    return self.escape(captured);
+                }
+                let top = self.top_layer();
+                if top.is_dialog() {
+                    let ends = !matches!(top, Top::Import)
+                        && self.keybinds.iter().any(|(kb, a)| {
+                            matches!(a, MenuAction::CloseWindow | MenuAction::Quit)
+                                && kb.matches(modifiers, &key, Some(&physical))
+                        });
+                    if ends {
+                        return self.on_edit(EditMsg::CloseWindow);
                     }
-                    return Task::none();
+                    return self.dialog_key(top, &key, captured);
                 }
                 let editing = self.ed.session.is_some();
-                if editing && matches!(key, Key::Named(Named::Escape)) {
-                    if self.core.window.show_context {
-                        self.core.set_show_context(false);
-                        return Task::none();
-                    }
-                    return self.escape_edit().unwrap_or_else(Task::none);
-                }
                 if matches!(key, Key::Named(Named::Enter))
                     && !captured
                     && !editing
@@ -1147,9 +1148,14 @@ impl App {
                 if let Err(e) = eds::open_online_accounts() {
                     log(&format!("could not start Online Accounts: {:?}", e.kind()));
                     self.accounts_missing = true;
+                    self.ed.menu = None;
+                    return crate::layers::focus_primary();
                 }
             }
             Message::CloseAccountsDialog => self.accounts_missing = false,
+            Message::FocusDialog => {
+                return widget::button::focus(crate::layers::DIALOG_PRIMARY.clone());
+            }
             Message::Accounts(list) => {
                 if self.state.set_accounts(list) {
                     log("an account works again");
@@ -1288,17 +1294,34 @@ impl App {
         if probe::enabled() {
             let (sidebar_w, list_w) = self.pane_widths();
             let summary = format!(
-                "{} {} {} sidebar_w={sidebar_w} list_w={list_w} dragging={} accounts_dialog={}",
+                "{} {} {} sidebar_w={sidebar_w} list_w={list_w} dragging={} accounts_dialog={} top={:?}",
                 self.state.summary(),
                 self.edit_summary(),
                 self.import_summary(),
                 self.divider_drag.is_some(),
-                self.accounts_missing
+                self.accounts_missing,
+                self.top_layer()
             );
             if summary != self.last_summary {
                 probe::mark("state", &summary);
                 self.last_summary = summary;
             }
+        }
+    }
+
+    pub(crate) fn set_drawer_shown(&mut self, shown: bool) {
+        self.core.set_show_context(shown);
+    }
+
+    /// Escape with nothing open: clears the search or goes back a pane.
+    pub(crate) fn escape_window(&mut self) -> Task<Message> {
+        match self.state.escape() {
+            Some(out) => {
+                self.want_photos();
+                self.want_big();
+                self.scroll_task(out.scroll)
+            }
+            None => Task::none(),
         }
     }
 

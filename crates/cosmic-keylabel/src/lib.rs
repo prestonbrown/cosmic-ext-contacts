@@ -46,7 +46,7 @@ pub fn for_menus<A: Clone>(binds: &HashMap<KeyBind, A>) -> HashMap<KeyBind, A> {
         .collect()
 }
 
-/// One binding as text, for example `Ctrl + Shift + ↑`. The question mark is written `?` however it is typed.
+/// One binding as text, for example `Ctrl+Shift+↑`. The question mark is written `?` however it is typed.
 pub fn text(bind: &KeyBind) -> String {
     let mut shown = relabeled(bind);
     let question = match &shown.key {
@@ -58,7 +58,8 @@ pub fn text(bind: &KeyBind) -> String {
         shown.key = Key::Character("?".into());
         shown.modifiers.retain(|m| *m != Modifier::Shift);
     }
-    shown.to_string()
+    // `KeyBind` prints a character key in capitals, and Esc is not written so.
+    shown.to_string().replace(" + ", "+").replace("ESC", "Esc")
 }
 
 /// The bindings that open the shortcuts view. Which of them a press matches depends on whether the toolkit reports
@@ -99,7 +100,7 @@ pub fn sections<A: Clone + Ord, G: Clone + Ord>(
     let mut by_action: BTreeMap<&A, Vec<(usize, String)>> = BTreeMap::new();
     for (kb, a) in binds {
         let shown = text(kb);
-        let mods = shown.matches(" + ").count();
+        let mods = shown.matches('+').count();
         by_action.entry(a).or_default().push((mods, shown));
     }
     let mut groups: BTreeMap<G, Vec<Row>> = BTreeMap::new();
@@ -143,7 +144,7 @@ mod tests {
         assert_eq!(shown(Named::ArrowRight), "→");
         assert_eq!(shown(Named::PageUp), "PAGE UP");
         assert_eq!(shown(Named::PageDown), "PAGE DOWN");
-        assert_eq!(shown(Named::Escape), "ESC");
+        assert_eq!(shown(Named::Escape), "Esc");
         assert_eq!(shown(Named::PrintScreen), "PRINT SCREEN");
         assert_eq!(shown(Named::ContextMenu), "MENU");
         assert_eq!(shown(Named::Home), "Home");
@@ -154,7 +155,7 @@ mod tests {
     #[test]
     fn modifiers_stay_and_letters_are_capitals() {
         let kb = bind(&[Modifier::Ctrl, Modifier::Shift], ch("c"));
-        assert_eq!(text(&kb), "Ctrl + Shift + C");
+        assert_eq!(text(&kb), "Ctrl+Shift+C");
     }
 
     #[test]
@@ -179,13 +180,13 @@ mod tests {
         assert!(pressed(ctrl_shift, "/"));
         assert!(!pressed(Modifiers::CTRL, "/"));
         for b in &binds {
-            assert_eq!(text(b), "Ctrl + ?");
+            assert_eq!(text(b), "Ctrl+?");
         }
     }
 
     #[test]
     fn a_slash_without_shift_stays_a_slash() {
-        assert_eq!(text(&bind(&[Modifier::Ctrl], ch("/"))), "Ctrl + /");
+        assert_eq!(text(&bind(&[Modifier::Ctrl], ch("/"))), "Ctrl+/");
     }
 
     #[test]
@@ -217,11 +218,11 @@ mod tests {
             [
                 Section {
                     group: 1,
-                    rows: vec![row("Open", &["F3", "Ctrl + O"]), row("Quit", &["Ctrl + Q"])],
+                    rows: vec![row("Open", &["F3", "Ctrl+O"]), row("Quit", &["Ctrl+Q"])],
                 },
                 Section {
                     group: 2,
-                    rows: vec![row("Shortcuts", &["Ctrl + ?"])],
+                    rows: vec![row("Shortcuts", &["Ctrl+?"])],
                 },
             ]
         );

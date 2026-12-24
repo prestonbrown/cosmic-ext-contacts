@@ -139,7 +139,7 @@ pub fn header_end(app: &App) -> Vec<Element<'_, Message>> {
     ]
 }
 
-/// The question over the window: discard a changed form, or place the square on a picture.
+/// The dialog over the window: the missing accounts tool, an import, or the square on a picture.
 pub fn dialog(app: &App) -> Option<Element<'_, Message>> {
     if app.accounts_missing() {
         return Some(accounts_dialog());
@@ -147,31 +147,8 @@ pub fn dialog(app: &App) -> Option<Element<'_, Message>> {
     if let Some(d) = app.import_dialog() {
         return Some(d);
     }
-    let s = app.ed.session.as_ref()?;
-    if let Some(p) = &s.picture {
-        return Some(crate::picture_ui::crop_dialog(p));
-    }
-    if !s.asking {
-        return None;
-    }
-    Some(
-        widget::dialog()
-            .title(fl!("discard-title"))
-            .body(fl!("discard-body"))
-            .primary_action(
-                button::suggested(fl!("discard-keep-editing"))
-                    .on_press(Message::Edit(EditMsg::KeepEditing)),
-            )
-            .secondary_action(
-                button::standard(fl!("discard-keep-draft"))
-                    .on_press(Message::Edit(EditMsg::CloseKeepingDraft)),
-            )
-            .tertiary_action(
-                button::destructive(fl!("discard-discard"))
-                    .on_press(Message::Edit(EditMsg::Discard)),
-            )
-            .into(),
-    )
+    let p = app.ed.session.as_ref()?.picture.as_ref()?;
+    Some(crate::picture_ui::crop_dialog(p))
 }
 
 /// The accounts tool is not installed: says so and offers the command that installs it.
@@ -183,6 +160,7 @@ fn accounts_dialog() -> Element<'static, Message> {
         .control(text::monotext(command))
         .primary_action(
             button::suggested(fl!("copy"))
+                .id(crate::layers::DIALOG_PRIMARY.clone())
                 .on_press(Message::Launch(Launch::Copy(command.to_string()))),
         )
         .secondary_action(button::standard(fl!("close")).on_press(Message::CloseAccountsDialog))
@@ -506,7 +484,7 @@ fn sidebar(app: &App, width: f32) -> Element<'_, Message> {
                 row::with_capacity(3)
                     .spacing(sp.space_xs)
                     .align_y(Alignment::Center)
-                    .push(icon::from_name("document-edit-symbolic").size(16))
+                    .push(icon::from_name("edit-symbolic").size(16))
                     .push(text::body(fl!("nav-unsaved-changes")).width(Length::Fill))
                     .push(text::caption(unsaved.to_string())),
             )
@@ -589,7 +567,7 @@ fn message(app: &App) -> Option<Element<'static, Message>> {
         ListView::NoContacts => {
             let mut actions = Vec::new();
             if app.accounts_installed() {
-                actions.push((fl!("online-accounts"), Message::OpenAccounts));
+                actions.push((fl!("menu-accounts"), Message::OpenAccounts));
             }
             if !app.writable_books().1.is_empty() {
                 actions.push((fl!("menu-new"), Message::Menu(MenuAction::NewContact)));
@@ -1033,7 +1011,7 @@ fn contact_row<'a>(app: &'a App, id: &ContactId, separator: bool) -> Element<'a,
             contacts_core::DraftState::WaitingToSync => {
                 ("emblem-synchronizing-symbolic", fl!("waiting-to-sync"))
             }
-            _ => ("document-edit-symbolic", fl!("draft-marker")),
+            _ => ("edit-symbolic", fl!("draft-marker")),
         };
         widget::tooltip(
             icon::from_name(name).size(16),
@@ -1148,7 +1126,7 @@ fn card_pane(app: &App) -> Element<'_, Message> {
     if !view.read_only && !matches!(view.kind, Kind::MailingList | Kind::AppleGroup) {
         buttons.push(
             button::standard(fl!("edit-button"))
-                .leading_icon(icon::from_name("document-edit-symbolic").size(16))
+                .leading_icon(icon::from_name("edit-symbolic").size(16))
                 .on_press(Message::Edit(EditMsg::Begin))
                 .into(),
         );

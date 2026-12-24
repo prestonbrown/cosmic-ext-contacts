@@ -169,7 +169,8 @@ pub fn merge_choosing_with(
     out.birthday = cx.scalar(
         Field::Birthday,
         &b.birthday,
-        &m.birthday,
+        // A date still missing its month or day is no change.
+        &m.birthday.filter(PartialDate::is_complete),
         &t.birthday,
         |d| d.map(|d| d.to_string()).unwrap_or_default(),
     );

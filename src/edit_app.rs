@@ -12,8 +12,8 @@ use eds::SaveOutcome;
 
 use crate::app::{App, Message};
 use crate::decide::{
-    self, DraftAction, FormAfter, Notice, after_merge, after_save, can_edit, default_book,
-    on_cancel,
+    self, DELETE_WAIT, DraftAction, FormAfter, Notice, after_merge, after_save, can_edit,
+    default_book,
 };
 use crate::draft_io::Fault;
 pub use crate::edit_host::EditHost;
@@ -36,6 +36,8 @@ pub enum MenuId {
     Month(crate::editor::DateOf),
     Day(crate::editor::DateOf),
     Book,
+    /// The address book of the import dialog.
+    ImportBook,
 }
 
 #[derive(Clone, Debug)]
@@ -45,9 +47,10 @@ pub enum EditMsg {
     New,
     Done,
     Cancel,
-    KeepEditing,
-    CloseKeepingDraft,
+    /// The Discard button of a form whose card is gone.
     Discard,
+    /// Undo on the toast of a closed form, with the number it was set aside under.
+    TakeBack(cosmic::widget::toaster::ToastId, u64),
     /// Opens the list of a control, or closes the open one.
     Menu(Option<MenuId>),
     NewBook(String),
@@ -192,18 +195,52 @@ impl App {
         Task::batch([self.focus_first(), self.tick_task(due)])
     }
 
-    /// Called before the selection moves. A form that is saving stops it; any other form closes and keeps its
-    /// changes as a draft. Returns whether the selection may move.
-    pub(crate) fn leave_edit(&mut self) -> bool {
+    /// Called before the selection moves. A form that is saving stops it, and `None` says so; any other form closes
+    /// and keeps its changes as a draft, which the task's toast says.
+    pub(crate) fn leave_edit(&mut self) -> Option<Task<Message>> {
         match self.ed.session.as_ref() {
-            None => true,
-            Some(s) if s.saving => false,
-            Some(_) => {
-                self.write_draft(None);
-                let _ = self.close_session(false);
-                true
-            }
+            None => Some(Task::none()),
+            Some(s) if s.saving => None,
+            Some(_) => Some(self.set_aside(true)),
         }
+    }
+
+    /// Closes the form and, when it held changes, offers Undo.
+    fn set_aside(&mut self, keep: bool) -> Task<Message> {
+        match self.ed.set_aside(keep, Instant::now(), DELETE_WAIT) {
+            Some(n) if keep => self.undo_toast(fl!("toast-draft-kept"), n),
+            Some(n) => self.undo_toast(fl!("toast-discarded"), n),
+            None => Task::none(),
+        }
+    }
+
+    fn undo_toast(&mut self, text: String, n: u64) -> Task<Message> {
+        self.toasts
+            .push(
+                Toast::new(text)
+                    .action(fl!("edit-undo"), move |id| {
+                        Message::Edit(EditMsg::TakeBack(id, n))
+                    })
+                    .duration(DELETE_WAIT),
+            )
+            .map(cosmic::Action::App)
+    }
+
+    /// Reopens a form that was closed with changes: `n` from its toast, `None` for Ctrl+Z.
+    pub(crate) fn take_back(&mut self, n: Option<u64>) -> Option<Task<Message>> {
+        if self.ed.session.as_ref().is_some_and(|s| s.saving) {
+            return None;
+        }
+        let (s, state) = self.ed.take_back(n, Instant::now())?;
+        let left = self.leave_edit()?;
+        let id = ContactId::new(&s.book, &s.uid);
+        if self.state.directory().get(&id).is_some() {
+            self.state.select(id, true);
+            self.after_selection();
+        }
+        let opened = self.open(s);
+        self.write_draft(state.filter(|s| !matches!(s, DraftState::WaitingToSync)));
+        Some(Task::batch([left, opened]))
     }
 
     /// Counts for the end-to-end script's state line.
@@ -212,7 +249,6 @@ impl App {
             None => "none",
             Some(s) if s.saving => "saving",
             Some(s) if !s.clashes.is_empty() => "clash",
-            Some(s) if s.asking => "asking",
             Some(_) => "open",
         };
         let notice = match self.ed.session.as_ref().and_then(|s| s.notice.as_ref()) {
@@ -367,14 +403,7 @@ impl App {
         if s.saving {
             return Task::none();
         }
-        match on_cancel(s.changed()) {
-            decide::Leave::Close => self.close_session(true),
-            decide::Leave::Ask => {
-                s.asking = true;
-                self.write_draft(None);
-                Task::none()
-            }
-        }
+        self.set_aside(false)
     }
 
     /// Closes the form. `forget` removes its draft: the person discarded it or never changed anything.
@@ -808,14 +837,11 @@ impl App {
             EditMsg::New => self.new_contact(),
             EditMsg::Done => self.done(),
             EditMsg::Cancel => self.cancel(),
-            EditMsg::KeepEditing => {
-                if let Some(s) = self.ed.session.as_mut() {
-                    s.asking = false;
-                }
-                Task::none()
+            EditMsg::Discard => self.set_aside(false),
+            EditMsg::TakeBack(toast, n) => {
+                self.toasts.remove(toast);
+                self.take_back(Some(n)).unwrap_or_else(Task::none)
             }
-            EditMsg::CloseKeepingDraft => self.close_session(false),
-            EditMsg::Discard => self.close_session(true),
             EditMsg::Menu(m) => {
                 self.ed.menu = m;
                 Task::none()
@@ -849,8 +875,10 @@ impl App {
             EditMsg::DraftsListed(d) => self.drafts_listed(d),
             EditMsg::Reopen(k) => self.reopen(k),
             EditMsg::DiscardDraft(k) => {
-                self.drop_draft(&k);
-                Task::none()
+                match self.ed.discard_stored(&k, Instant::now(), DELETE_WAIT) {
+                    Some(n) => self.undo_toast(fl!("toast-discarded"), n),
+                    None => Task::none(),
+                }
             }
             EditMsg::Delete => self.delete_selected(),
             EditMsg::UndoDelete => self.undo_delete(),
@@ -863,16 +891,6 @@ impl App {
             EditMsg::Picture(p) => self.picture_msg(p),
             EditMsg::CloseWindow => self.close_window(),
         }
-    }
-
-    /// The Escape key: leave the form, or answer its question.
-    pub fn escape_edit(&mut self) -> Option<Task<Message>> {
-        let s = self.ed.session.as_ref()?;
-        Some(if s.asking {
-            self.on_edit(EditMsg::KeepEditing)
-        } else {
-            self.cancel()
-        })
     }
 }
 

@@ -609,3 +609,15 @@ fn a_quoted_printable_line_wraps_without_splitting_an_escape() {
     );
     assert_eq!(out.contact().notes, "é".repeat(40));
 }
+
+#[test]
+fn a_birthday_not_fully_picked_writes_no_line() {
+    let c = Card::parse("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Ann\r\nEND:VCARD\r\n");
+    let mut f = Form::from_card(&c);
+    f.birthday = Some(PartialDate {
+        year: None,
+        month: 3,
+        day: 0,
+    });
+    assert_eq!(apply(&c, &f).bytes(), c.bytes());
+}
