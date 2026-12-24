@@ -3,7 +3,7 @@
 # card back from the rig's server or book and checks which lines changed. Made-up people only.
 #
 #   tools/e2e-edit.sh [SCENE...]     scenes: edit new delete close quit draft conflict offline refused
-#                                      denied deleted import picture import-server
+#                                      denied bar deleted import picture import-server
 #
 # BIN defaults to the debug build; SHOT_DIR keeps the screenshots (default target/shots).
 set -uo pipefail
@@ -28,7 +28,21 @@ check() { # DESCRIPTION CONDITION...
 keys() { vdesk key "$@" > /dev/null; sleep 0.3; }
 chord() { vdesk sh wtype -M "$1" -k "$2" -m "$1" > /dev/null; sleep 0.4; }
 typed() { vdesk type "$1" > /dev/null; sleep 0.4; }
-tab() { local n=${1:-1}; for _ in $(seq "$n"); do keys Tab; done; }
+# after_tab COMMAND...: sends a Tab and waits until the focus has moved; a letter sent earlier would go nowhere. The
+# app does not say so while the import dialog is open.
+after_tab() {
+    local n i
+    n=$(grep -c '^P [0-9]* tab ' "$LOG")
+    "$@"
+    state_is 'import=none' || return 0
+    for i in $(seq 100); do
+        [ "$(grep -c '^P [0-9]* tab ' "$LOG")" -gt "$n" ] && return 0
+        sleep 0.1
+    done
+    bad "Tab did not move the focus"
+}
+tab() { local n=${1:-1}; for _ in $(seq "$n"); do after_tab keys Tab; done; }
+back_tab() { local n=${1:-1}; for _ in $(seq "$n"); do after_tab chord shift Tab; done; }
 state_is() { grep ' state ' "$LOG" | tail -1 | grep -Eq -- "$1"; }
 expect() { # REGEX DESCRIPTION [SECONDS]
     if wait_state "$LOG" "$1" "${3:-15}"; then ok "$2"; else grep ' edit: ' "$LOG" | tail -5 >&2; bad "$2 (wanted /$1/, last: $(grep ' state ' "$LOG" | tail -1 | cut -c1-230))"; fi
@@ -62,6 +76,7 @@ start_app() { # [args after --]
     LOG=$WORK/app-$RANDOM.log
     app_start "$LOG" -- "$@"
     wait_state "$LOG" 'view=rows' 40 || { bad "the list never showed"; tail -5 "$LOG" >&2; return 1; }
+    wait_window || { bad "the window never got the keyboard"; return 1; }
     sleep 0.6
 }
 stop_app() { kill "$APP_PID" 2> /dev/null; wait "$APP_PID" 2> /dev/null || true; }
@@ -364,14 +379,35 @@ if want denied; then
     shotn 19-denied
     n0=$(count_cards $BOOK)
     # Shift+Tab from the first name: Choose picture, then the banner's "Copy to another account".
-    chord shift Tab
-    chord shift Tab
+    back_tab 2
     keys Return
     expect 'edit=none notice=none drafts=0' "Copy to another account saves the edit there and closes the form" 30
     check "the other book has the copy" test "$(count_cards $BOOK)" = "$((n0 + 1))"
     sleep 0.3
     shotn 19b-copied
     echo pass > "$RIG/proxy-mode"
+    stop_app
+fi
+
+# ---- bar: the account bar comes while a field other than the first holds half a word
+if want bar; then
+    UID10=rig-local-00013
+    start_app show $BOOK $UID10
+    expect 'selected=true' "a contact is shown"
+    chord ctrl e
+    expect 'edit=open' "the form opens"
+    tab 1
+    typed "Haxy"
+    keys Left Left
+    check "no bar yet" state_is 'sign_in=0'
+    expect 'sign_in=[1-9]' "the bar of the account without a password comes" 60
+    sleep 0.5
+    shotn 19c-bar
+    typed "lf"
+    chord ctrl s
+    expect 'edit=none notice=none drafts=0' "the form saves" 20
+    card $BOOK $UID10 > "$WORK/after.vcf"
+    check "the keyboard and the cursor stayed in the field (got: $(grep '^N:' "$WORK/after.vcf"))" grep -q '^N:[^;]*;[^;]*;Halfxy;' "$WORK/after.vcf"
     stop_app
 fi
 
@@ -391,9 +427,7 @@ if want deleted; then
     shotn 20-deleted
     n0=$(count_cards $BOOK)
     # Shift+Tab from the first name: Choose picture, Discard, then "Save as new".
-    chord shift Tab
-    chord shift Tab
-    chord shift Tab
+    back_tab 3
     keys Return
     expect 'edit=none notice=none drafts=0' "Save as new writes the contact again" 30
     check "the book has it again" test "$(count_cards $BOOK)" = "$((n0 + 1))"
@@ -415,7 +449,7 @@ if want import; then
     UIDI=rig-local-00013
     card $BOOK $UIDI > "$WORK/before.vcf"
     n0=$(count_cards $BOOK)
-    start_import() { LOG=$WORK/app-$RANDOM.log; app_start "$LOG" CONTACTS_TEST_IMPORT="$VCF" --; wait_state "$LOG" 'view=rows' 40 || bad "the list never showed"; sleep 1; }
+    start_import() { LOG=$WORK/app-$RANDOM.log; app_start "$LOG" CONTACTS_TEST_IMPORT="$VCF" --; wait_state "$LOG" 'view=rows' 40 || bad "the list never showed"; wait_window || bad "the window never got the keyboard"; sleep 1; }
     start_import
     vdesk sh wtype -M ctrl -M shift -k i -m shift -m ctrl > /dev/null; sleep 0.8
     expect 'import=confirm cards=4' "Ctrl+Shift+I reads the file and says what is in it"
@@ -437,8 +471,7 @@ if want import; then
     # Again, replacing: Shift+Tab from Import is Cancel, then "Replace".
     vdesk sh wtype -M ctrl -M shift -k i -m shift -m ctrl > /dev/null; sleep 0.8
     expect 'import=confirm' "the file is read again"
-    chord shift Tab
-    chord shift Tab
+    back_tab 2
     keys Return
     shotn 23-import-replace
     tab 2
@@ -492,11 +525,12 @@ PY
     LOG=$WORK/app-pic.log
     app_start "$LOG" CONTACTS_TEST_PICTURE="$WORK/pic.png" -- show $BOOK $UID7
     wait_state "$LOG" 'selected=true' 40 || bad "no list"
+    wait_window || bad "the window never got the keyboard"
     sleep 0.6
     chord ctrl e
     expect 'edit=open' "the form opens"
     # The picture buttons come right before the name inputs: Shift+Tab from the first name reaches Choose picture.
-    chord shift Tab
+    back_tab
     keys Return
     sleep 1.5
     shotn 15-crop
@@ -542,7 +576,7 @@ PY
     keys Return
     expect 'edit=open' "the form opens again"
     # With a picture the buttons are Change and Remove: Shift+Tab from the first name reaches Remove.
-    chord shift Tab
+    back_tab
     keys Return
     expect 'edit=open' "remove picture"
     sleep 0.5
@@ -563,10 +597,11 @@ if want import-server; then
         LOG=$WORK/app-$RANDOM.log
         app_start "$LOG" CONTACTS_TEST_IMPORT="$VCF" --
         wait_state "$LOG" 'view=rows' 40 || bad "the list never showed"
+        wait_window || bad "the window never got the keyboard"
         sleep 1
         vdesk sh wtype -M ctrl -M shift -k i -m shift -m ctrl > /dev/null; sleep 0.8
         expect 'import=confirm' "the file is read"
-        for _ in 1 2 3; do chord shift Tab; done # Cancel, Personal, Family
+        back_tab 3 # Cancel, Personal, Family
         keys Return
         tab "$1"
         keys Return

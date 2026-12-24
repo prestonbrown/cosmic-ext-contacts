@@ -138,4 +138,25 @@ wait_state() {
     return 1
 }
 
+# wait_window SECONDS: succeeds when the app's window has the keyboard. Keys sent before that are lost.
+wait_window() {
+    local i
+    for i in $(seq $((${1:-20} * 10))); do
+        vdesk sh swaymsg -t get_tree 2> /dev/null | python3 -I -c '
+import json, sys
+def focused(n):
+    if n.get("focused"):
+        return n
+    for c in n.get("nodes", []) + n.get("floating_nodes", []):
+        f = focused(c)
+        if f:
+            return f
+n = focused(json.load(sys.stdin))
+sys.exit(0 if n and n.get("app_id") == sys.argv[1] else 1)
+' io.github.prestonbrown.cosmic_ext_contacts 2> /dev/null && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
 shot() { vdesk shot "$1" > /dev/null; }

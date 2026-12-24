@@ -211,67 +211,48 @@ pub fn content(app: &App) -> Element<'_, Message> {
     let rows_shown = st.list_view() == ListView::Rows;
     let editing = app.ed.session.is_some();
     let (sidebar_w, list_w) = app.pane_widths();
-    let base: Element<'_, Message> = match st.layout {
-        Layout::Wide => {
-            let mut r = row::with_capacity(5).height(Length::Fill);
-            if st.sidebar_open {
-                r = r
-                    .push(framed(
-                        app,
-                        Zone::Sidebar,
-                        Length::Shrink,
-                        sidebar(app, sidebar_w),
-                    ))
-                    .push(divider(app, Divider::Sidebar));
-            }
-            if rows_shown {
-                r.push(framed(
-                    app,
-                    Zone::List,
-                    Length::Fixed(list_w),
-                    list_pane(app, Length::Fill),
-                ))
-                .push(divider(app, Divider::List))
-                .push(framed(app, Zone::Card, Length::Fill, card_pane(app)))
-                .into()
-            } else if editing {
-                r.push(framed(app, Zone::Card, Length::Fill, card_pane(app)))
-                    .into()
-            } else {
-                r.push(message_pane(app)).into()
-            }
-        }
-        Layout::Medium if !rows_shown && editing => {
-            framed(app, Zone::Card, Length::Fill, card_pane(app))
-        }
-        Layout::Medium if !rows_shown => message_pane(app),
-        Layout::Medium => row::with_capacity(3)
-            .height(Length::Fill)
-            .push(framed(
+    let wide = st.layout == Layout::Wide;
+    let (list, card) = match st.layout {
+        Layout::Narrow => (st.pane == Pane::List, st.pane == Pane::Card),
+        // Without rows, one message takes the room of both panes, unless a form is open.
+        _ if !rows_shown => (false, editing),
+        _ => (true, true),
+    };
+    let both = list && card;
+    let list_width = if both {
+        Length::Fixed(list_w)
+    } else {
+        Length::Fill
+    };
+    let base = crate::slots::beside([
+        (wide && st.sidebar_open)
+            .then(|| framed(app, Zone::Sidebar, Length::Shrink, sidebar(app, sidebar_w))),
+        (wide && st.sidebar_open).then(|| divider(app, Divider::Sidebar)),
+        if list {
+            Some(framed(
                 app,
                 Zone::List,
-                Length::Fixed(list_w),
+                list_width,
                 list_pane(app, Length::Fill),
             ))
-            .push(divider(app, Divider::List))
-            .push(framed(app, Zone::Card, Length::Fill, card_pane(app)))
-            .into(),
-        Layout::Narrow => match st.pane {
-            Pane::List => framed(app, Zone::List, Length::Fill, list_pane(app, Length::Fill)),
-            Pane::Card => framed(app, Zone::Card, Length::Fill, card_pane(app)),
+        } else {
+            (!card).then(|| message_pane(app))
         },
-    };
-    if st.layout != Layout::Wide && st.sidebar_open {
+        both.then(|| divider(app, Divider::List)),
+        card.then(|| framed(app, Zone::Card, Length::Fill, card_pane(app))),
+    ]);
+    // The stack is there without the overlay too, so the panes keep their place in it.
+    let mut layers = cosmic::iced::widget::stack([under_bars(app, base.into())]);
+    if !wide && st.sidebar_open {
         let scrim = mouse_area(
             widget::space::horizontal()
                 .width(Length::Fill)
                 .height(Length::Fill),
         )
         .on_press(Message::ToggleSidebar);
-        let overlay = row::with_capacity(2).push(overlay_sidebar(app)).push(scrim);
-        return cosmic::iced::widget::stack([under_bars(app, base), overlay.into()]).into();
+        layers = layers.push(row::with_capacity(2).push(overlay_sidebar(app)).push(scrim));
     }
-    under_bars(app, base)
+    layers.into()
 }
 
 /// What the sign-in button leads to.
@@ -290,38 +271,40 @@ pub(crate) fn next_steps(held: bool, google: bool) -> String {
 fn under_bars<'a>(app: &'a App, panes: Element<'a, Message>) -> Element<'a, Message> {
     let st = &app.state;
     let narrow = st.layout == Layout::Narrow;
-    let bars = st.sign_in_bars();
-    if bars.is_empty() || st.list_view() == ListView::EmptyScope {
-        return panes;
-    }
     let sp = theme::spacing();
-    let mut col = column::with_capacity(bars.len()).spacing(sp.space_xxs);
-    for n in bars {
-        let stale = match n.what {
-            Lists::Missing => fl!("account-contacts-missing"),
-            Lists::Saved | Lists::None => fl!("account-contacts-saved"),
-        };
-        let held = st.held(&n.uid);
-        let what = if held {
-            fl!("account-signed-out", name = n.name.as_str())
-        } else {
-            fl!("account-password", name = n.name.as_str())
-        };
-        col = col.push(
-            account_bar::Bar {
+    let bars = if st.list_view() == ListView::EmptyScope {
+        Vec::new()
+    } else {
+        st.sign_in_bars()
+    };
+    let parts: Vec<_> = bars
+        .iter()
+        .map(|n| {
+            let stale = match n.what {
+                Lists::Missing => fl!("account-contacts-missing"),
+                Lists::Saved | Lists::None => fl!("account-contacts-saved"),
+            };
+            let held = st.held(&n.uid);
+            let what = if held {
+                fl!("account-signed-out", name = n.name.as_str())
+            } else {
+                fl!("account-password", name = n.name.as_str())
+            };
+            let bar = account_bar::Bar {
                 message: format!("{what} {stale}"),
                 hint: Some(next_steps(held, st.is_google(&n.uid))),
                 action: held.then(|| (fl!("sign-in"), Message::OpenAccounts)),
-                close: Some((fl!("close"), Message::CloseSignIn(n.uid))),
-            }
-            .view(narrow),
-        );
-    }
-    column::with_capacity(2)
-        .spacing(sp.space_xxs)
-        .push(container(col).padding([sp.space_xxs, sp.space_xs]))
-        .push(panes)
-        .into()
+                close: Some((fl!("close"), Message::CloseSignIn(n.uid.clone()))),
+            };
+            (n.uid.as_str(), bar.view(narrow))
+        })
+        .collect();
+    let bars = (!parts.is_empty()).then(|| {
+        container(crate::slots::named(parts, sp.space_xxs.into()))
+            .padding([sp.space_xxs, sp.space_xs])
+            .into()
+    });
+    crate::slots::under([bars], sp.space_xxs.into(), panes).into()
 }
 
 /// The line between two panes. Dragging it sets the width of the pane before it; a double click restores the
@@ -565,22 +548,23 @@ fn section_heading<'a>(label: String) -> Element<'a, Message> {
 // ---- list
 
 /// The service banners that sit above the list.
-fn banners(app: &App) -> Vec<Element<'_, Message>> {
+fn banners(app: &App) -> [Option<Element<'_, Message>>; 2] {
     let st = &app.state;
-    let mut out = Vec::new();
-    if !st.failed_books().is_empty() && st.list_view() != ListView::BookFailed {
-        out.push(banner(
-            fl!("book-failed", books = failed_names(st)),
-            Some((fl!("try-again"), Message::Retry)),
-        ));
-    }
-    if let Some(u) = st.service_banner() {
-        out.push(banner(
-            unavailable_text(u),
-            Some((fl!("try-again"), Message::Retry)),
-        ));
-    }
-    out
+    let failed = !st.failed_books().is_empty() && st.list_view() != ListView::BookFailed;
+    [
+        failed.then(|| {
+            banner(
+                fl!("book-failed", books = failed_names(st)),
+                Some((fl!("try-again"), Message::Retry)),
+            )
+        }),
+        st.service_banner().map(|u| {
+            banner(
+                unavailable_text(u),
+                Some((fl!("try-again"), Message::Retry)),
+            )
+        }),
+    ]
 }
 
 /// What fills the list when there are no rows to show; `None` when there are rows.
@@ -662,17 +646,16 @@ fn message(app: &App) -> Option<Element<'static, Message>> {
 fn list_pane(app: &App, width: Length) -> Element<'_, Message> {
     let st = &app.state;
     let sp = theme::spacing();
-    let mut col = column::with_capacity(5)
-        .spacing(sp.space_xxs)
-        .width(width)
-        .height(Length::Fill);
-    if st.layout == Layout::Narrow {
-        col = col.push(search_field(app, Length::Fill));
-    }
-    for b in banners(app) {
-        col = col.push(b);
-    }
-    col.push(message(app).unwrap_or_else(|| rows(app))).into()
+    let search = (st.layout == Layout::Narrow).then(|| search_field(app, Length::Fill));
+    let [failed, service] = banners(app);
+    crate::slots::under(
+        [search, failed, service],
+        sp.space_xxs.into(),
+        message(app).unwrap_or_else(|| rows(app)),
+    )
+    .width(width)
+    .height(Length::Fill)
+    .into()
 }
 
 fn failed_names(st: &crate::state::State) -> String {
@@ -686,15 +669,13 @@ fn failed_names(st: &crate::state::State) -> String {
 /// With no rows to list, one message is centered over the list and card panes together.
 fn message_pane(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
-    let mut col = column::with_capacity(3)
-        .spacing(sp.space_xxs)
-        .width(Length::Fill)
-        .height(Length::Fill);
-    for b in banners(app) {
-        col = col.push(b);
-    }
-    col.push(message(app).expect("there is a message when there are no rows"))
-        .into()
+    crate::slots::under(
+        banners(app),
+        sp.space_xxs.into(),
+        message(app).expect("there is a message when there are no rows"),
+    )
+    .height(Length::Fill)
+    .into()
 }
 
 fn unavailable_text(u: Unavailable) -> String {
@@ -1130,44 +1111,39 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         .max_width(620);
 
     let key = crate::edit_app::key_of(&id);
-    match app.draft_state(&id) {
-        Some(contacts_core::DraftState::WaitingToSync) => {
-            col = col.push(
-                row::with_capacity(2)
-                    .spacing(sp.space_xxs)
-                    .align_y(Alignment::Center)
-                    .push(icon::from_name("emblem-synchronizing-symbolic").size(16))
-                    .push(text::body(fl!("waiting-to-sync"))),
-            );
-        }
-        Some(contacts_core::DraftState::Replaced) => {
-            col = col.push(banner_with(
-                fl!("notice-replaced", name = view.name.clone()),
-                Some((
-                    fl!("edit-review"),
-                    Message::Edit(EditMsg::Reopen(Some(key.clone()))),
-                )),
-                Some((
-                    fl!("edit-discard"),
-                    Message::Edit(EditMsg::DiscardDraft(key.clone())),
-                )),
-            ));
-        }
-        Some(_) => {
-            col = col.push(banner_with(
-                fl!("draft-banner"),
-                Some((
-                    fl!("draft-continue"),
-                    Message::Edit(EditMsg::Reopen(Some(key.clone()))),
-                )),
-                Some((
-                    fl!("edit-discard"),
-                    Message::Edit(EditMsg::DiscardDraft(key.clone())),
-                )),
-            ));
-        }
-        None => {}
-    }
+    let draft: Option<Element<'_, Message>> = match app.draft_state(&id) {
+        Some(contacts_core::DraftState::WaitingToSync) => Some(
+            row::with_capacity(2)
+                .spacing(sp.space_xxs)
+                .align_y(Alignment::Center)
+                .push(icon::from_name("emblem-synchronizing-symbolic").size(16))
+                .push(text::body(fl!("waiting-to-sync")))
+                .into(),
+        ),
+        Some(contacts_core::DraftState::Replaced) => Some(banner_with(
+            fl!("notice-replaced", name = view.name.clone()),
+            Some((
+                fl!("edit-review"),
+                Message::Edit(EditMsg::Reopen(Some(key.clone()))),
+            )),
+            Some((
+                fl!("edit-discard"),
+                Message::Edit(EditMsg::DiscardDraft(key.clone())),
+            )),
+        )),
+        Some(_) => Some(banner_with(
+            fl!("draft-banner"),
+            Some((
+                fl!("draft-continue"),
+                Message::Edit(EditMsg::Reopen(Some(key.clone()))),
+            )),
+            Some((
+                fl!("edit-discard"),
+                Message::Edit(EditMsg::DiscardDraft(key.clone())),
+            )),
+        )),
+        None => None,
+    };
     let mut buttons: Vec<Element<'_, Message>> = Vec::new();
     if !view.read_only && !matches!(view.kind, Kind::MailingList | Kind::AppleGroup) {
         buttons.push(
@@ -1279,7 +1255,8 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         r = r.push(text::caption(fl!("saved-in", book = book.clone())));
         col = col.push(r);
     }
-    crate::form_row::pane(None, buttons, col.into(), app.card_scroll_id.clone())
+    let body = crate::slots::under([draft], TILE_GAP, col).max_width(620);
+    crate::form_row::pane(None, buttons, body.into(), app.card_scroll_id.clone())
 }
 
 fn section<'a>(title: String, body: Element<'a, Message>) -> Element<'a, Message> {
