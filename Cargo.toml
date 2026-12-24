@@ -14,6 +14,8 @@ contacts-core = { path = "crates/contacts-core" }
 eds = { path = "crates/eds" }
 # Which online accounts work, and the rules for saying so; a copy of code shared with other apps (vendor/README.md).
 eds-calendar = { path = "vendor/eds-calendar" }
+# The warning bar for such an account, shared the same way.
+account-bar = { path = "vendor/account-bar" }
 cosmic-keylabel = { path = "crates/cosmic-keylabel" }
 # Software renderer only: the GPU renderer starts later and uses more memory (docs/DESIGN.md).
 libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false, features = ["winit", "wayland", "tokio", "multi-window", "desktop", "desktop-systemd-scope", "single-instance", "xdg-portal", "about"] }

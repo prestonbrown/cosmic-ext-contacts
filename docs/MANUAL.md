@@ -221,6 +221,8 @@ in in Online Accounts.
 - The saved contacts stay visible, or are missing if none were saved.
 - A change to one of the account's contacts cannot reach it. A save or delete can take a minute or two to fail.
 - If a save fails, your edit is kept on this computer. Save it again after you sign in.
+- In Online Accounts, pick the account, then **Sign In**. Your browser follows.
+- For a Google account, Google asks for access for "GNOME". That is expected.
 - **Close** hides the bar. **Sign in…** then shows under the account's first address book.
 
 **A new account's contacts do not appear.** Check that contacts are switched on for the account in Online Accounts.

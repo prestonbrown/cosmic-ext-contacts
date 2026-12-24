@@ -103,9 +103,7 @@ fn an_announced_failure_is_reported_with_its_words_until_forgotten() {
         "error",
         "No credentials found in the keyring",
     );
-    reaches(&watch, |s| {
-        *s == State::Error("No credentials found in the keyring".into())
-    });
+    reaches(&watch, |s| *s == State::NeedsSignIn);
     watch.forget();
     reaches(&watch, |s| *s == State::Fine);
 }
@@ -194,7 +192,9 @@ fn a_calendars_error_signal_counts_for_its_account() {
         &"Server said 500",
     )
     .unwrap();
-    reaches(&watch, |s| *s == State::Error("Server said 500".into()));
+    reaches(&watch, |s| {
+        *s == State::Error("Work: Server said 500".into())
+    });
 }
 
 /// Opens the calendar and has it fetched. It stays open as long as the connection does.
@@ -304,4 +304,46 @@ fn the_network_coming_and_going_is_followed() {
     // Without NetworkManager nothing says there is no network.
     conn.release_name("org.freedesktop.NetworkManager").unwrap();
     reaches(&watch, |s| *s == State::Fine);
+}
+
+const NO_KEY: &str = "Failed to obtain an access token: No credentials found in the keyring";
+
+#[test]
+fn what_was_announced_before_a_sign_in_does_not_mark_a_new_watcher() {
+    let rig = Rig::with_account();
+    // A part of the account that is not connected, as an online collection is while nothing uses it.
+    write_refusing_calendar(&rig);
+    drop(hold_open(&rig, "rig-remote"));
+    let end = Instant::now() + Duration::from_secs(20);
+    while !rig
+        .client()
+        .sources()
+        .unwrap()
+        .iter()
+        .any(|s| s.uid == "rig-remote" && s.status == "disconnected")
+    {
+        assert!(Instant::now() < end, "the new source is not disconnected");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let conn = connection::Builder::address(rig.bus.as_str())
+        .unwrap()
+        .build()
+        .unwrap();
+    rig.set_attention(true);
+    let early = health::watch(&config(&rig));
+    reaches(&early, |s| *s == State::NeedsSignIn);
+    announce(&conn, "rig-remote", "error", NO_KEY);
+    rig.set_attention(false);
+    reaches(&early, |s| *s == State::Fine);
+    // A request the registry still answers with, though nobody is signed out: the watcher that starts now
+    // does not take it.
+    drop(early);
+    announce(&conn, "rig-remote", "error", NO_KEY);
+    let late = health::watch(&config(&rig));
+    let first = late.reports().recv_blocking().unwrap();
+    assert_eq!(first[0].state, State::Fine, "{first:?}");
+    stays(&late, Duration::from_secs(12), &State::Fine);
+    // Said again while someone listens, it is true now.
+    announce(&conn, "rig-remote", "error", NO_KEY);
+    reaches(&late, |s| *s == State::NeedsSignIn);
 }

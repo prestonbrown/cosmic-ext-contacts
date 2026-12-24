@@ -269,9 +269,54 @@ pub fn content(app: &App) -> Element<'_, Message> {
         )
         .on_press(Message::ToggleSidebar);
         let overlay = row::with_capacity(2).push(overlay_sidebar(app)).push(scrim);
-        return cosmic::iced::widget::stack([base, overlay.into()]).into();
+        return cosmic::iced::widget::stack([under_bars(app, base), overlay.into()]).into();
     }
-    base
+    under_bars(app, base)
+}
+
+/// What the sign-in button leads to.
+pub(crate) fn next_steps(google: bool) -> String {
+    if google {
+        format!("{} {}", fl!("sign-in-next"), fl!("sign-in-google"))
+    } else {
+        fl!("sign-in-next")
+    }
+}
+
+/// The panes, with a bar across all of them for each signed-out account. With nothing but signed-out books
+/// in scope, the empty state says so instead.
+fn under_bars<'a>(app: &'a App, panes: Element<'a, Message>) -> Element<'a, Message> {
+    let st = &app.state;
+    let narrow = st.layout == Layout::Narrow;
+    let bars = st.sign_in_bars();
+    if bars.is_empty() || st.list_view() == ListView::EmptyScope {
+        return panes;
+    }
+    let sp = theme::spacing();
+    let mut col = column::with_capacity(bars.len()).spacing(sp.space_xxs);
+    for n in bars {
+        let stale = match n.what {
+            Lists::Missing => fl!("account-contacts-missing"),
+            Lists::Saved | Lists::None => fl!("account-contacts-saved"),
+        };
+        col = col.push(
+            account_bar::Bar {
+                message: format!(
+                    "{} {stale}",
+                    fl!("account-signed-out", name = n.name.as_str())
+                ),
+                hint: Some(next_steps(st.is_google(&n.uid))),
+                action: Some((fl!("sign-in"), Message::OpenAccounts)),
+                close: Some((fl!("close"), Message::CloseSignIn(n.uid))),
+            }
+            .view(narrow),
+        );
+    }
+    column::with_capacity(2)
+        .spacing(sp.space_xxs)
+        .push(container(col).padding([sp.space_xxs, sp.space_xs]))
+        .push(panes)
+        .into()
 }
 
 /// The line between two panes. Dragging it sets the width of the pane before it; a double click restores the
@@ -378,7 +423,7 @@ fn sidebar_item<'a>(
     r = match trailing {
         Trailing::Count(n) => r.push(text::caption(n.to_string())),
         Trailing::Lock => r.push(icon::from_name("changes-prevent-symbolic").size(14)),
-        Trailing::Warning(name) => r.push(icon::from_name(name).size(16)),
+        Trailing::Warning(name) => r.push(account_bar::mark_with(name, 16)),
     };
     let item = button::custom(r)
         .padding([sp.space_xs, sp.space_xs])
@@ -514,30 +559,10 @@ fn section_heading<'a>(label: String) -> Element<'a, Message> {
 
 // ---- list
 
-/// The sign-in and service banners that sit above the list.
+/// The service banners that sit above the list.
 fn banners(app: &App) -> Vec<Element<'_, Message>> {
     let st = &app.state;
     let mut out = Vec::new();
-    // With nothing but signed-out books in scope, the empty state says so instead.
-    let in_empty_scope = st.list_view() == ListView::EmptyScope;
-    for n in st.sign_in_bars() {
-        if in_empty_scope {
-            break;
-        }
-        let stale = match n.what {
-            Lists::Missing => fl!("account-contacts-missing"),
-            Lists::Saved | Lists::None => fl!("account-contacts-saved"),
-        };
-        let message = format!(
-            "{} {stale}",
-            fl!("account-signed-out", name = n.name.as_str())
-        );
-        out.push(banner_with(
-            message,
-            Some((fl!("sign-in"), Message::OpenAccounts)),
-            Some((fl!("close"), Message::CloseSignIn(n.uid))),
-        ));
-    }
     if !st.failed_books().is_empty() && st.list_view() != ListView::BookFailed {
         out.push(banner(
             fl!("book-failed", books = failed_names(st)),

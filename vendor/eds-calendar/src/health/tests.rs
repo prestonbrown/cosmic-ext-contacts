@@ -60,7 +60,7 @@ fn book() -> (Book, Clock) {
     let clock = Clock(Instant::now());
     let mut b = Book::default();
     b.set_sources(sources("disconnected"), clock.at(0));
-    b.set_goa(goa(false), clock.at(0));
+    b.set_goa(goa(false));
     (b, clock)
 }
 
@@ -100,36 +100,80 @@ fn only_accounts_are_listed_and_a_disconnected_source_is_not_a_fault() {
 fn attention_needed_means_signed_out_until_it_clears() {
     let (mut b, t) = book();
     b.error("work", NO_KEY, t.at(1));
-    b.set_goa(goa(true), t.at(1));
+    b.set_goa(goa(true));
     assert_eq!(state(&b, t.at(1)), State::NeedsSignIn);
     // Signing in again drops what was announced while signed out.
-    b.set_goa(goa(false), t.at(2));
+    b.set_goa(goa(false));
     assert_eq!(state(&b, t.at(2)), State::Fine);
 }
 
 #[test]
-fn after_signing_in_a_source_eds_has_not_tried_again_is_given_a_minute() {
+fn signing_in_drops_what_every_source_of_the_account_said_before() {
     let (mut b, t) = book();
     b.set_status("work", "awaiting-credentials", t.at(1));
     b.credentials_required("work", "rejected", OTHER, "Unauthorized", t.at(1));
-    b.set_goa(goa(true), t.at(2));
-    b.set_goa(goa(false), t.at(10));
-    assert_eq!(state(&b, t.at(10)), State::Fine);
-    assert_eq!(state(&b, t.at(69)), State::Fine);
-    assert_eq!(state(&b, t.at(70)), State::NeedsSignIn);
-    b.set_status("work", "connecting", t.at(71));
-    b.set_status("work", "connected", t.at(72));
-    assert_eq!(state(&b, t.at(72)), State::Fine);
+    b.credentials_required("acct", "error", OTHER, NO_KEY, t.at(1));
+    b.error("tasks", "Server said 500", t.at(1));
+    b.set_goa(goa(true));
+    b.set_goa(goa(false));
+    // Only some sources reconnect.
+    b.set_status("work", "connected", t.at(11));
+    assert_eq!(state(&b, t.at(11)), State::Fine);
+    assert_eq!(state(&b, t.at(10_000)), State::Fine);
+    // What is still wrong is said again, and counts.
+    b.credentials_required("acct", "error", OTHER, NO_KEY, t.at(10_001));
+    assert_eq!(state(&b, t.at(10_001)), State::NeedsSignIn);
+}
+
+#[test]
+fn a_missing_token_is_a_sign_in_problem_until_a_part_of_the_account_connects() {
+    let (mut b, t) = book();
+    b.credentials_required("acct", "error", OTHER, NO_KEY, t.at(1));
+    assert_eq!(state(&b, t.at(1)), State::NeedsSignIn);
+    b.set_status("work", "connecting", t.at(2));
+    b.set_status("work", "connected", t.at(3));
+    assert_eq!(state(&b, t.at(3)), State::Fine);
+}
+
+#[test]
+fn an_old_request_of_an_online_account_that_stopped_trying_is_not_replayed() {
+    let (mut b, t) = book();
+    assert!(!b.replays("work"));
+    b.set_status("work", "awaiting-credentials", t.at(1));
+    assert!(b.replays("work"));
+    b.set_status("work", "connected", t.at(2));
+    assert!(!b.replays("work"));
+    // An account with a password of its own has nobody else to say what is wrong.
+    let (b, _) = password_book("disconnected");
+    assert!(b.replays("work"));
+}
+
+#[test]
+fn an_error_names_the_part_that_fails_when_the_rest_does_not() {
+    let (mut b, t) = book();
+    b.error("work", "Server said 500", t.at(1));
+    assert_eq!(
+        state(&b, t.at(1)),
+        State::Error("Work: Server said 500".into())
+    );
+    b.error("tasks", "Server said 500", t.at(2));
+    assert_eq!(state(&b, t.at(2)), State::Error("Server said 500".into()));
 }
 
 #[test]
 fn an_error_of_a_calendar_or_a_refresh_is_kept_with_its_words() {
     let (mut b, t) = book();
     b.error("work", "Server said 500", t.at(1));
-    assert_eq!(state(&b, t.at(1)), State::Error("Server said 500".into()));
+    assert_eq!(
+        state(&b, t.at(1)),
+        State::Error("Work: Server said 500".into())
+    );
     let (mut b, t) = book();
-    b.credentials_required("tasks", "error", OTHER, NO_KEY, t.at(1));
-    assert_eq!(state(&b, t.at(1)), State::Error(NO_KEY.into()));
+    b.credentials_required("tasks", "error", OTHER, "No space left", t.at(1));
+    assert_eq!(
+        state(&b, t.at(1)),
+        State::Error("Chores: No space left".into())
+    );
 }
 
 #[test]
@@ -170,8 +214,14 @@ fn a_failed_token_request_is_an_error_though_the_source_still_waits() {
     let (mut b, t) = book();
     b.set_status("work", "awaiting-credentials", t.at(1));
     b.credentials_required("work", "error", OTHER, "Server said 503", t.at(2));
-    assert_eq!(state(&b, t.at(2)), State::Error("Server said 503".into()));
-    assert_eq!(state(&b, t.at(300)), State::Error("Server said 503".into()));
+    assert_eq!(
+        state(&b, t.at(2)),
+        State::Error("Work: Server said 503".into())
+    );
+    assert_eq!(
+        state(&b, t.at(300)),
+        State::Error("Work: Server said 503".into())
+    );
 }
 
 #[test]
@@ -180,7 +230,10 @@ fn a_server_that_is_not_reached_is_not_an_error() {
     b.error("work", "Could not resolve host: example.test", t.at(1));
     assert_eq!(state(&b, t.at(1)), State::Unreachable);
     b.error("tasks", "Server said 500", t.at(1));
-    assert_eq!(state(&b, t.at(1)), State::Error("Server said 500".into()));
+    assert_eq!(
+        state(&b, t.at(1)),
+        State::Error("Chores: Server said 500".into())
+    );
 }
 
 #[test]
@@ -190,9 +243,9 @@ fn without_a_network_accounts_are_unreachable_but_a_known_sign_out_still_shows()
     assert_eq!(state(&b, t.at(1)), State::Unreachable);
     b.error("work", "Server said 500", t.at(1));
     assert_eq!(state(&b, t.at(1)), State::Unreachable);
-    b.set_goa(goa(true), t.at(2));
+    b.set_goa(goa(true));
     assert_eq!(state(&b, t.at(2)), State::NeedsSignIn);
-    b.set_goa(goa(false), t.at(3));
+    b.set_goa(goa(false));
     // What failed while offline is gone once the network is back.
     b.error("work", "Server said 500", t.at(3));
     b.set_online(true, t.at(4));
@@ -207,7 +260,10 @@ fn connecting_drops_the_error_and_staying_connected_keeps_it() {
     assert_eq!(state(&b, t.at(2)), State::Fine);
     b.error("work", "Server said 500", t.at(3));
     b.set_sources(sources("connected"), t.at(4));
-    assert_eq!(state(&b, t.at(4)), State::Error("Server said 500".into()));
+    assert_eq!(
+        state(&b, t.at(4)),
+        State::Error("Work: Server said 500".into())
+    );
     b.forget(t.at(5));
     assert_eq!(state(&b, t.at(5)), State::Fine);
 }

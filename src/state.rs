@@ -359,6 +359,18 @@ impl State {
         self.sign_ins.close(account);
     }
 
+    /// Whether the account is a Google one.
+    pub fn is_google(&self, account: &str) -> bool {
+        self.sign_ins.is_google(account)
+    }
+
+    /// Whether the account of this book is a Google one.
+    pub fn book_is_google(&self, book: &str) -> bool {
+        self.books
+            .get(book)
+            .is_some_and(|b| self.is_google(&b.book.account_uid))
+    }
+
     /// Whether the sidebar offers "Sign in…" under this book: once per signed-out account, under the first
     /// of its books, after the account's bar was closed.
     pub fn sign_in_link(&self, book: &str) -> bool {

@@ -71,6 +71,14 @@ impl SignIns {
             .filter(|s| **s != State::Fine)
     }
 
+    /// Whether the account is a Google one. Google's sign-in page asks for access under the name "GNOME",
+    /// which is worth saying beforehand.
+    pub fn is_google(&self, uid: &str) -> bool {
+        self.list
+            .iter()
+            .any(|a| a.uid == uid && a.provider == "Google")
+    }
+
     /// The signed-out accounts of which `shown` finds something in the app.
     pub fn signed_out<T>(&self, shown: impl Fn(&str) -> Option<T>) -> Vec<Notice<T>> {
         self.list
@@ -184,5 +192,17 @@ mod tests {
         a.set(vec![river(broken.clone())]);
         assert_eq!(a.trouble("acct"), Some(&broken));
         assert_eq!(a.bars(any), []);
+    }
+
+    #[test]
+    fn only_a_google_account_is_google() {
+        let mut s = SignIns::default();
+        s.set(vec![river(State::NeedsSignIn)]);
+        assert!(s.is_google("acct"));
+        assert!(!s.is_google("other"));
+        let mut own = river(State::NeedsSignIn);
+        own.provider = "Nextcloud".into();
+        s.set(vec![own]);
+        assert!(!s.is_google("acct"));
     }
 }

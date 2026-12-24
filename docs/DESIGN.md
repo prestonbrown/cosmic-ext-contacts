@@ -122,7 +122,9 @@ step is the app's.
 and `eds_calendar::sign_in` holds which bar shows and where "Sign in…" goes:
 
 - A warning sign marks each address book of the account. Its cached cards still show.
-- A bar over the list names the account: its contacts show the last saved copy, or are missing. It has "Sign in…",
+- The bar is filled with the theme's warning color, and the sidebar mark has that color (the shared `account-bar`
+  crate). Under the message it says what "Sign in…" opens, and for Google accounts that Google will name "GNOME".
+- A bar across the window names the account: its contacts show the last saved copy, or are missing. It has "Sign in…",
   which opens Online Accounts, and Close, which hides it until the account has worked again.
 - After Close, "Sign in…" is under the account's first book in the sidebar. It is never there beside the bar.
 - The edit form says that a change cannot reach the account. Saving is still allowed: a save that fails keeps the

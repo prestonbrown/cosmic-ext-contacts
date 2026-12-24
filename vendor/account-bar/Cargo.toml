@@ -1,0 +1,11 @@
+[package]
+name = "account-bar"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+description = "The warning bar and mark for an online account that is not working, the same in every app"
+
+# The app that builds this picks libcosmic's version and features.
+[dependencies]
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false }

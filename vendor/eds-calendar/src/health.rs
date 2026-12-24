@@ -8,7 +8,8 @@
 //!
 //! An error EDS announces stays until the source connects, the account stops needing attention, the
 //! network comes back, [`Watch::forget`] is called, or two of the source's fetches have passed without a
-//! word of it: a lasting one is announced again on each fetch.
+//! word of it: a lasting one is announced again on each fetch. What a source of an Online Accounts account
+//! announced before the watcher started counts only while the source still tries to connect.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -85,6 +86,8 @@ enum Failure {
     /// Waiting for a password nobody has given.
     Asked,
     Rejected,
+    /// There is no token in the keyring: only signing in puts one there.
+    NoToken,
     Unreachable,
     Message(String),
 }
@@ -193,6 +196,19 @@ fn is_network_error(name: &str, refused_is_auth: bool) -> bool {
     }
 }
 
+/// Whether an error says that no token is stored. EDS translates its messages, so this only helps in English.
+fn is_no_token(message: &str) -> bool {
+    message
+        .to_lowercase()
+        .contains("no credentials found in the keyring")
+}
+
+fn has_content(s: &RawSource) -> bool {
+    CONTENT
+        .iter()
+        .any(|c| s.data.lines().any(|l| l.trim() == format!("[{c}]")))
+}
+
 /// The longest an announced error is believed without being announced again.
 fn believed_for(s: &RawSource) -> Duration {
     // EDS's default is an hour.
@@ -237,6 +253,7 @@ impl Book {
         match status {
             "connected" => {
                 self.failures.remove(uid);
+                self.token_works(uid);
             }
             AWAITING => self.asked(uid, now, false),
             // Still the same attempt.
@@ -253,11 +270,22 @@ impl Book {
         }
     }
 
+    /// A source that connects shows that its account has a token again, also for the parts of the account
+    /// that never connect themselves.
+    fn token_works(&mut self, uid: &str) {
+        let by_uid: HashMap<&str, &RawSource> =
+            self.sources.iter().map(|s| (s.uid.as_str(), s)).collect();
+        let Some(s) = by_uid.get(uid) else { return };
+        let above: Vec<&str> = chain(&by_uid, s).iter().map(|p| p.uid.as_str()).collect();
+        self.failures
+            .retain(|uid, told| told.what != Failure::NoToken || !above.contains(&uid.as_str()));
+    }
+
     /// The source waits for credentials. `replace`: also when a failure is known already.
     fn asked(&mut self, uid: &str, now: Instant, replace: bool) {
         let keep = match self.failures.get(uid).map(|t| &t.what) {
             None => false,
-            Some(Failure::Asked | Failure::Rejected) => true,
+            Some(Failure::Asked | Failure::Rejected | Failure::NoToken) => true,
             Some(_) => !replace,
         };
         if !keep {
@@ -290,7 +318,7 @@ impl Book {
         });
     }
 
-    fn set_goa(&mut self, goa: Vec<Goa>, now: Instant) {
+    fn set_goa(&mut self, goa: Vec<Goa>) {
         let signed_in: Vec<&str> = goa
             .iter()
             .filter(|a| !a.attention && self.goa.iter().any(|o| o.id == a.id && o.attention))
@@ -308,7 +336,9 @@ impl Book {
                 })
                 .map(|s| s.uid.clone())
                 .collect();
-            self.start_over(now, |uid| theirs.iter().any(|t| t == uid));
+            // All of it was said while signed out. What is still wrong is announced again.
+            self.failures
+                .retain(|uid, _| !theirs.iter().any(|t| t == uid));
         }
         self.goa = goa;
     }
@@ -318,6 +348,19 @@ impl Book {
             self.start_over(now, |_| true);
         }
         self.online = online;
+    }
+
+    /// Whether what the source at `uid` announced before anyone listened may still be true. A source that
+    /// is connected is well. One of an Online Accounts account that has given up connecting keeps what it
+    /// last said long after the fault is gone, and Online Accounts itself says when a sign-in is needed.
+    fn replays(&self, uid: &str) -> bool {
+        let by_uid: HashMap<&str, &RawSource> =
+            self.sources.iter().map(|s| (s.uid.as_str(), s)).collect();
+        by_uid.get(uid).is_some_and(|s| match s.status.as_str() {
+            "" | "connected" => false,
+            "disconnected" => !chain(&by_uid, s).iter().any(|p| goa_id(p).is_some()),
+            _ => true,
+        })
     }
 
     fn credentials_required(
@@ -339,6 +382,7 @@ impl Book {
             "required" => return self.asked(uid, now, true),
             "" => return,
             // EDS also says "rejected" when the server refused the connection.
+            _ if is_no_token(message) => Failure::NoToken,
             _ if is_network_error(name, oauth2) || is_network(message) => Failure::Unreachable,
             "rejected" => Failure::Rejected,
             _ if message.is_empty() => return,
@@ -349,14 +393,18 @@ impl Book {
 
     fn error(&mut self, uid: &str, message: &str, now: Instant) {
         // Why the source does not connect says more than what failed because of it.
-        let known = self
-            .failures
-            .get(uid)
-            .is_some_and(|t| matches!(t.what, Failure::Asked | Failure::Rejected));
+        let known = self.failures.get(uid).is_some_and(|t| {
+            matches!(
+                t.what,
+                Failure::Asked | Failure::Rejected | Failure::NoToken
+            )
+        });
         if message.is_empty() || known {
             return;
         }
-        let what = if is_network(message) {
+        let what = if is_no_token(message) {
+            Failure::NoToken
+        } else if is_network(message) {
             Failure::Unreachable
         } else {
             Failure::Message(message.to_string())
@@ -375,8 +423,10 @@ impl Book {
             let Some(s) = sources.iter().find(|s| s.uid == *uid) else {
                 return false;
             };
-            !matches!(told.what, Failure::Unreachable | Failure::Message(_))
-                || s.status == AWAITING
+            !matches!(
+                told.what,
+                Failure::NoToken | Failure::Unreachable | Failure::Message(_)
+            ) || s.status == AWAITING
                 || now.duration_since(told.at) < believed_for(s)
         });
     }
@@ -388,17 +438,17 @@ impl Book {
         if !self.online {
             return State::Unreachable;
         }
-        let failures: Vec<&Failure> = members
+        let told: Vec<(&RawSource, &Failure)> = members
             .iter()
-            .filter_map(|s| self.failures.get(&s.uid))
-            .filter(|t| t.from <= now)
-            .map(|t| &t.what)
+            .filter_map(|s| Some((*s, self.failures.get(&s.uid)?)))
+            .filter(|(_, t)| t.from <= now)
+            .map(|(s, t)| (s, &t.what))
             .collect();
+        let failures: Vec<&Failure> = told.iter().map(|(_, f)| *f).collect();
         // Nobody types a password for an account Online Accounts holds: it says so itself when one is needed.
-        if failures
-            .iter()
-            .any(|f| **f == Failure::Rejected || (**f == Failure::Asked && !held))
-        {
+        if failures.iter().any(|f| {
+            matches!(f, Failure::Rejected | Failure::NoToken) || (**f == Failure::Asked && !held)
+        }) {
             return State::NeedsSignIn;
         }
         let message = failures.iter().find_map(|f| match f {
@@ -406,7 +456,10 @@ impl Book {
             _ => None,
         });
         match message {
-            Some(m) => State::Error(m.clone()),
+            Some(m) => State::Error(match failing_part(members, &told) {
+                Some(part) => format!("{part}: {m}"),
+                None => m.clone(),
+            }),
             None if failures.contains(&&Failure::Unreachable) => State::Unreachable,
             None => State::Fine,
         }
@@ -426,11 +479,7 @@ impl Book {
                 continue;
             }
             members.entry(top.uid.as_str()).or_default().push(s);
-            if chain.len() > 1
-                && CONTENT
-                    .iter()
-                    .any(|c| s.data.lines().any(|l| l.trim() == format!("[{c}]")))
-            {
+            if chain.len() > 1 && has_content(s) {
                 content.push(top.uid.as_str());
             }
         }
@@ -453,6 +502,22 @@ impl Book {
         out.sort_by(|a, b| (&a.name, &a.uid).cmp(&(&b.name, &b.uid)));
         out
     }
+}
+
+/// The names of the calendars, lists and address books an error message is about, when the account has
+/// others that do not fail.
+fn failing_part(members: &[&RawSource], told: &[(&RawSource, &Failure)]) -> Option<String> {
+    let name = |s: &RawSource| key_value(&s.data, "Data Source", "DisplayName").map(str::to_string);
+    let failing: Vec<&RawSource> = told
+        .iter()
+        .filter(|(s, f)| matches!(f, Failure::Message(_)) && has_content(s))
+        .map(|(s, _)| *s)
+        .collect();
+    if failing.len() >= members.iter().filter(|s| has_content(s)).count() {
+        return None;
+    }
+    let names: Vec<String> = failing.iter().filter_map(|s| name(s)).collect();
+    (!names.is_empty()).then(|| names.join(", "))
 }
 
 /// What to call `account` in a sentence: its provider ("Google"), with the account's own name when another
@@ -804,16 +869,14 @@ fn follow(
     book.set_sources(sources, Instant::now());
     // What EDS announced before this watcher was listening.
     for (path, uid) in &paths {
-        let not_connected = book
-            .sources
-            .iter()
-            .any(|s| s.uid == *uid && !matches!(s.status.as_str(), "" | "connected"));
-        if not_connected && let Some((reason, name, message)) = last_request(conn, path) {
+        if book.replays(uid)
+            && let Some((reason, name, message)) = last_request(conn, path)
+        {
             book.credentials_required(uid, &reason, &name, &message, Instant::now());
         }
     }
     if let Some(goa) = read_goa(conn) {
-        book.set_goa(goa, Instant::now());
+        book.set_goa(goa);
     }
     book.set_online(network.online(), Instant::now());
     let mut report = |book: &Book| {
@@ -860,7 +923,7 @@ fn follow(
             if std::mem::take(&mut read_goa_due)
                 && let Some(goa) = read_goa(conn)
             {
-                book.set_goa(goa, Instant::now());
+                book.set_goa(goa);
             }
             let now = Instant::now();
             book.set_online(network.online(), now);

@@ -1,11 +1,12 @@
 # Code carried in this repository
 
-Do not edit `eds-calendar/` or `fake-goa.py` here. They are copies of code shared with other apps, made by
+Do not edit `eds-calendar/`, `account-bar/` or `fake-goa.py` here. They are copies of code shared with other apps, made by
 `tools/sync-shared.sh`; `tools/sync-shared.sh --check` fails when they differ from the source.
 
 | Path | What it is | Source commit | License |
 |---|---|---|---|
-| `eds-calendar/` | Evolution Data Server over D-Bus; Contacts uses its account health and sign-in rules | cosmic-ext-eds 20c0d37346fe58a461631f4e28934ee49fe6cc81 | GPL-3.0-or-later |
+| `eds-calendar/` | Evolution Data Server over D-Bus; Contacts uses its account health and sign-in rules | cosmic-ext-eds c4ff933edbff3e3a1202f14accff6e6538c46242 | GPL-3.0-or-later |
+| `account-bar/` | the warning bar and mark for an online account that is not working | the same | GPL-3.0-or-later |
 | `fake-goa.py` | a stand-in Online Accounts for tests | the same | GPL-3.0-or-later |
 | `iced_graphics/` | libcosmic's renderer crate with one change, see its `PATCH.md` | not synced | MIT |
 

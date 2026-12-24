@@ -4,7 +4,8 @@
 
 - The package now includes the licenses of the fonts built into it.
 - Says in a bar when an online account needs you to sign in again, and while you edit one of its contacts. The bar
-  can be closed. A book that is only still connecting is no longer marked.
+  can be closed. A book that is only still connecting is no longer marked. The bar is in the warning color and
+  says what "Sign in…" opens.
 
 ## 0.2.0 (2026-12-22)
 

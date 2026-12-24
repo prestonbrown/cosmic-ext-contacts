@@ -19,29 +19,32 @@ git -C "$EDS_REPO" rev-parse --verify -q HEAD > /dev/null || die "no checkout at
 
 stage=$(mktemp -d)
 trap 'rm -rf "${stage:?}"' EXIT
-git -C "$EDS_REPO" archive HEAD -- eds-calendar tools/fake-goa.py LICENSE | tar -x -C "$stage"
+git -C "$EDS_REPO" archive HEAD -- eds-calendar account-bar tools/fake-goa.py LICENSE | tar -x -C "$stage"
+cp "$stage/LICENSE" "$stage/account-bar/LICENSE"
 mv "$stage/LICENSE" "$stage/eds-calendar/LICENSE"
 mv "$stage/tools/fake-goa.py" "$stage/fake-goa.py"
 rmdir "$stage/tools"
 
 if [ "$mode" = --check ]; then
     diff -rq "$stage/eds-calendar" vendor/eds-calendar || die "vendor/ does not match the source; run tools/sync-shared.sh"
+    diff -rq "$stage/account-bar" vendor/account-bar || die "vendor/ does not match the source; run tools/sync-shared.sh"
     cmp "$stage/fake-goa.py" vendor/fake-goa.py || die "vendor/ does not match the source; run tools/sync-shared.sh"
     echo "vendor/ matches the source"
     exit 0
 fi
 
-rm -rf vendor/eds-calendar vendor/fake-goa.py
-cp -a "$stage/eds-calendar" "$stage/fake-goa.py" vendor/
+rm -rf vendor/eds-calendar vendor/account-bar vendor/fake-goa.py
+cp -a "$stage/eds-calendar" "$stage/account-bar" "$stage/fake-goa.py" vendor/
 cat > vendor/README.md <<EOF2
 # Code carried in this repository
 
-Do not edit \`eds-calendar/\` or \`fake-goa.py\` here. They are copies of code shared with other apps, made by
+Do not edit \`eds-calendar/\`, \`account-bar/\` or \`fake-goa.py\` here. They are copies of code shared with other apps, made by
 \`tools/sync-shared.sh\`; \`tools/sync-shared.sh --check\` fails when they differ from the source.
 
 | Path | What it is | Source commit | License |
 |---|---|---|---|
 | \`eds-calendar/\` | Evolution Data Server over D-Bus; Contacts uses its account health and sign-in rules | cosmic-ext-eds $(git -C "$EDS_REPO" rev-parse HEAD) | GPL-3.0-or-later |
+| \`account-bar/\` | the warning bar and mark for an online account that is not working | the same | GPL-3.0-or-later |
 | \`fake-goa.py\` | a stand-in Online Accounts for tests | the same | GPL-3.0-or-later |
 | \`iced_graphics/\` | libcosmic's renderer crate with one change, see its \`PATCH.md\` | not synced | MIT |
 

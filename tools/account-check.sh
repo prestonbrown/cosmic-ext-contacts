@@ -48,15 +48,15 @@ for theme in dark light; do
     check "the sign-out is noticed while running ($theme)" logged_n "accounts: 1, 1 not working" 1
     sleep 1.5
     shotas "account-signed-out-$theme"
-    click ${SIGNIN_X:-340} ${SIGNIN_Y:-132}
+    click ${SIGNIN_X:-952} ${SIGNIN_Y:-97}
     check "Sign in… on the bar opens Online Accounts ($theme)" opened 1
     # The first contact of a signed-out account, and its edit form.
-    click ${BOOK_X:-90} ${BOOK_Y:-272}
-    click ${ROW_X:-380} ${ROW_Y:-228}
+    click ${BOOK_X:-90} ${BOOK_Y:-379}
+    click ${ROW_X:-380} ${ROW_Y:-216}
     vdesk sh wtype -M ctrl -k e -m ctrl > /dev/null; sleep 1.2
     shotas "account-edit-$theme"
     vdesk key Escape > /dev/null; sleep 1.0
-    click ${CLOSE_X:-430} ${SIGNIN_Y:-132}
+    click ${CLOSE_X:-1042} ${SIGNIN_Y:-97}
     shotas "account-bar-closed-$theme"
     click ${LINK_X:-74} ${LINK_Y:-264}
     check "with the bar closed, Sign in… under the account's book opens Online Accounts ($theme)" opened 2

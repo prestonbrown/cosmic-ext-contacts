@@ -769,16 +769,24 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
         .width(Length::Fill)
         .max_width(FORM_W);
     if let Some(account) = app.state.signed_out_account(&s.book) {
-        col = col.push(crate::view::banner_with(
-            format!(
-                "{} {}",
-                fl!("account-signed-out", name = account.as_str()),
-                fl!("account-edit-waits")
-            ),
-            (!app.state.bar_offers_sign_in(&s.book))
-                .then(|| (fl!("sign-in"), Message::OpenAccounts)),
-            None,
-        ));
+        col = col.push(
+            account_bar::Bar {
+                message: fl!("account-signed-out", name = account.as_str()),
+                hint: Some(if app.state.bar_offers_sign_in(&s.book) {
+                    fl!("account-edit-waits")
+                } else {
+                    format!(
+                        "{} {}",
+                        fl!("account-edit-waits"),
+                        crate::view::next_steps(app.state.book_is_google(&s.book))
+                    )
+                }),
+                action: (!app.state.bar_offers_sign_in(&s.book))
+                    .then(|| (fl!("sign-in"), Message::OpenAccounts)),
+                close: None,
+            }
+            .view(app.state.layout == crate::layout::Layout::Narrow),
+        );
     }
     if let Some(b) = notice_banner(app, s, &name) {
         col = col.push(b);
