@@ -34,8 +34,8 @@ fn config(rig: &Rig) -> Config {
     }
 }
 
-/// Has the registry announce that `uid` could not sign in, as a failed fetch does.
-fn announce(conn: &Connection, uid: &str, reason: &str, message: &str) {
+/// The registry's object for the source `uid`.
+fn source_object(conn: &Connection, uid: &str) -> OwnedObjectPath {
     let manager = zbus::blocking::Proxy::new(
         conn,
         "org.gnome.evolution.dataserver.Sources5",
@@ -60,18 +60,36 @@ fn announce(conn: &Connection, uid: &str, reason: &str, message: &str) {
         })
         .map(|(p, _)| p.clone())
         .expect("the source is listed");
+    path
+}
+
+fn source_proxy<'a>(conn: &'a Connection, uid: &str) -> zbus::blocking::Proxy<'a> {
     zbus::blocking::Proxy::new(
         conn,
         "org.gnome.evolution.dataserver.Sources5",
-        path,
+        source_object(conn, uid),
         "org.gnome.evolution.dataserver.Source",
     )
     .unwrap()
-    .call_method(
-        "InvokeCredentialsRequired",
-        &(reason, "", "", "org.example.Error", message),
-    )
-    .unwrap();
+}
+
+/// The message of the request the registry still holds for `uid`.
+fn held_request(conn: &Connection, uid: &str) -> String {
+    let reply = source_proxy(conn, uid)
+        .call_method("GetLastCredentialsRequiredArguments", &())
+        .unwrap();
+    let args: (String, String, String, String, String) = reply.body().deserialize().unwrap();
+    args.4
+}
+
+/// Has the registry announce that `uid` could not sign in, as a failed fetch does.
+fn announce(conn: &Connection, uid: &str, reason: &str, message: &str) {
+    source_proxy(conn, uid)
+        .call_method(
+            "InvokeCredentialsRequired",
+            &(reason, "", "", "org.example.Error", message),
+        )
+        .unwrap();
 }
 
 #[test]
@@ -332,6 +350,11 @@ fn what_was_announced_before_a_sign_in_does_not_mark_a_new_watcher() {
     rig.set_attention(true);
     let early = health::watch(&config(&rig));
     reaches(&early, |s| *s == State::NeedsSignIn);
+    // Really signed out, a watcher that starts now says so at once.
+    let second = health::watch(&config(&rig));
+    let first = second.reports().recv_blocking().unwrap();
+    assert_eq!(first[0].state, State::NeedsSignIn, "{first:?}");
+    drop(second);
     announce(&conn, "rig-remote", "error", NO_KEY);
     rig.set_attention(false);
     reaches(&early, |s| *s == State::Fine);
@@ -339,6 +362,7 @@ fn what_was_announced_before_a_sign_in_does_not_mark_a_new_watcher() {
     // does not take it.
     drop(early);
     announce(&conn, "rig-remote", "error", NO_KEY);
+    assert_eq!(held_request(&conn, "rig-remote"), NO_KEY);
     let late = health::watch(&config(&rig));
     let first = late.reports().recv_blocking().unwrap();
     assert_eq!(first[0].state, State::Fine, "{first:?}");
