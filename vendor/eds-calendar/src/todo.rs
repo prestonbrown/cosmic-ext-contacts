@@ -9,6 +9,7 @@ use crate::text::unfold;
 
 /// One task as EDS holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct RawTodo {
     pub uid: String,
     /// The text EDS returned: a VTODO, possibly inside a VCALENDAR with its time zones.

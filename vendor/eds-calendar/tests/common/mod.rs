@@ -97,27 +97,41 @@ pub fn wait<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-pub fn serve(rig: &Rig) -> (Server, Client, Source) {
-    let dir = rig.dir.join("caldav");
+/// A `tools/fake-caldav.py` holding `object` as `name.ics`, started with `options`.
+pub fn caldav(rig: &Rig, name: &str, object: &str, options: &[&str]) -> (Server, String) {
+    let dir = rig.dir.join(name);
     std::fs::create_dir_all(&dir).unwrap();
-    let invitation = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//rig//EN\r\nBEGIN:VEVENT\r\nUID:offsite\r\n\
-DTSTAMP:20270301T080000Z\r\nSUMMARY:Offsite\r\nDTSTART:20270315T150000Z\r\nDTEND:20270315T160000Z\r\n\
-ORGANIZER;CN=Tomas Reyes:mailto:tomas@example.test\r\n\
-ATTENDEE;CN=Tomas Reyes;PARTSTAT=ACCEPTED:mailto:tomas@example.test\r\n\
-ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:river@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-    std::fs::write(dir.join("offsite.ics"), invitation).unwrap();
+    std::fs::write(dir.join(format!("{name}.ics")), object).unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/fake-caldav.py");
-    let child = Command::new(script).arg(&dir).spawn().unwrap();
+    let child = Command::new(script)
+        .args(options)
+        .arg(&dir)
+        .spawn()
+        .unwrap();
     let server = Server {
         dir: dir.clone(),
         child,
     };
     let port = wait("port", || std::fs::read_to_string(dir.join("port")).ok());
+    (server, port)
+}
+
+/// Adds the rig's source `uid` for the server on `port`: `section` is `Calendar` or `Task List`, `webdav` more
+/// lines for its WebDAV section. Returns it once the registry lists it.
+pub fn dav_source(
+    rig: &Rig,
+    uid: &str,
+    name: &str,
+    section: &str,
+    port: &str,
+    webdav: &str,
+) -> (Client, Source) {
     std::fs::write(
-        rig.dir.join("config/evolution/sources/rig-dav.source"),
+        rig.dir
+            .join(format!("config/evolution/sources/{uid}.source")),
         format!(
-            "[Data Source]\nDisplayName=Server\nEnabled=true\n\n[Calendar]\nBackendName=caldav\n\n\
-[WebDAV Backend]\nResourcePath=/cal/\nCalendarAutoSchedule=true\nEmailAddress={ME}\n\n\
+            "[Data Source]\nDisplayName={name}\nEnabled=true\n\n[{section}]\nBackendName=caldav\n\n\
+[WebDAV Backend]\nResourcePath=/cal/\n{webdav}\n\
 [Authentication]\nHost=127.0.0.1\nPort={port}\nMethod=none\n\n[Security]\nMethod=none\n\n\
 [Offline]\nStaySynchronized=true\n"
         ),
@@ -125,10 +139,19 @@ ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:river@example.test\r\nEND:VEVENT
     .unwrap();
     let c = rig.client();
     let s = wait("source", || {
-        c.sources()
-            .unwrap()
-            .into_iter()
-            .find(|s| s.name == "Server")
+        c.sources().unwrap().into_iter().find(|s| s.name == name)
     });
+    (c, s)
+}
+
+pub fn serve(rig: &Rig) -> (Server, Client, Source) {
+    let invitation = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//rig//EN\r\nBEGIN:VEVENT\r\nUID:offsite\r\n\
+DTSTAMP:20270301T080000Z\r\nSUMMARY:Offsite\r\nDTSTART:20270315T150000Z\r\nDTEND:20270315T160000Z\r\n\
+ORGANIZER;CN=Tomas Reyes:mailto:tomas@example.test\r\n\
+ATTENDEE;CN=Tomas Reyes;PARTSTAT=ACCEPTED:mailto:tomas@example.test\r\n\
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:river@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let (server, port) = caldav(rig, "offsite", invitation, &[]);
+    let webdav = format!("CalendarAutoSchedule=true\nEmailAddress={ME}\n");
+    let (c, s) = dav_source(rig, "rig-dav", "Server", "Calendar", &port, &webdav);
     (server, c, s)
 }

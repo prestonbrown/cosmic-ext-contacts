@@ -11,8 +11,8 @@ use chrono_tz::Tz;
 use crate::ical::{Event, parse_events, to_utc, wall_time};
 use crate::text::split_line;
 use crate::write::{
-    Draft, Repeat, blocks_of, follow_date, follow_line, follow_until, has_rid, in_zone, line_shift,
-    name_of, pick, plain, shifted_line, span_lines, text_line, top_level,
+    Draft, Repeat, blocks_of, description_line, follow_date, follow_line, follow_until, has_rid,
+    in_zone, line_shift, name_of, pick, plain, shifted_line, span_lines, text_line, top_level,
 };
 
 /// True when the rule counts occurrences (`COUNT=`). Splitting such a series would need the number of
@@ -243,22 +243,18 @@ pub fn split(
     };
 
     let replaced = [
-        "UID",
-        "DTSTAMP",
-        "SUMMARY",
-        "LOCATION",
-        "DESCRIPTION",
-        "DTSTART",
-        "DTEND",
-        "DURATION",
-        "RRULE",
-        "EXDATE",
+        "UID", "DTSTAMP", "SUMMARY", "LOCATION", "DTSTART", "DTEND", "DURATION", "RRULE", "EXDATE",
         "RDATE",
     ];
+    let new_notes = draft.description != occ.description;
     let mut block: Vec<String> = p
         .series()
         .iter()
-        .filter(|l| !top_level(l) || !replaced.contains(&name_of(l).as_str()))
+        .filter(|l| {
+            let name = name_of(l);
+            !top_level(l)
+                || !(replaced.contains(&name.as_str()) || (new_notes && name == "DESCRIPTION"))
+        })
         .cloned()
         .collect();
     let mut add = vec![
@@ -267,7 +263,9 @@ pub fn split(
     ];
     add.extend(text_line("SUMMARY", &draft.summary));
     add.extend(text_line("LOCATION", &draft.location));
-    add.extend(text_line("DESCRIPTION", &draft.description));
+    if new_notes {
+        add.extend(description_line(&draft.description));
+    }
     add.extend(span_lines(draft, tz));
     let repeats = new_rule.is_some();
     add.extend(new_rule.map(|r| format!("RRULE:{r}")));
@@ -458,6 +456,31 @@ BEGIN:VALARM\r\nTRIGGER:-PT5M\r\nEND:VALARM\r\nEND:VEVENT\r\n"
         assert!(s.moved[0].contains("UID:n@x\r\n"));
         assert!(s.moved[0].contains("RECURRENCE-ID;TZID=America/New_York:20270324T100000\r\n"));
         assert!(s.moved[0].contains("DTSTART;TZID=America/New_York:20270324T100000\r\n"));
+    }
+
+    #[test]
+    fn notes_that_were_not_touched_go_to_the_new_series_as_stored() {
+        const NOTES: &str = "DESCRIPTION;LANGUAGE=en:\\n agenda\\n";
+        let stored = SERIES.replacen(
+            "SUMMARY:Planning\r\n",
+            &format!("SUMMARY:Planning\r\n{NOTES}\r\n"),
+            1,
+        );
+        let mut occ = parse_events(&stored, New_York).remove(0);
+        occ.start = dt("2027-03-17 09:00");
+        let d = Draft {
+            description: "\n agenda\n".into(),
+            ..draft("2027-03-17 10:00", "2027-03-17 10:45")
+        };
+        let s = split(&stored, &occ, &d, "n@x", Utc::now())
+            .unwrap()
+            .unwrap();
+        assert!(
+            s.new_series.contains(&format!("\r\n{NOTES}\r\n")),
+            "{}",
+            s.new_series
+        );
+        assert_eq!(s.new_series.matches("DESCRIPTION").count(), 1);
     }
 
     #[test]

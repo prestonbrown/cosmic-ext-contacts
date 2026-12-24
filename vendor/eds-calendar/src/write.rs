@@ -138,6 +138,11 @@ pub(crate) fn text_line(name: &str, value: &str) -> Option<String> {
     (!v.is_empty()).then(|| format!("{name}:{}", escape(v)))
 }
 
+/// The DESCRIPTION line of `notes`, every line break as typed; None when there is nothing but white space.
+pub(crate) fn description_line(notes: &str) -> Option<String> {
+    (!notes.trim().is_empty()).then(|| format!("DESCRIPTION:{}", escape(notes)))
+}
+
 /// The start and end lines for `draft` written in the zone `tz`.
 pub(crate) fn span_lines(draft: &Draft, tz: Tz) -> Vec<String> {
     if draft.all_day {
@@ -169,7 +174,7 @@ pub fn new_component(draft: &Draft, uid: &str, now: DateTime<Utc>) -> String {
     ];
     lines.extend(text_line("SUMMARY", &draft.summary));
     lines.extend(text_line("LOCATION", &draft.location));
-    lines.extend(text_line("DESCRIPTION", &draft.description));
+    lines.extend(description_line(&draft.description));
     lines.extend(span_lines(draft, draft.zone));
     if let Some(r) = draft.repeat.rrule() {
         lines.push(format!("RRULE:{r}"));
@@ -224,14 +229,18 @@ pub fn patched(stored: &str, edit: &Edit) -> Option<Patched> {
     let master = parse_events(&plain(&block), occ.tz).into_iter().next()?;
 
     // Properties to drop, and the lines that replace them.
-    let mut drop: Vec<&str> = vec!["SUMMARY", "LOCATION", "DESCRIPTION"];
+    let mut drop: Vec<&str> = vec!["SUMMARY", "LOCATION"];
     // The stored start and end stay as they are when the editor did not change them, so a save
     // that touches only the title never rewrites them through another zone or form.
     let keep_times;
     let mut add: Vec<String> = Vec::new();
     add.extend(text_line("SUMMARY", &d.summary));
     add.extend(text_line("LOCATION", &d.location));
-    add.extend(text_line("DESCRIPTION", &d.description));
+    // Notes that were not touched keep their stored line, parameters and all.
+    if d.description != occ.description {
+        drop.push("DESCRIPTION");
+        add.extend(description_line(&d.description));
+    }
     if instance {
         // A single occurrence keeps its own times and carries no rule of its own.
         drop.extend(["RRULE", "EXDATE", "RDATE"]);
@@ -299,9 +308,13 @@ pub fn patched(stored: &str, edit: &Edit) -> Option<Patched> {
                         "DTSTART" | "DTEND" if !by.is_zero() => Some(shifted_line(l, by)),
                         _ => match (text(&name), split_line(l)) {
                             (Some((was, now)), Some((_, _, v)))
-                                if was.trim() != now.trim() && unescape(v) == was.trim() =>
+                                if was.trim() != now.trim() && unescape(v).trim() == was.trim() =>
                             {
-                                text_line(&name, now)
+                                if name == "DESCRIPTION" {
+                                    description_line(now)
+                                } else {
+                                    text_line(&name, now)
+                                }
                             }
                             _ => Some(l.clone()),
                         },
@@ -396,12 +409,18 @@ pub(crate) fn in_zone(from: Tz, at: NaiveDateTime, to: Tz) -> NaiveDateTime {
     to_utc(from, at).with_timezone(&to).naive_local()
 }
 
+/// The key, as written, and the value of a rule part named `name` in any case.
+fn part_named<'a>(part: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
+    part.split_once('=')
+        .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+}
+
 /// `rule` with every weekday of its BYDAY part moved `days` later (earlier when negative).
 pub(crate) fn rotate_byday(rule: &str, days: i64) -> String {
     const CODES: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
     rule.split(';')
         .map(|part| {
-            let Some(list) = part.strip_prefix("BYDAY=") else {
+            let Some((key, list)) = part_named(part, "BYDAY") else {
                 return part.to_string();
             };
             let moved: Vec<String> = list
@@ -416,7 +435,7 @@ pub(crate) fn rotate_byday(rule: &str, days: i64) -> String {
                     }
                 })
                 .collect();
-            format!("BYDAY={}", moved.join(","))
+            format!("{key}={}", moved.join(","))
         })
         .collect::<Vec<_>>()
         .join(";")
@@ -449,7 +468,7 @@ pub(crate) fn follow_line(
 /// `rule` for a series whose start moved from `from` to `to`: its weekdays move by the same number of
 /// days, and a day of the month or month that was the start's moves with it. A day counted from the
 /// month's end, and a list of days, stay as they are.
-pub(crate) fn follow_date(rule: &str, from: NaiveDate, to: NaiveDate) -> String {
+pub fn follow_date(rule: &str, from: NaiveDate, to: NaiveDate) -> String {
     let rotated = match nth_weekday(rule, from, to) {
         Some(rule) => rule,
         None => rotate_byday(rule, (to - from).num_days()),
@@ -457,11 +476,11 @@ pub(crate) fn follow_date(rule: &str, from: NaiveDate, to: NaiveDate) -> String 
     rotated
         .split(';')
         .map(|part| match part.split_once('=') {
-            Some(("BYMONTHDAY", v)) if v == from.day().to_string() => {
-                format!("BYMONTHDAY={}", to.day())
+            Some((k, v)) if k.eq_ignore_ascii_case("BYMONTHDAY") && v == from.day().to_string() => {
+                format!("{k}={}", to.day())
             }
-            Some(("BYMONTH", v)) if v == from.month().to_string() => {
-                format!("BYMONTH={}", to.month())
+            Some((k, v)) if k.eq_ignore_ascii_case("BYMONTH") && v == from.month().to_string() => {
+                format!("{k}={}", to.month())
             }
             _ => part.to_string(),
         })
@@ -469,12 +488,17 @@ pub(crate) fn follow_date(rule: &str, from: NaiveDate, to: NaiveDate) -> String 
         .join(";")
 }
 
-/// `rule` with a single "nth weekday" (`2TU`, `-1FR`) that `from` is, named again for `to`: a fifth one
-/// becomes the last. None when the rule has no such part or `from` is another day.
+/// `rule` with a single "nth weekday" (`2TU`, `-1FR`, or `TU` with `BYSETPOS=2`) that `from` is, named
+/// again for `to`: a fifth one becomes the last. None when the rule has no such part or `from` is another day.
 fn nth_weekday(rule: &str, from: NaiveDate, to: NaiveDate) -> Option<String> {
-    let old = rule.split(';').find_map(|p| p.strip_prefix("BYDAY="))?;
-    let (n, code) = old.split_at_checked(old.len().checked_sub(2)?)?;
-    let n: i64 = n.parse().ok()?;
+    let named = |name| rule.split(';').find_map(|p| part_named(p, name));
+    let (key, old) = named("BYDAY")?;
+    let (prefix, code) = old.split_at_checked(old.len().checked_sub(2)?)?;
+    let position = match prefix {
+        "" => named("BYSETPOS"),
+        _ => None,
+    };
+    let n: i64 = position.map_or(prefix, |(_, v)| v).parse().ok()?;
     let code_of = |d: NaiveDate| d.weekday().to_string()[..2].to_uppercase();
     let nth = |d: NaiveDate| i64::from((d.day() - 1) / 7 + 1);
     let from_end = |d: NaiveDate| {
@@ -491,10 +515,13 @@ fn nth_weekday(rule: &str, from: NaiveDate, to: NaiveDate) -> Option<String> {
         true => nth(to),
         false => from_end(to),
     };
-    Some(rule.replace(
-        &format!("BYDAY={old}"),
-        &format!("BYDAY={n}{}", code_of(to)),
-    ))
+    let day = format!("{key}={old}");
+    Some(match position {
+        Some((set, was)) => rule
+            .replace(&day, &format!("{key}={}", code_of(to)))
+            .replace(&format!("{set}={was}"), &format!("{set}={n}")),
+        None => rule.replace(&day, &format!("{key}={n}{}", code_of(to))),
+    })
 }
 
 /// `rule` with its UNTIL moved as far as the series' start moves from `master`'s to `start`, so the series
@@ -821,6 +848,73 @@ mod tests {
         d.zone = Tz::UTC;
         let text = new_component(&d, "u", Utc.with_ymd_and_hms(2027, 3, 1, 0, 0, 0).unwrap());
         assert!(text.contains("DTSTART:20270312T120000Z\r\nDTEND:20270312T133000Z\r\n"));
+    }
+
+    // Leading and trailing breaks, HTML and a parameter, as a server may send them.
+    const NOTES: &str = "DESCRIPTION;LANGUAGE=en:\\n  Bring the card.\\n\\n<b>Room\\, 2</b>\\n";
+    const NOTES_TEXT: &str = "\n  Bring the card.\n\n<b>Room, 2</b>\n";
+
+    fn with_notes() -> String {
+        format!(
+            "BEGIN:VEVENT\r\nUID:n\r\nSUMMARY:S\r\n{NOTES}\r\nDTSTART:20270310T150000Z\r\n\
+             DTEND:20270310T160000Z\r\nEND:VEVENT\r\n"
+        )
+    }
+
+    #[test]
+    fn notes_that_were_not_touched_are_written_back_as_stored() {
+        let stored = with_notes();
+        let occ = occurrence(&stored);
+        assert_eq!(occ.description, NOTES_TEXT);
+        let d = Draft {
+            summary: "Renamed".into(),
+            ..same_draft(&occ)
+        };
+        let out = edit_all(&stored, &occ, &d).component;
+        assert!(out.contains(&format!("\r\n{NOTES}\r\n")), "{out}");
+        assert_eq!(out.matches("DESCRIPTION").count(), 1);
+    }
+
+    #[test]
+    fn a_rule_that_was_not_touched_stays_as_stored() {
+        let rule = "RRULE:FREQ=WEEKLY;wkst=SU;BYDAY=TH";
+        let stored = format!(
+            "BEGIN:VEVENT\r\nUID:r\r\nDTSTART:20270311T140000Z\r\nDTEND:20270311T150000Z\r\n{rule}\r\nSUMMARY:Chess\r\nEND:VEVENT\r\n"
+        );
+        let occ = occurrence(&stored);
+        let d = Draft {
+            summary: "Renamed".into(),
+            repeat: Repeat::from_rrule(occ.series_rule.as_deref().or(occ.rrule.as_deref())),
+            ..same_draft(&occ)
+        };
+        let out = edit_all(&stored, &occ, &d).component;
+        assert!(out.contains(&format!("\r\n{rule}\r\n")), "{out}");
+        assert_eq!(out.matches("RRULE").count(), 1);
+    }
+
+    #[test]
+    fn changed_notes_keep_every_line_break() {
+        let stored = with_notes();
+        let occ = occurrence(&stored);
+        let d = Draft {
+            description: "\nfirst\n\n  second; third\n".into(),
+            ..same_draft(&occ)
+        };
+        let out = edit_all(&stored, &occ, &d).component;
+        assert!(
+            out.contains("\r\nDESCRIPTION:\\nfirst\\n\\n  second\\; third\\n\r\n"),
+            "{out}"
+        );
+        assert!(!out.contains("LANGUAGE"));
+        let emptied = Draft {
+            description: " \n".into(),
+            ..same_draft(&occ)
+        };
+        assert!(
+            !edit_all(&stored, &occ, &emptied)
+                .component
+                .contains("DESCRIPTION")
+        );
     }
 
     #[test]
@@ -1417,6 +1511,38 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("RECURRENCE-ID:20270303T140000Z\r\n"), "{out}");
+    }
+
+    #[test]
+    fn a_position_named_apart_from_its_weekday_follows_too() {
+        let day = |d| NaiveDate::from_ymd_opt(2027, 3, d).unwrap();
+        // The second Tuesday of March 2027 to the third Wednesday.
+        assert_eq!(
+            follow_date("FREQ=MONTHLY;BYDAY=TU;BYSETPOS=2", day(9), day(17)),
+            "FREQ=MONTHLY;BYDAY=WE;BYSETPOS=3"
+        );
+        // A position that is not the start's says something else, and only the weekday moves.
+        assert_eq!(
+            follow_date("FREQ=MONTHLY;BYDAY=TU;BYSETPOS=1", day(9), day(17)),
+            "FREQ=MONTHLY;BYDAY=WE;BYSETPOS=1"
+        );
+    }
+
+    #[test]
+    fn a_rule_in_lower_case_follows_the_series_too() {
+        let day = |d| NaiveDate::from_ymd_opt(2027, 3, d).unwrap();
+        assert_eq!(
+            follow_date("freq=weekly;byday=th", day(11), day(12)),
+            "freq=weekly;byday=FR"
+        );
+        assert_eq!(
+            follow_date("freq=monthly;bymonthday=11", day(11), day(12)),
+            "freq=monthly;bymonthday=12"
+        );
+        assert_eq!(
+            follow_date("freq=monthly;byday=2th", day(11), day(12)),
+            "freq=monthly;byday=2FR"
+        );
     }
 
     #[test]

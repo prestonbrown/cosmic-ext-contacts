@@ -12,6 +12,7 @@ use crate::text::{split_line, unescape, unfold};
 
 /// An attendee's answer (PARTSTAT).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Reply {
     #[default]
     NeedsAction,
@@ -23,6 +24,7 @@ pub enum Reply {
 
 /// The organizer or an attendee.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Person {
     /// The CN parameter, or empty.
     pub name: String,
@@ -33,6 +35,7 @@ pub struct Person {
 
 /// An event's STATUS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Status {
     #[default]
     Confirmed,
@@ -41,6 +44,7 @@ pub enum Status {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Event {
     /// The source (calendar) the event was read from; empty straight from the parser.
     pub source: String,
@@ -53,6 +57,7 @@ pub struct Event {
     pub start: NaiveDateTime,
     pub tz: Tz,
     /// An all-day event's duration is whole days.
+    #[cfg_attr(feature = "serde", serde(with = "crate::seconds"))]
     pub duration: Duration,
     pub rrule: Option<String>,
     /// The series' RRULE, kept on each occurrence after expansion clears `rrule`; None for an event
@@ -72,6 +77,7 @@ pub struct Event {
     pub organizer: Option<Person>,
     pub attendees: Vec<Person>,
     /// How long before the start each alarm fires.
+    #[cfg_attr(feature = "serde", serde(with = "crate::seconds::list"))]
     pub alarms: Vec<Duration>,
     /// A video call link: X-GOOGLE-CONFERENCE, else the URL property.
     pub conference: String,

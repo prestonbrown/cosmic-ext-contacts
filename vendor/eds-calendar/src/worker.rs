@@ -1,9 +1,11 @@
 //! The worker thread: reads and writes EDS for a UI that must never wait on D-Bus.
 //!
-//! The UI sends [`Request`]s and receives [`Reply`]s on an async channel. Requests of one kind that
-//! pile up while a read runs are answered once, by the newest; writes all run, in order, before the
-//! reads. A failed connection is tried again on the next request.
+//! The UI sends [`Request`]s and receives [`Reply`]s on an async channel. Writes all run, in order, before
+//! the reads asked with them. Events and tasks are read on threads of their own, events first, so neither
+//! waits for the other. Requests of one kind that pile up while a read runs are answered once, by the
+//! newest. A failed connection is tried again on the next request.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -13,6 +15,7 @@ use std::collections::HashMap;
 
 use crate::client::{CalendarRead, Client, Error, Saved};
 use crate::ical::Event;
+use crate::lanes::{Lane, Lanes, Read};
 use crate::log::{Log, LogSink, discard};
 use crate::source::{Kind, Source};
 use crate::todo::TaskRead;
@@ -27,6 +30,9 @@ pub struct Config {
     pub log: LogSink,
     /// The limit for each D-Bus call.
     pub call_timeout: Duration,
+    /// True to answer each calendar and task list on its own, as soon as it is read, in a reply that holds
+    /// only it. Else one reply to a request holds them all, once the last is read.
+    pub answer_each: bool,
 }
 
 impl Default for Config {
@@ -35,6 +41,7 @@ impl Default for Config {
             bus_address: None,
             log: discard(),
             call_timeout: Duration::from_secs(20),
+            answer_each: false,
         }
     }
 }
@@ -103,7 +110,7 @@ pub enum Request {
     Watch(Vec<Source>),
     /// List the calendars and task lists.
     Sources,
-    /// Read every task of these task lists; answered by a `Reply::Tasks`.
+    /// Read every task of these task lists; answered by `Reply::Tasks`, see [`Config::answer_each`].
     Tasks(Vec<Source>),
     /// Read the events that overlap [from, to) from these calendars.
     Events {
@@ -121,7 +128,7 @@ pub struct EventsReply {
     pub seq: u64,
     pub from: DateTime<Utc>,
     pub to: DateTime<Utc>,
-    /// One entry per requested source, in request order.
+    /// One entry per requested source answered here, in request order.
     pub calendars: Vec<(String, Result<CalendarRead, Error>)>,
 }
 
@@ -129,7 +136,7 @@ pub struct EventsReply {
 pub enum Reply {
     Sources(Result<Vec<Source>, Error>),
     Events(EventsReply),
-    /// One entry per requested task list, in request order.
+    /// One entry per requested task list answered here, in request order.
     Tasks(Vec<(String, Result<TaskRead, Error>)>),
     Written {
         id: u64,
@@ -202,6 +209,10 @@ pub fn start(config: Config) -> Handle {
 fn run(config: Config, rx: async_channel::Receiver<Request>, tx: async_channel::Sender<Reply>) {
     let log = Log(config.log.clone());
     let mut client: Option<Client> = None;
+    // Reads have a connection of their own: EDS counts a calendar's opens per connection, and a write's
+    // close must not end one a read is using.
+    let mut reader: Option<Arc<Client>> = None;
+    let lanes = Lanes::default();
     let mut watchers: HashMap<String, Watcher> = HashMap::new();
     let mut registry: Option<Watcher> = None;
     while let Ok(first) = rx.recv_blocking() {
@@ -221,9 +232,13 @@ fn run(config: Config, rx: async_channel::Receiver<Request>, tx: async_channel::
                 e @ Request::Events { .. } => events = Some(e),
             }
         }
-        if client.is_none() {
-            match Client::connect(config.bus_address.as_deref(), config.call_timeout) {
-                Ok(c) => client = Some(c),
+        if client.is_none() || reader.is_none() {
+            let connect = || Client::connect(config.bus_address.as_deref(), config.call_timeout);
+            match connect().and_then(|c| Ok((c, connect()?))) {
+                Ok((c, r)) => {
+                    client = Some(c);
+                    reader = Some(Arc::new(r));
+                }
                 Err(e) => {
                     log.line(&format!("no bus: {e}"));
                     for (id, _) in writes {
@@ -259,6 +274,7 @@ fn run(config: Config, rx: async_channel::Receiver<Request>, tx: async_channel::
                 Ok(()) => log.line(&format!("write {id}: ok, {} ms", t.elapsed().as_millis())),
                 Err(e) => log.line(&format!("write {id}: failed: {e}")),
             }
+            lanes.wrote();
             let _ = tx.send_blocking(Reply::Written { id, result, saved });
         }
         if sources {
@@ -273,6 +289,7 @@ fn run(config: Config, rx: async_channel::Receiver<Request>, tx: async_channel::
                 Err(e) => {
                     log.line(&format!("sources: failed: {e}"));
                     client = None;
+                    reader = None;
                 }
             }
             let _ = tx.send_blocking(Reply::Sources(r));
@@ -285,23 +302,7 @@ fn run(config: Config, rx: async_channel::Receiver<Request>, tx: async_channel::
             }
             continue;
         }
-        if let Some(list) = tasks {
-            let Some(c) = client.as_ref() else { continue };
-            let t = Instant::now();
-            let lists = read_all_tasks(c, &list);
-            let failed = lists.iter().filter(|(_, r)| r.is_err()).count();
-            let count: usize = lists
-                .iter()
-                .filter_map(|(_, r)| r.as_ref().ok())
-                .map(|r| r.todos.len())
-                .sum();
-            log.line(&format!(
-                "tasks: {count} from {} lists, {failed} failed, {} ms",
-                lists.len(),
-                t.elapsed().as_millis()
-            ));
-            let _ = tx.send_blocking(Reply::Tasks(lists));
-        }
+        let Some(reader) = &reader else { continue };
         if let Some(Request::Events {
             seq,
             from,
@@ -310,34 +311,86 @@ fn run(config: Config, rx: async_channel::Receiver<Request>, tx: async_channel::
             sources,
         }) = events
         {
-            let c = match client.as_ref() {
-                Some(c) => c,
-                None => continue,
-            };
-            let t = Instant::now();
-            let calendars = read_all(c, &sources, zone, from, to);
-            let failed = calendars.iter().filter(|(_, r)| r.is_err()).count();
-            let count: usize = calendars
-                .iter()
-                .filter_map(|(_, r)| r.as_ref().ok())
-                .map(|r| r.events.len())
-                .sum();
-            log.line(&format!(
-                "events: {count} from {} calendars, {failed} failed, {} ms",
-                calendars.len(),
-                t.elapsed().as_millis()
-            ));
-            let _ = tx.send_blocking(Reply::Events(EventsReply {
-                seq,
-                from,
-                to,
-                calendars,
-            }));
+            for (lane, sources) in split(Kind::Calendar, sources, config.answer_each) {
+                let read = events_read(reader, &log, seq, (from, to), zone, sources);
+                lanes.read(lane, read, &tx);
+            }
+        }
+        if let Some(list) = tasks {
+            for (lane, list) in split(Kind::TaskList, list, config.answer_each) {
+                lanes.read(lane, tasks_read(reader, &log, list), &tx);
+            }
         }
     }
     for w in watchers.values().chain(registry.as_ref()) {
         w.stop.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+}
+
+/// The sources of one kind asked together, as the lanes that read them: one each when every source is answered
+/// on its own. A request that names none is still answered.
+fn split(kind: Kind, sources: Vec<Source>, each: bool) -> Vec<(Lane, Vec<Source>)> {
+    let lane = |source: String| Lane { kind, source };
+    let sources: Vec<Source> = sources.into_iter().filter(|s| s.kind == kind).collect();
+    if !each || sources.is_empty() {
+        return vec![(lane(String::new()), sources)];
+    }
+    sources
+        .into_iter()
+        .map(|s| (lane(s.uid.clone()), vec![s]))
+        .collect()
+}
+
+fn events_read(
+    c: &Arc<Client>,
+    log: &Log,
+    seq: u64,
+    (from, to): (DateTime<Utc>, DateTime<Utc>),
+    zone: Tz,
+    sources: Vec<Source>,
+) -> Read {
+    let (c, log) = (c.clone(), log.clone());
+    Box::new(move || {
+        let t = Instant::now();
+        let calendars = read_all(&c, &sources, zone, from, to);
+        let failed = calendars.iter().filter(|(_, r)| r.is_err()).count();
+        let count: usize = calendars
+            .iter()
+            .filter_map(|(_, r)| r.as_ref().ok())
+            .map(|r| r.events.len())
+            .sum();
+        log.line(&format!(
+            "events: {count} from {} calendars, {failed} failed, {} ms",
+            calendars.len(),
+            t.elapsed().as_millis()
+        ));
+        Reply::Events(EventsReply {
+            seq,
+            from,
+            to,
+            calendars,
+        })
+    })
+}
+
+fn tasks_read(c: &Arc<Client>, log: &Log, list: Vec<Source>) -> Read {
+    let (c, log) = (c.clone(), log.clone());
+    Box::new(move || {
+        let t = Instant::now();
+        let lists = read_all_tasks(&c, &list);
+        let failed = lists.iter().filter(|(_, r)| r.is_err()).count();
+        let count: usize = lists
+            .iter()
+            .filter_map(|(_, r)| r.as_ref().ok())
+            .map(|r| r.todos.len())
+            .sum();
+        log.line(&format!(
+            "tasks: {count} from {} lists, {failed} failed, {} ms",
+            lists.len(),
+            t.elapsed().as_millis()
+        ));
+        Reply::Tasks(lists)
+    })
 }
 
 /// The replies that answer a batch of requests with the error `e`: one for each kind asked.
@@ -522,6 +575,22 @@ mod tests {
             backend: "local".into(),
             order: 0,
         }
+    }
+
+    #[test]
+    fn each_source_is_its_own_lane_only_when_answered_each() {
+        let mut list = calendar("l");
+        list.kind = Kind::TaskList;
+        let asked = || vec![calendar("a"), list.clone(), calendar("b")];
+        let lanes = |each| -> Vec<(String, usize)> {
+            split(Kind::Calendar, asked(), each)
+                .into_iter()
+                .map(|(lane, s)| (lane.source, s.len()))
+                .collect()
+        };
+        assert_eq!(lanes(true), [("a".into(), 1), ("b".into(), 1)]);
+        assert_eq!(lanes(false), [(String::new(), 2)]);
+        assert_eq!(split(Kind::TaskList, Vec::new(), true).len(), 1);
     }
 
     #[test]

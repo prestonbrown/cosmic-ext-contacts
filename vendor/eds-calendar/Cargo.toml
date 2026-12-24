@@ -8,6 +8,8 @@ publish = false
 [features]
 # The tests that need the private EDS from tools/test-eds.sh. Run them with `tools/test-eds.sh test`.
 rig = []
+# Sources, events and tasks can be written out and read back, for an app that keeps a copy of them.
+serde = ["dep:serde", "chrono/serde", "chrono-tz/serde"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
@@ -15,6 +17,7 @@ chrono-tz = "0.10"
 zbus = "5"
 async-channel = "2"
 iana-time-zone = "0.1"
+serde = { version = "1", features = ["derive"], optional = true }
 
 [[test]]
 name = "rig"
@@ -54,4 +57,8 @@ required-features = ["rig"]
 
 [[test]]
 name = "rig_health"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_slow"
 required-features = ["rig"]

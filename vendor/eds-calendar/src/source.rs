@@ -18,6 +18,7 @@ pub struct RawSource {
 
 /// What a source holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Kind {
     /// VEVENTs.
     Calendar,
@@ -37,6 +38,7 @@ impl Kind {
 
 /// A calendar or task list with what a sidebar needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Source {
     pub uid: String,
     pub kind: Kind,

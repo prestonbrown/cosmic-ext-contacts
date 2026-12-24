@@ -7,8 +7,10 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use cosmic::Element;
+use cosmic::iced::advanced::widget::{Operation, Tree, tree};
+use cosmic::iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use cosmic::iced::widget::keyed;
-use cosmic::iced::{Length, Padding};
+use cosmic::iced::{Event, Length, Padding, Rectangle, Size, Vector};
 use cosmic::widget::{self, Column, Row, container};
 
 /// `body` under the parts of `above`, each followed by `gap`. A part that is `None` takes no room and keeps its
@@ -54,13 +56,139 @@ pub fn named<'a, M: 'a>(parts: Vec<(&str, Element<'a, M>)>, gap: f32) -> Element
     .into()
 }
 
+/// `part` while `shown`, else an empty place of exactly its size: nothing is drawn there and it takes neither
+/// the pointer nor the keyboard. What stands around it stays where it is.
+pub fn reserve<'a, M: 'a>(part: impl Into<Element<'a, M>>, shown: bool) -> Element<'a, M> {
+    Element::new(Reserve {
+        part: part.into(),
+        shown,
+    })
+}
+
+struct Reserve<'a, M> {
+    part: Element<'a, M>,
+    shown: bool,
+}
+
+/// The part's own tag and state, so it is the same widget to the toolkit whether shown or not.
+impl<M> Widget<M, cosmic::Theme, cosmic::Renderer> for Reserve<'_, M> {
+    fn tag(&self) -> tree::Tag {
+        self.part.as_widget().tag()
+    }
+
+    fn state(&self) -> tree::State {
+        self.part.as_widget().state()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        self.part.as_widget().children()
+    }
+
+    fn diff(&mut self, tree: &mut Tree) {
+        self.part.as_widget_mut().diff(tree);
+    }
+
+    fn size(&self) -> Size<Length> {
+        self.part.as_widget().size()
+    }
+
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &cosmic::Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        self.part.as_widget_mut().layout(tree, renderer, limits)
+    }
+
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &cosmic::Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        if self.shown {
+            self.part
+                .as_widget_mut()
+                .operate(tree, layout, renderer, operation);
+        }
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &cosmic::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        if self.shown {
+            self.part.as_widget_mut().update(
+                tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+            );
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &cosmic::Renderer,
+    ) -> mouse::Interaction {
+        if !self.shown {
+            return mouse::Interaction::None;
+        }
+        self.part
+            .as_widget()
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut cosmic::Renderer,
+        theme: &cosmic::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        if self.shown {
+            self.part
+                .as_widget()
+                .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        }
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &cosmic::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, M, cosmic::Theme, cosmic::Renderer>> {
+        if !self.shown {
+            return None;
+        }
+        self.part
+            .as_widget_mut()
+            .overlay(tree, layout, renderer, viewport, translation)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cosmic::iced::Size;
     use cosmic::iced::advanced::layout::Limits;
     use cosmic::iced::advanced::renderer::Headless;
-    use cosmic::iced::advanced::widget::{Tree, tree::Tag};
+    use cosmic::iced::advanced::widget::tree::Tag;
     use cosmic::widget::text_input::{State, cursor};
 
     type El = Element<'static, ()>;
@@ -162,5 +290,45 @@ mod tests {
             (named(vec![part("b")], 4.0), 0),
             (named(vec![part("a"), part("b")], 4.0), 1),
         ]);
+    }
+
+    #[test]
+    fn a_reserved_place_is_as_large_as_its_part_and_out_of_reach() {
+        struct Count(usize);
+        impl Operation for Count {
+            fn focusable(
+                &mut self,
+                _id: Option<&cosmic::widget::Id>,
+                _bounds: Rectangle,
+                _state: &mut dyn cosmic::iced::advanced::widget::operation::Focusable,
+            ) {
+                self.0 += 1;
+            }
+
+            fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+                operate(self);
+            }
+        }
+        let renderer = futures::executor::block_on(<cosmic::Renderer as Headless>::new(
+            cosmic::font::default(),
+            14.0.into(),
+            Some("tiny-skia"),
+        ))
+        .expect("the software renderer needs no window");
+        let measure = |shown: bool| {
+            let mut view = reserve(field("Haxy"), shown);
+            let mut tree = Tree::new(view.as_widget());
+            tree.diff(view.as_widget_mut());
+            let limits = Limits::new(Size::ZERO, Size::new(800.0, 600.0));
+            let node = view.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            let mut count = Count(0);
+            view.as_widget_mut()
+                .operate(&mut tree, Layout::new(&node), &renderer, &mut count);
+            (node.size(), count.0)
+        };
+        let (shown, hidden) = (measure(true), measure(false));
+        assert_eq!(hidden.0, shown.0);
+        assert!(hidden.0.height > 20.0);
+        assert_eq!((shown.1, hidden.1), (1, 0));
     }
 }

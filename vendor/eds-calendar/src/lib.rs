@@ -12,22 +12,30 @@
 //!
 //! Whether each online account works is followed by [`health`].
 //!
+//! For an app that draws before EDS has answered: [`cache`] keeps what was last shown, and [`loading`] says
+//! when to show that a read is under way.
+//!
 //! Events are written with [`Client::create_event`], [`Client::modify_event`] and [`Client::remove_event`]
 //! (see [`write`]); [`Request::Watch`] reports changes other programs make.
 
 mod accounts;
 pub mod alerts;
+pub mod cache;
 mod client;
 pub mod clock;
 mod gate;
 pub mod health;
 pub mod ical;
 pub mod invite;
+mod lanes;
 mod lists;
+pub mod loading;
 mod log;
 pub mod recur;
 #[cfg(feature = "rig")]
 pub mod rig;
+#[cfg(feature = "serde")]
+mod seconds;
 pub mod sign_in;
 pub mod source;
 pub mod split;
@@ -49,7 +57,7 @@ pub use todo::{RawTodo, TaskRead};
 pub use worker::{
     Config, EventsReply, Handle, Op, Reply, Request, Requester, read_all_tasks, start,
 };
-pub use write::{Draft, Repeat, Scope};
+pub use write::{Draft, Repeat, Scope, follow_date};
 
 /// The computer's time zone: `TZ` when it names a zone, else the system's, else UTC.
 pub fn local_zone() -> Tz {
