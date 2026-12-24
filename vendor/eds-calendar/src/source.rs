@@ -121,6 +121,12 @@ fn kind_of(data: &str) -> Option<Kind> {
         .find(|k| has_section(data, k.section()))
 }
 
+/// Whether the source is read from a server it names itself. Added by hand, outside any account, it has a
+/// password of its own and is an account by itself.
+pub(crate) fn is_remote(data: &str) -> bool {
+    key_value(data, "Authentication", "Host").is_some_and(|h| !h.is_empty())
+}
+
 /// The calendars and task lists among `sources`, enabled or not, ordered by account (this computer
 /// first), then EDS's order, then name.
 pub fn list(sources: &[RawSource]) -> Vec<Source> {
@@ -167,7 +173,11 @@ pub fn list(sources: &[RawSource]) -> Vec<Source> {
             color: key_value(&s.data, kind.section(), "Color").and_then(parse_color),
             enabled: is_enabled(&s.data),
             account: text(account_source, "Data Source", "DisplayName"),
-            account_uid: account_source.map(|a| a.uid.clone()).unwrap_or_default(),
+            account_uid: match account_source {
+                Some(a) => a.uid.clone(),
+                None if is_remote(&s.data) => s.uid.clone(),
+                None => String::new(),
+            },
             provider: text(account_source, "Collection", "BackendName"),
             status: s.status.clone(),
             needs_sign_in,
@@ -347,5 +357,17 @@ mod tests {
     fn a_source_without_a_name_is_listed_by_uid() {
         let s = "[Data Source]\nDisplayName=\n\n[Calendar]\nBackendName=local\n";
         assert_eq!(list(&[raw("u1", s, "")])[0].name, "u1");
+    }
+
+    #[test]
+    fn a_remote_list_added_by_itself_is_its_own_account_and_stays_with_this_computer() {
+        let own = "[Data Source]\nDisplayName=Team\nParent=caldav-stub\n\n[Task List]\nBackendName=caldav\n\n\
+                   [Authentication]\nHost=dav.example.test\n";
+        let all = list(&[
+            raw("own", own, ""),
+            raw("caldav-stub", "[Data Source]\nDisplayName=CalDAV\n", ""),
+        ]);
+        assert_eq!(all[0].account_uid, "own");
+        assert_eq!(all[0].account, "");
     }
 }

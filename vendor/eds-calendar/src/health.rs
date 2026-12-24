@@ -98,6 +98,8 @@ struct Told {
     at: Instant,
     /// It counts from here on.
     from: Instant,
+    /// Said before the watcher listened, so perhaps long ago.
+    old: bool,
 }
 
 impl Told {
@@ -106,6 +108,7 @@ impl Told {
             what,
             at: now,
             from: now,
+            old: false,
         }
     }
 }
@@ -254,6 +257,7 @@ impl Book {
             "connected" => {
                 self.failures.remove(uid);
                 self.token_works(uid);
+                self.outweighs_the_past(uid);
             }
             AWAITING => self.asked(uid, now, false),
             // Still the same attempt.
@@ -281,6 +285,50 @@ impl Book {
             .retain(|uid, told| told.what != Failure::NoToken || !above.contains(&uid.as_str()));
     }
 
+    /// The sources of the account `uid` belongs to, and whether Online Accounts holds that account.
+    fn account_of(&self, uid: &str) -> (Vec<&RawSource>, bool) {
+        let by_uid: HashMap<&str, &RawSource> =
+            self.sources.iter().map(|s| (s.uid.as_str(), s)).collect();
+        let top = |s| chain(&by_uid, s).pop().expect("a chain has its source");
+        let Some(account) = by_uid.get(uid).copied().map(top) else {
+            return (Vec::new(), false);
+        };
+        let members = self
+            .sources
+            .iter()
+            .filter(|s| top(s).uid == account.uid)
+            .collect();
+        (members, goa_id(account).is_some())
+    }
+
+    /// A part of an Online Accounts account that connects shows that the account signs in: what was said
+    /// of the others before anyone listened is over, and so is a refusal. A part that is still refused says
+    /// so again at its next fetch.
+    fn outweighs_the_past(&mut self, uid: &str) {
+        let (members, held) = self.account_of(uid);
+        if !held {
+            return;
+        }
+        let theirs: Vec<String> = members.iter().map(|s| s.uid.clone()).collect();
+        self.failures.retain(|uid, told| {
+            let refused = matches!(told.what, Failure::Rejected | Failure::NoToken);
+            !(theirs.contains(uid) && (told.old || refused))
+        });
+    }
+
+    /// Takes what the source at `uid` last said before the watcher listened, if it may still be true: not
+    /// when Online Accounts is satisfied enough for another part of the account to be connected.
+    fn replayed(&mut self, uid: &str, reason: &str, name: &str, message: &str, now: Instant) {
+        let (members, held) = self.account_of(uid);
+        if !self.replays(uid) || (held && members.iter().any(|s| s.status == "connected")) {
+            return;
+        }
+        self.credentials_required(uid, reason, name, message, now);
+        if let Some(told) = self.failures.get_mut(uid) {
+            told.old = true;
+        }
+    }
+
     /// The source waits for credentials. `replace`: also when a failure is known already.
     fn asked(&mut self, uid: &str, now: Instant, replace: bool) {
         let keep = match self.failures.get(uid).map(|t| &t.what) {
@@ -295,6 +343,7 @@ impl Book {
                     what: Failure::Asked,
                     at: now,
                     from: now + SETTLE,
+                    old: false,
                 },
             );
         }
@@ -456,7 +505,7 @@ impl Book {
             _ => None,
         });
         match message {
-            Some(m) => State::Error(match failing_part(members, &told) {
+            Some(m) => State::Error(match failing_part(members, &told, m) {
                 Some(part) => format!("{part}: {m}"),
                 None => m.clone(),
             }),
@@ -479,7 +528,7 @@ impl Book {
                 continue;
             }
             members.entry(top.uid.as_str()).or_default().push(s);
-            if chain.len() > 1 && has_content(s) {
+            if (chain.len() > 1 || source::is_remote(&s.data)) && has_content(s) {
                 content.push(top.uid.as_str());
             }
         }
@@ -504,13 +553,17 @@ impl Book {
     }
 }
 
-/// The names of the calendars, lists and address books an error message is about, when the account has
-/// others that do not fail.
-fn failing_part(members: &[&RawSource], told: &[(&RawSource, &Failure)]) -> Option<String> {
+/// The names of the calendars, lists and address books that said `message`, when the account has others
+/// that did not.
+fn failing_part(
+    members: &[&RawSource],
+    told: &[(&RawSource, &Failure)],
+    message: &str,
+) -> Option<String> {
     let name = |s: &RawSource| key_value(&s.data, "Data Source", "DisplayName").map(str::to_string);
     let failing: Vec<&RawSource> = told
         .iter()
-        .filter(|(s, f)| matches!(f, Failure::Message(_)) && has_content(s))
+        .filter(|(s, f)| matches!(f, Failure::Message(m) if m == message) && has_content(s))
         .map(|(s, _)| *s)
         .collect();
     if failing.len() >= members.iter().filter(|s| has_content(s)).count() {
@@ -872,7 +925,7 @@ fn follow(
         if book.replays(uid)
             && let Some((reason, name, message)) = last_request(conn, path)
         {
-            book.credentials_required(uid, &reason, &name, &message, Instant::now());
+            book.replayed(uid, &reason, &name, &message, Instant::now());
         }
     }
     if let Some(goa) = read_goa(conn) {

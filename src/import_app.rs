@@ -203,7 +203,11 @@ impl App {
             .filter(|b| {
                 b.loaded
                     && b.book.writable
-                    && !matches!(b.book.status, eds::Status::Error | eds::Status::NeedsSignIn)
+                    && !matches!(
+                        b.book.status,
+                        // Loading: also a book that waits for its account.
+                        eds::Status::Error | eds::Status::NeedsSignIn | eds::Status::Loading
+                    )
             })
             .map(|b| (b.book.name.clone(), b.book.uid.clone()))
             .collect()

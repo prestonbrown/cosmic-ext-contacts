@@ -769,20 +769,23 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
         .width(Length::Fill)
         .max_width(FORM_W);
     if let Some(account) = app.state.signed_out_account(&s.book) {
+        let held = app.state.book_held(&s.book);
+        let offer = held && !app.state.bar_offers_sign_in(&s.book);
+        let waits = fl!("account-edit-waits");
         col = col.push(
             account_bar::Bar {
-                message: fl!("account-signed-out", name = account.as_str()),
-                hint: Some(if app.state.bar_offers_sign_in(&s.book) {
-                    fl!("account-edit-waits")
+                message: if held {
+                    fl!("account-signed-out", name = account.as_str())
                 } else {
-                    format!(
-                        "{} {}",
-                        fl!("account-edit-waits"),
-                        crate::view::next_steps(app.state.book_is_google(&s.book))
-                    )
+                    fl!("account-password", name = account.as_str())
+                },
+                hint: Some(if offer || !held {
+                    let next = crate::view::next_steps(held, app.state.book_is_google(&s.book));
+                    format!("{waits} {next}")
+                } else {
+                    waits
                 }),
-                action: (!app.state.bar_offers_sign_in(&s.book))
-                    .then(|| (fl!("sign-in"), Message::OpenAccounts)),
+                action: offer.then(|| (fl!("sign-in"), Message::OpenAccounts)),
                 close: None,
             }
             .view(app.state.layout == crate::layout::Layout::Narrow),

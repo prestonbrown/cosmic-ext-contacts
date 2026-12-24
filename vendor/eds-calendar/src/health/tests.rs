@@ -379,3 +379,140 @@ fn a_request_for_a_password_replaces_an_older_error_and_outranks_a_later_one() {
     b.error("work", "Authentication required", t.at(3));
     assert_eq!(state(&b, t.at(12)), State::NeedsSignIn);
 }
+
+/// Who the account is, for the rows of [`what_was_said_before_counts_by_this_table`].
+#[derive(Debug, Clone, Copy)]
+enum Who {
+    /// Held by Online Accounts, which says whether it needs attention.
+    Online(bool),
+    OwnPassword,
+}
+
+/// One row: the account, how the refused part and another part stand, and the verdict for a watcher that
+/// starts now and reads "rejected" from before.
+type Row = (Who, &'static str, &'static str, State);
+
+#[test]
+fn what_was_said_before_counts_by_this_table() {
+    use State::{Fine, NeedsSignIn};
+    use Who::{Online, OwnPassword};
+    let rows: &[Row] = &[
+        (Online(false), "disconnected", "connected", Fine),
+        (Online(false), "disconnected", "disconnected", Fine),
+        (Online(false), "awaiting-credentials", "connected", Fine),
+        (
+            Online(false),
+            "awaiting-credentials",
+            "disconnected",
+            NeedsSignIn,
+        ),
+        (Online(true), "disconnected", "connected", NeedsSignIn),
+        (
+            Online(true),
+            "awaiting-credentials",
+            "connected",
+            NeedsSignIn,
+        ),
+        (OwnPassword, "disconnected", "disconnected", NeedsSignIn),
+        (
+            OwnPassword,
+            "awaiting-credentials",
+            "connected",
+            NeedsSignIn,
+        ),
+        (OwnPassword, "connected", "connected", Fine),
+    ];
+    for (who, refused, other, verdict) in rows {
+        let clock = Clock(Instant::now());
+        let mut all = sources(refused);
+        all[2].status = other.to_string();
+        if let Who::OwnPassword = who {
+            all[0].data = all[0]
+                .data
+                .replace("[GNOME Online Accounts]\nAccountId=g1\n", "");
+        }
+        let mut b = Book::default();
+        b.set_sources(all, clock.at(0));
+        b.replayed("work", "rejected", OTHER, "Unauthorized", clock.at(0));
+        if let Who::Online(attention) = who {
+            b.set_goa(goa(*attention));
+        }
+        assert_eq!(
+            state(&b, clock.at(60)),
+            *verdict,
+            "{who:?} {refused} {other}"
+        );
+    }
+}
+
+#[test]
+fn a_part_that_connects_later_ends_what_was_said_before_and_not_what_is_said_after() {
+    let (mut b, t) = book();
+    b.set_status("work", "awaiting-credentials", t.at(1));
+    b.replayed("work", "rejected", OTHER, "Unauthorized", t.at(1));
+    assert_eq!(state(&b, t.at(1)), State::NeedsSignIn);
+    b.set_status("tasks", "connected", t.at(5));
+    assert_eq!(state(&b, t.at(5)), State::Fine);
+    b.set_status("tasks", "disconnected", t.at(6));
+    assert_eq!(state(&b, t.at(6)), State::Fine);
+    b.credentials_required("work", "rejected", OTHER, "Unauthorized", t.at(7));
+    assert_eq!(state(&b, t.at(7)), State::NeedsSignIn);
+}
+
+#[test]
+fn a_refusal_ends_when_another_part_of_an_online_account_connects() {
+    for said in [("rejected", "Unauthorized"), ("error", NO_KEY)] {
+        let (mut b, t) = book();
+        b.credentials_required("tasks", said.0, OTHER, said.1, t.at(1));
+        assert_eq!(state(&b, t.at(1)), State::NeedsSignIn);
+        b.set_status("work", "connecting", t.at(2));
+        b.set_status("work", "connected", t.at(3));
+        assert_eq!(state(&b, t.at(3)), State::Fine);
+        // Said after that, it is true now.
+        b.credentials_required("tasks", said.0, OTHER, said.1, t.at(4));
+        assert_eq!(state(&b, t.at(4)), State::NeedsSignIn);
+    }
+    // With a password of its own, one part tells nothing about another's.
+    let (mut b, t) = password_book("disconnected");
+    b.credentials_required("tasks", "rejected", OTHER, "Unauthorized", t.at(1));
+    b.set_status("work", "connected", t.at(2));
+    assert_eq!(state(&b, t.at(2)), State::NeedsSignIn);
+}
+
+#[test]
+fn a_remote_list_added_by_itself_is_an_account_and_a_local_one_is_not() {
+    let own = |status: &str| {
+        raw(
+            "own",
+            "[Data Source]\nDisplayName=Team\nParent=caldav-stub\n[Task List]\nBackendName=caldav\n[Authentication]\nHost=dav.example.test\n",
+            status,
+        )
+    };
+    let local = raw(
+        "mine",
+        "[Data Source]\nDisplayName=Mine\nParent=local-stub\n[Task List]\nBackendName=local\n",
+        "",
+    );
+    let clock = Clock(Instant::now());
+    let mut b = Book::default();
+    b.set_sources(vec![own("awaiting-credentials"), local], clock.at(0));
+    let all = b.accounts(clock.at(30));
+    assert_eq!(all.len(), 1);
+    assert_eq!((all[0].uid.as_str(), all[0].name.as_str()), ("own", "Team"));
+    assert_eq!(all[0].provider, "");
+    assert_eq!(all[0].state, State::NeedsSignIn);
+    b.set_status("own", "connected", clock.at(31));
+    assert_eq!(b.accounts(clock.at(31))[0].state, State::Fine);
+}
+
+#[test]
+fn parts_that_fail_differently_are_not_quoted_under_each_others_names() {
+    let (mut b, t) = book();
+    b.error("work", "Server said 500", t.at(1));
+    b.error("tasks", "Server said 403", t.at(1));
+    let State::Error(said) = state(&b, t.at(1)) else {
+        panic!("no error");
+    };
+    // The sources are read in the order the registry lists them.
+    assert_eq!(said, "Work: Server said 500");
+}

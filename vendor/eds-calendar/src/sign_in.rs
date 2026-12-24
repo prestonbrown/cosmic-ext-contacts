@@ -46,14 +46,17 @@ pub struct SignIns {
 }
 
 impl SignIns {
-    /// Takes a report. True when an account works that did not before, so everything is worth reading again.
+    /// Takes a report. True when an account signs in again that did not before, so everything is worth
+    /// reading again. An account that answers with another error has signed in.
     pub fn set(&mut self, list: Vec<Account>) -> bool {
-        let fine = |uid: &str| list.iter().any(|a| a.uid == uid && a.state == State::Fine);
-        let back = self
-            .list
-            .iter()
-            .any(|a| a.state != State::Fine && fine(&a.uid));
-        self.closed.retain(|uid| !fine(uid));
+        let now = |uid: &str| list.iter().find(|a| a.uid == uid).map(|a| &a.state);
+        let back = self.list.iter().any(|old| match now(&old.uid) {
+            Some(State::Fine) => old.state != State::Fine,
+            Some(State::Error(_)) => old.state == State::NeedsSignIn,
+            _ => false,
+        });
+        self.closed
+            .retain(|uid| !matches!(now(uid), Some(State::Fine | State::Error(_))));
         self.list = list;
         back
     }
@@ -79,6 +82,14 @@ impl SignIns {
             .any(|a| a.uid == uid && a.provider == "Google")
     }
 
+    /// Whether Online Accounts holds the account, so that signing in there is what helps. Any other account
+    /// has a password that was given where it was added.
+    pub fn held(&self, uid: &str) -> bool {
+        self.list
+            .iter()
+            .any(|a| a.uid == uid && !a.provider.is_empty())
+    }
+
     /// The signed-out accounts of which `shown` finds something in the app.
     pub fn signed_out<T>(&self, shown: impl Fn(&str) -> Option<T>) -> Vec<Notice<T>> {
         self.list
@@ -101,9 +112,12 @@ impl SignIns {
         all
     }
 
-    /// Whether the account's own heading offers "Sign in…": it is signed out and none of `bars` offers it.
+    /// Whether the account's own heading offers "Sign in…": Online Accounts holds it, it is signed out and
+    /// none of `bars` offers it.
     pub fn link<T>(&self, uid: &str, bars: &[Notice<T>]) -> bool {
-        self.trouble(uid) == Some(&State::NeedsSignIn) && !bars.iter().any(|n| n.uid == uid)
+        self.held(uid)
+            && self.trouble(uid) == Some(&State::NeedsSignIn)
+            && !bars.iter().any(|n| n.uid == uid)
     }
 }
 
@@ -204,5 +218,28 @@ mod tests {
         own.provider = "Nextcloud".into();
         s.set(vec![own]);
         assert!(!s.is_google("acct"));
+    }
+
+    #[test]
+    fn an_account_with_a_password_of_its_own_gets_a_bar_and_no_sign_in_link() {
+        let mut s = SignIns::default();
+        let mut own = account("own", "Team", State::NeedsSignIn);
+        own.provider = String::new();
+        s.set(vec![own]);
+        assert!(!s.held("own"));
+        assert_eq!(s.bars(any)[0].name, "Team");
+        s.close("own");
+        let bars = s.bars(any);
+        assert!(!s.link("own", &bars));
+    }
+
+    #[test]
+    fn a_sign_in_that_leaves_another_error_opens_the_bar_for_the_next_sign_out() {
+        let mut s = SignIns::default();
+        s.set(vec![river(State::NeedsSignIn)]);
+        s.close("acct");
+        assert!(s.set(vec![river(State::Error("500".into()))]));
+        s.set(vec![river(State::NeedsSignIn)]);
+        assert_eq!(s.bars(any).len(), 1);
     }
 }

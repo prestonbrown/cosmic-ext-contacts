@@ -34,8 +34,16 @@ fn config(rig: &Rig) -> Config {
     }
 }
 
-/// The registry's object for the source `uid`.
-fn source_object(conn: &Connection, uid: &str) -> OwnedObjectPath {
+type Objects = std::collections::HashMap<
+    OwnedObjectPath,
+    std::collections::HashMap<
+        String,
+        std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
+    >,
+>;
+
+/// The registry's object for each source, by UID.
+fn source_objects(conn: &Connection) -> std::collections::HashMap<String, OwnedObjectPath> {
     let manager = zbus::blocking::Proxy::new(
         conn,
         "org.gnome.evolution.dataserver.Sources5",
@@ -43,24 +51,21 @@ fn source_object(conn: &Connection, uid: &str) -> OwnedObjectPath {
         "org.freedesktop.DBus.ObjectManager",
     )
     .unwrap();
-    type Objects = std::collections::HashMap<
-        OwnedObjectPath,
-        std::collections::HashMap<
-            String,
-            std::collections::HashMap<String, zbus::zvariant::OwnedValue>,
-        >,
-    >;
     let objects: Objects = manager.call("GetManagedObjects", &()).unwrap();
-    let path = objects
-        .iter()
-        .find(|(_, i)| {
-            i.get("org.gnome.evolution.dataserver.Source")
-                .and_then(|p| p.get("UID"))
-                .is_some_and(|v| <&str>::try_from(v).is_ok_and(|v| v == uid))
+    objects
+        .into_iter()
+        .filter_map(|(path, i)| {
+            let uid = i.get("org.gnome.evolution.dataserver.Source")?.get("UID")?;
+            Some((<&str>::try_from(uid).ok()?.to_string(), path))
         })
-        .map(|(p, _)| p.clone())
-        .expect("the source is listed");
-    path
+        .collect()
+}
+
+/// The registry's object for the source `uid`.
+fn source_object(conn: &Connection, uid: &str) -> OwnedObjectPath {
+    source_objects(conn)
+        .remove(uid)
+        .expect("the source is listed")
 }
 
 fn source_proxy<'a>(conn: &'a Connection, uid: &str) -> zbus::blocking::Proxy<'a> {
@@ -370,4 +375,107 @@ fn what_was_announced_before_a_sign_in_does_not_mark_a_new_watcher() {
     // Said again while someone listens, it is true now.
     announce(&conn, "rig-remote", "error", NO_KEY);
     reaches(&late, |s| *s == State::NeedsSignIn);
+}
+
+/// Puts an address book "rig-book" in the account.
+fn write_address_book(rig: &Rig) {
+    std::fs::write(
+        rig.dir.join("config/evolution/sources/rig-book.source"),
+        "[Data Source]\nDisplayName=People\nParent=rig-acct\nEnabled=true\n\n[Address Book]\nBackendName=local\n",
+    )
+    .unwrap();
+}
+
+/// Sets the connection status the registry holds for `uid`, once the source is listed.
+fn set_status(rig: &Rig, conn: &Connection, uid: &str, status: &str) {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let set = source_objects(conn).contains_key(uid)
+            && source_proxy(conn, uid)
+                .set_property("ConnectionStatus", status)
+                .is_ok();
+        if set {
+            return;
+        }
+        assert!(Instant::now() < end, "{uid} of {:?} not set", rig.dir);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// What a watcher that starts now says first.
+fn first_state(rig: &Rig) -> State {
+    let watch = health::watch(&config(rig));
+    watch.reports().recv_blocking().unwrap()[0].state.clone()
+}
+
+#[test]
+fn a_refused_address_book_does_not_mark_an_account_whose_calendar_is_connected() {
+    let rig = Rig::with_account();
+    write_address_book(&rig);
+    let conn = connection::Builder::address(rig.bus.as_str())
+        .unwrap()
+        .build()
+        .unwrap();
+    set_status(&rig, &conn, "rig-book", "awaiting-credentials");
+    announce(&conn, "rig-book", "rejected", "Unauthorized");
+    // Nothing else is connected, so the request is all there is to go by.
+    assert_eq!(first_state(&rig), State::NeedsSignIn);
+    set_status(&rig, &conn, "rig-work", "connected");
+    assert_eq!(first_state(&rig), State::Fine);
+    rig.set_attention(true);
+    let watch = health::watch(&config(&rig));
+    reaches(&watch, |s| *s == State::NeedsSignIn);
+}
+
+#[test]
+fn a_refusal_online_accounts_never_saw_ends_when_another_part_connects() {
+    let rig = Rig::with_account();
+    write_address_book(&rig);
+    let conn = connection::Builder::address(rig.bus.as_str())
+        .unwrap()
+        .build()
+        .unwrap();
+    set_status(&rig, &conn, "rig-book", "awaiting-credentials");
+    let watch = health::watch(&config(&rig));
+    reaches(&watch, |s| *s == State::Fine);
+    announce(&conn, "rig-book", "rejected", "Unauthorized");
+    reaches(&watch, |s| *s == State::NeedsSignIn);
+    set_status(&rig, &conn, "rig-work", "connected");
+    reaches(&watch, |s| *s == State::Fine);
+}
+
+#[test]
+fn a_remote_list_added_by_itself_says_when_its_password_is_refused() {
+    let rig = Rig::start();
+    std::fs::write(
+        rig.dir.join("config/evolution/sources/rig-own.source"),
+        "[Data Source]\nDisplayName=Team\nParent=caldav-stub\nEnabled=true\n\n[Task List]\nBackendName=caldav\n\n\
+         [Authentication]\nHost=127.0.0.1\nPort=1\nMethod=plain/password\nUser=river\n",
+    )
+    .unwrap();
+    let conn = connection::Builder::address(rig.bus.as_str())
+        .unwrap()
+        .build()
+        .unwrap();
+    set_status(&rig, &conn, "rig-own", "awaiting-credentials");
+    announce(&conn, "rig-own", "rejected", "Unauthorized");
+    let watch = health::watch(&config(&rig));
+    let end = Instant::now() + Duration::from_secs(20);
+    let mut all = Vec::new();
+    while !all
+        .iter()
+        .any(|a: &Account| a.uid == "rig-own" && a.state == State::NeedsSignIn)
+    {
+        if let Ok(new) = watch.reports().try_recv() {
+            all = new;
+        }
+        assert!(Instant::now() < end, "{all:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let listed = rig.client().sources().unwrap();
+    let own = listed.iter().find(|s| s.uid == "rig-own").unwrap();
+    assert_eq!(
+        (own.account_uid.as_str(), own.account.as_str()),
+        ("rig-own", "")
+    );
 }

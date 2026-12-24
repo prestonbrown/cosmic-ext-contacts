@@ -275,8 +275,10 @@ pub fn content(app: &App) -> Element<'_, Message> {
 }
 
 /// What the sign-in button leads to.
-pub(crate) fn next_steps(google: bool) -> String {
-    if google {
+pub(crate) fn next_steps(held: bool, google: bool) -> String {
+    if !held {
+        fl!("password-next")
+    } else if google {
         format!("{} {}", fl!("sign-in-next"), fl!("sign-in-google"))
     } else {
         fl!("sign-in-next")
@@ -299,14 +301,17 @@ fn under_bars<'a>(app: &'a App, panes: Element<'a, Message>) -> Element<'a, Mess
             Lists::Missing => fl!("account-contacts-missing"),
             Lists::Saved | Lists::None => fl!("account-contacts-saved"),
         };
+        let held = st.held(&n.uid);
+        let what = if held {
+            fl!("account-signed-out", name = n.name.as_str())
+        } else {
+            fl!("account-password", name = n.name.as_str())
+        };
         col = col.push(
             account_bar::Bar {
-                message: format!(
-                    "{} {stale}",
-                    fl!("account-signed-out", name = n.name.as_str())
-                ),
-                hint: Some(next_steps(st.is_google(&n.uid))),
-                action: Some((fl!("sign-in"), Message::OpenAccounts)),
+                message: format!("{what} {stale}"),
+                hint: Some(next_steps(held, st.is_google(&n.uid))),
+                action: held.then(|| (fl!("sign-in"), Message::OpenAccounts)),
                 close: Some((fl!("close"), Message::CloseSignIn(n.uid))),
             }
             .view(narrow),

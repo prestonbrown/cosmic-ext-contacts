@@ -364,6 +364,18 @@ impl State {
         self.sign_ins.is_google(account)
     }
 
+    /// Whether Online Accounts holds the account.
+    pub fn held(&self, account: &str) -> bool {
+        self.sign_ins.held(account)
+    }
+
+    /// Whether Online Accounts holds the account of this book.
+    pub fn book_held(&self, book: &str) -> bool {
+        self.books
+            .get(book)
+            .is_some_and(|b| self.held(&b.book.account_uid))
+    }
+
     /// Whether the account of this book is a Google one.
     pub fn book_is_google(&self, book: &str) -> bool {
         self.books
