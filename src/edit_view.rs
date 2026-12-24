@@ -768,36 +768,31 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
         .spacing(TILE_GAP)
         .width(Length::Fill)
         .max_width(FORM_W);
-    if let Some(account) = app.state.signed_out_account(&s.book) {
+    let signed_out = app.state.signed_out_account(&s.book).map(|account| {
         let held = app.state.book_held(&s.book);
         let offer = held && !app.state.bar_offers_sign_in(&s.book);
         let waits = fl!("account-edit-waits");
-        col = col.push(
-            account_bar::Bar {
-                message: if held {
-                    fl!("account-signed-out", name = account.as_str())
-                } else {
-                    fl!("account-password", name = account.as_str())
-                },
-                hint: Some(if offer || !held {
-                    let next = crate::view::next_steps(held, app.state.book_is_google(&s.book));
-                    format!("{waits} {next}")
-                } else {
-                    waits
-                }),
-                action: offer.then(|| (fl!("sign-in"), Message::OpenAccounts)),
-                close: None,
-            }
-            .view(app.state.layout == crate::layout::Layout::Narrow),
-        );
-    }
-    if let Some(b) = notice_banner(app, s, &name) {
-        col = col.push(b);
-    }
+        account_bar::Bar {
+            message: if held {
+                fl!("account-signed-out", name = account.as_str())
+            } else {
+                fl!("account-password", name = account.as_str())
+            },
+            hint: Some(if offer || !held {
+                let next = crate::view::next_steps(held, app.state.book_is_google(&s.book));
+                format!("{waits} {next}")
+            } else {
+                waits
+            }),
+            action: offer.then(|| (fl!("sign-in"), Message::OpenAccounts)),
+            close: None,
+        }
+        .view(app.state.layout == crate::layout::Layout::Narrow)
+    });
+    let above = [signed_out, notice_banner(app, s, &name)];
     if let Some(c) = clash_panel(app, s) {
         // The form waits while the clashes are settled.
-        col = col.push(c);
-        return framed_form(app, s, col);
+        return framed_form(app, s, above, c);
     }
 
     if s.is_new {
@@ -906,14 +901,15 @@ pub fn form<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
     }
     col = col.push(add_menu(app, s));
 
-    framed_form(app, s, col)
+    framed_form(app, s, above, col.into())
 }
 
-/// The header with Cancel and Done above the scrolling form.
+/// The header with Cancel and Done above the scrolling form: `body` under the banners of `above`.
 fn framed_form<'a>(
     app: &'a App,
     s: &'a Session,
-    col: cosmic::widget::Column<'a, Message, cosmic::Theme>,
+    above: [Option<Element<'a, Message>>; 2],
+    body: Element<'a, Message>,
 ) -> Element<'a, Message> {
     let busy = s.saving;
     let done = button::suggested(fl!("edit-done")).on_press_maybe(
@@ -929,7 +925,9 @@ fn framed_form<'a>(
     crate::form_row::pane(
         Some(title),
         vec![cancel.into(), done.into()],
-        col.into(),
+        crate::slots::under(above, TILE_GAP, body)
+            .max_width(FORM_W)
+            .into(),
         app.card_scroll_id.clone(),
     )
 }

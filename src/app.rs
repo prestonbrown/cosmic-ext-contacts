@@ -985,9 +985,13 @@ impl App {
             }
             Message::ScrollToFocus => {
                 let op = crate::focus::FocusInView::new(self.card_scroll_id.clone());
-                return cosmic::iced::runtime::task::widget(op).map(|dy| match dy {
-                    Some(dy) => cosmic::Action::App(Message::ScrollCard(dy)),
-                    None => cosmic::Action::App(Message::None),
+                return cosmic::iced::runtime::task::widget(op).map(|dy| {
+                    // The end-to-end script types only after Tab has moved the focus.
+                    probe::mark("tab", "");
+                    match dy {
+                        Some(dy) => cosmic::Action::App(Message::ScrollCard(dy)),
+                        None => cosmic::Action::App(Message::None),
+                    }
                 });
             }
             Message::ScrollCard(dy) => {

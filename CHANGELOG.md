@@ -6,6 +6,7 @@
 - Says in a bar when an online account needs you to sign in again, and while you edit one of its contacts. The bar
   can be closed. A book that is only still connecting is no longer marked. The bar is in the warning color and
   says what "Sign in…" opens.
+- A field keeps the keyboard and the cursor when such a bar or another message appears or goes away while you type.
 
 ## 0.2.0 (2026-12-22)
 
