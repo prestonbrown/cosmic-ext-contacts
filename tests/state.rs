@@ -1052,7 +1052,7 @@ fn a_book_that_waits_for_credentials_while_connecting_is_not_signed_out() {
     let mut b = book("w", "Work", true, Status::NeedsSignIn);
     b.account_uid = "acct".into();
     s.apply_events([Event::BookChanged(b)]);
-    assert_eq!(statuses(&s), [Status::Ready, Status::Ready]);
+    assert_eq!(statuses(&s), [Status::Ready, Status::Loading]);
     assert!(s.sign_in_bars().is_empty());
 }
 

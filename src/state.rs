@@ -303,7 +303,8 @@ impl State {
                 Some(a) => {
                     book.status = match info.reported {
                         _ if a.state == Health::NeedsSignIn => Status::NeedsSignIn,
-                        Status::NeedsSignIn => Status::Ready,
+                        // Not known to be anything yet: no mark, and nothing is copied to it.
+                        Status::NeedsSignIn => Status::Loading,
                         other => other,
                     };
                     continue;
