@@ -89,11 +89,11 @@ pub fn shortcuts() -> Vec<Section<Group>> {
         ),
         (
             Group::Moving,
-            row(fl!("shortcuts-tab"), "Tab, Shift + Tab".to_string()),
+            row(fl!("shortcuts-tab"), "Tab, Shift+Tab".to_string()),
         ),
         (
             Group::Window,
-            row(fl!("shortcuts-escape"), "ESC".to_string()),
+            row(fl!("shortcuts-escape"), "Esc".to_string()),
         ),
     ];
     for (group, r) in outside {
@@ -167,10 +167,10 @@ mod tests {
             .flat_map(|s| &s.rows)
             .flat_map(|r| r.keys.iter().map(String::as_str))
             .collect();
-        for k in ["Ctrl + N", "Delete", "F9", "PAGE DOWN", "Ctrl + ?", "ESC"] {
+        for k in ["Ctrl+N", "Delete", "F9", "PAGE DOWN", "Ctrl+?", "Esc"] {
             assert!(keys.contains(&k), "{k} missing from {keys:?}");
         }
-        assert_eq!(keys.iter().filter(|k| **k == "Ctrl + ?").count(), 1);
+        assert_eq!(keys.iter().filter(|k| **k == "Ctrl+?").count(), 1);
     }
 
     #[test]

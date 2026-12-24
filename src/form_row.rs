@@ -12,6 +12,57 @@ use crate::layout::{self, LABEL_H, Slot};
 /// The space above a line of text so that it sits at the middle of the first input line of its field.
 const TEXT_TOP: f32 = 7.0;
 
+/// The side of a radio mark, and of the dot inside a chosen one.
+const MARK: f32 = 16.0;
+const DOT: f32 = 8.0;
+
+/// One of a few choices, as a radio row. It is a button, so that Tab reaches it.
+pub fn radio<'a>(label: String, chosen: bool, on: Message) -> Element<'a, Message> {
+    let sp = theme::spacing();
+    let dot = container(widget::space::horizontal())
+        .width(Length::Fixed(DOT))
+        .height(Length::Fixed(DOT))
+        .class(theme::Container::custom(move |t| {
+            let c = t.cosmic();
+            cosmic::iced::widget::container::Style {
+                background: chosen.then(|| cosmic::iced::Color::from(c.accent.base).into()),
+                border: cosmic::iced::Border {
+                    radius: (DOT / 2.0).into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        }));
+    let mark = container(dot)
+        .center(Length::Fixed(MARK))
+        .class(theme::Container::custom(move |t| {
+            let c = t.cosmic();
+            cosmic::iced::widget::container::Style {
+                border: cosmic::iced::Border {
+                    radius: (MARK / 2.0).into(),
+                    width: 2.0,
+                    color: if chosen {
+                        c.accent.base.into()
+                    } else {
+                        c.palette.neutral_7.into()
+                    },
+                },
+                ..Default::default()
+            }
+        }));
+    widget::button::custom(
+        widget::row::with_capacity(2)
+            .spacing(sp.space_xs)
+            .align_y(Alignment::Center)
+            .push(mark)
+            .push(text::body(label)),
+    )
+    .padding([sp.space_xxs, sp.space_xs])
+    .class(theme::Button::ListItem([8.0; 4]))
+    .on_press(on)
+    .into()
+}
+
 /// The small label at the top of a tile.
 pub fn caption<'a>(label: String) -> Element<'a, Message> {
     container(text::caption(label))

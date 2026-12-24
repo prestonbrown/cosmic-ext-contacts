@@ -220,7 +220,7 @@ pub fn render(bytes: &[u8], px: u32) -> Option<Vec<u8>> {
 }
 
 /// Makes the corners transparent, with a soft edge.
-fn circle(img: image::RgbaImage, px: u32) -> Vec<u8> {
+pub(crate) fn circle(img: image::RgbaImage, px: u32) -> Vec<u8> {
     let c = px as f32 / 2.0;
     let mut out = Vec::with_capacity((px * px * 4) as usize);
     for (x, y, p) in img.enumerate_pixels() {

@@ -70,12 +70,14 @@ be copied but not opened.
 
 ## Adding and editing
 
-Press **New** (Ctrl+N) for a new contact, or **Edit** (Ctrl+E) to change the one shown. **Done** (Ctrl+S) saves.
+Press **New** (Ctrl+N) for a new contact, or **Edit** (Ctrl+E) to change the one shown. **Add** or **Save** (Ctrl+S)
+saves. A new contact shows an empty phone and email; empty fields are not saved.
 
 ![Editing a contact](images/edit.png)
 
 - **Person** or **Company** sets how the card is titled.
 - **Add field** adds a phone, email, address, date, note and so on.
+- A birthday or date needs both a month and a day. The year is optional.
 - Choose a field's label from the menu above it, or write your own.
 - The star marks the preferred phone or email. The trash button removes a field.
 
@@ -83,8 +85,9 @@ A new contact goes into the book you are looking at if it can take one, otherwis
 Settings. The form
 also lets you pick.
 
-Changes are kept as a draft while you type, so they survive a crash. **Cancel** asks whether to discard them or keep
-the draft. Contacts with a draft are listed under **Unsaved changes** in the sidebar, and Ctrl+Shift+D continues one.
+Changes are kept as a draft while you type, so they survive a crash. **Cancel** or Esc discards them at once, and a
+message offers **Undo** (also Ctrl+Z) for 10 seconds. Choosing another contact keeps the draft, and **Undo** on that
+message goes back to the form. Contacts with a draft are listed under **Unsaved changes** in the sidebar, and Ctrl+Shift+D continues one.
 
 Contacts in a read-only book, mailing lists and Apple-style groups cannot be edited. Lines of a card that the form does
 not show are kept as they are.
@@ -118,7 +121,7 @@ Your edit is kept in all of these cases. A banner above the form says what happe
 
 | Banner | What you can do |
 |---|---|
-| Someone else changed this contact too | Pick **Mine** or **Theirs** for each field, then **Done** |
+| Someone else changed this contact too | Pick **Mine** or **Theirs** for each field, then **Save** |
 | This contact was deleted | **Save as new**, or **Discard** |
 | Your change was replaced by a newer version | **Review** it |
 | The change was refused or not saved, or the book does not allow changes | **Try again**, or **Copy to another account** |
@@ -139,12 +142,13 @@ Choose **File > Import…** (Ctrl+Shift+I) and pick a `.vcf` file.
 
 The dialog says how many contacts the file holds and asks which address book they go into. A contact that is already
 there, by its identifier, can be kept as it is or replaced with the file's version. Replacing removes details that only
-the old card had. The old cards are first saved to a file, and the result names it. To get one back, import that file
+the old card had. The old cards are first saved to a file, and the message names it. To get one back, import that file
 and choose **Replace**.
 
 A card without an identifier counts as new, so importing such a file twice adds its contacts twice.
 
-The result says how many contacts were added and names the first few that could not be saved. If the contacts in the file
+A message says how many contacts were added, and where the old cards were saved. If some could not be saved, a dialog
+stays up and names the first few. If the contacts in the file
 have identifiers, import it again and choose **Keep what is there** to add only the missing ones.
 
 If the address book cannot be reached, the import stops and says how many contacts went in. **Try again** goes on with
@@ -195,7 +199,7 @@ Open **View > Settings…** (Ctrl+comma).
 | F6 | Next pane |
 | Tab, Shift+Tab | Next or previous control |
 | F9 | Show or hide the sidebar |
-| Escape | Close a panel, clear the search, go back, or cancel |
+| Esc | Close the top thing: a list, a dialog, a panel, the form; else clear the search or go back |
 | Ctrl+comma | Settings |
 | Ctrl+W, Ctrl+Q | Close the window, quit |
 

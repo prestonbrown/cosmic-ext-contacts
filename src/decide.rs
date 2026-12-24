@@ -238,19 +238,7 @@ impl DraftTimer {
     }
 }
 
-// ---- leaving the form
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Leave {
-    /// Nothing changed: close, and no draft remains.
-    Close,
-    /// Something changed: ask first.
-    Ask,
-}
-
-pub fn on_cancel(changed: bool) -> Leave {
-    if changed { Leave::Ask } else { Leave::Close }
-}
+// ---- the form
 
 /// Whether a form can be opened on a card.
 pub fn can_edit(book_writable: Option<bool>, kind: Kind) -> bool {
@@ -638,12 +626,6 @@ mod tests {
         t.written();
         assert!(!t.pending());
         assert!(t.due_at().is_none());
-    }
-
-    #[test]
-    fn leaving_asks_only_when_something_changed() {
-        assert_eq!(on_cancel(false), Leave::Close);
-        assert_eq!(on_cancel(true), Leave::Ask);
     }
 
     #[test]

@@ -13,6 +13,7 @@ use crate::app::{App, CARD_PHOTO, Message};
 use crate::edit_app::EditMsg;
 use crate::editor::Session;
 use crate::fl;
+use crate::layers::{DIALOG_PRIMARY, focus_primary};
 use crate::picture::{self, Msg, Pending};
 
 fn msg(m: Msg) -> Message {
@@ -81,6 +82,10 @@ pub fn editor<'a>(app: &'a App, s: &'a Session) -> Element<'a, Message> {
         .into()
 }
 
+/// The side of the picture in the crop dialog, and the dialog's width.
+const CROP_PX: f32 = 256.0;
+const CROP_DIALOG_W: f32 = 384.0;
+
 /// The dialog for placing the square on a picture that is not square.
 pub fn crop_dialog<'a>(p: &'a Pending) -> Element<'a, Message> {
     let sp = theme::spacing();
@@ -91,8 +96,8 @@ pub fn crop_dialog<'a>(p: &'a Pending) -> Element<'a, Message> {
         .push(
             container(
                 widget::image(p.preview.clone())
-                    .width(Length::Fixed(256.0))
-                    .height(Length::Fixed(256.0)),
+                    .width(Length::Fixed(CROP_PX))
+                    .height(Length::Fixed(CROP_PX)),
             )
             .center_x(Length::Fill),
         )
@@ -118,9 +123,12 @@ pub fn crop_dialog<'a>(p: &'a Pending) -> Element<'a, Message> {
         );
     widget::dialog()
         .title(fl!("crop-title"))
-        .control(container(body).width(Length::Fixed(320.0)))
+        .control(container(body).width(Length::Fill))
+        .width(Length::Fixed(CROP_DIALOG_W))
         .primary_action(
-            button::suggested(fl!("crop-use")).on_press_maybe((!p.busy).then(|| msg(Msg::Use))),
+            button::suggested(fl!("crop-use"))
+                .id(DIALOG_PRIMARY.clone())
+                .on_press_maybe((!p.busy).then(|| msg(Msg::Use))),
         )
         .secondary_action(button::standard(fl!("edit-cancel")).on_press(msg(Msg::Cancel)))
         .into()
@@ -172,6 +180,8 @@ impl App {
                 }
                 if let Some(s) = self.ed.session.as_mut() {
                     s.picture = Some(p);
+                    self.ed.menu = None;
+                    return focus_primary();
                 }
                 Task::none()
             }
@@ -181,10 +191,19 @@ impl App {
                 }
                 Task::none()
             }
+            Msg::Nudge(by) => {
+                if let Some(p) = self.ed.session.as_mut().and_then(|s| s.picture.as_mut()) {
+                    p.set_position(p.position + by);
+                }
+                Task::none()
+            }
             Msg::Use => {
                 let Some(p) = self.ed.session.as_mut().and_then(|s| s.picture.as_mut()) else {
                     return Task::none();
                 };
+                if p.busy {
+                    return Task::none();
+                }
                 p.busy = true;
                 let p = p.clone();
                 self.encode(p)

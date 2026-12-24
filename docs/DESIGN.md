@@ -157,7 +157,7 @@ of two button cells, empty on the card but for the copy button. A field keeps it
 pressed; an input may not make its row taller than the card's row, so the card's row takes the form's height
 (an address is five lines tall on the card too). A value that wraps on the card is the exception and moves the
 rows below it. In the narrow layout the picture sits above the name inputs, so the header differs in height.
-Filled-in fields come first, then "Add field". Each repeated field has a label menu with a Custom entry. Done saves; Escape cancels, and asks first
+Filled-in fields come first, then "Add field". Each repeated field has a label menu with a Custom entry. Add or Save saves; Escape discards, with Undo
 if something changed. New cards go to the default account, with a menu to change it.
 
 **Draft first.** While a card is being edited, the draft is written to
@@ -257,7 +257,7 @@ Ctrl for everything in the app. Super belongs to COSMIC.
 | Ctrl+F, or typing in the list | Search / jump to a name |
 | Up, Down, Home, End | Move in the list |
 | Ctrl+E, or Enter on a card | Edit |
-| Ctrl+S / Escape | Save / cancel the edit, clear the search, or go back |
+| Ctrl+S / Escape | Save the edit / close the top thing: menu, dialog, settings, then the edit; else clear the search or go back |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
 | Delete | Delete, or remove from the group when a group is open |
 | Ctrl+O / Ctrl+Shift+E | Import / export vCard |

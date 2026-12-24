@@ -200,7 +200,7 @@ pub(crate) fn date_spec<'s>() -> Spec<'s, PartialDate> {
                 ("X-ABDATE", vec![])
             }
         },
-        blank: &|_| false,
+        blank: &|d| !d.is_complete(),
         in_place: &|n, label_changed| match n {
             "X-ABDATE" => true,
             "ANNIVERSARY" | "X-EVOLUTION-ANNIVERSARY" => !label_changed,

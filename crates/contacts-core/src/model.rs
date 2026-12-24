@@ -128,6 +128,11 @@ pub struct PartialDate {
 const APPLE_NO_YEAR: u16 = 1604;
 
 impl PartialDate {
+    /// Whether both month and day are there. A form holds 0 for one not picked yet; such a date is not written.
+    pub fn is_complete(&self) -> bool {
+        self.month != 0 && self.day != 0
+    }
+
     /// Reads `19800402`, `1980-04-02`, `--0402`, `--04-02` and any of them followed by a time. The year is dropped
     /// when `omit_year` is set, when it is 1604 (Apple's marker) or 0.
     pub fn parse(text: &str, omit_year: bool) -> Option<PartialDate> {

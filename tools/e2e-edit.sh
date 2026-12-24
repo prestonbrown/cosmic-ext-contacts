@@ -3,7 +3,7 @@
 # card back from the rig's server or book and checks which lines changed. Made-up people only.
 #
 #   tools/e2e-edit.sh [SCENE...]     scenes: edit new delete close quit draft conflict offline refused
-#                                      denied bar deleted import picture import-server
+#                                      denied bar deleted import picture import-server dialogs
 #
 # BIN defaults to the debug build; SHOT_DIR keeps the screenshots (default target/shots).
 set -uo pipefail
@@ -48,6 +48,32 @@ expect() { # REGEX DESCRIPTION [SECONDS]
     if wait_state "$LOG" "$1" "${3:-15}"; then ok "$2"; else grep ' edit: ' "$LOG" | tail -5 >&2; bad "$2 (wanted /$1/, last: $(grep ' state ' "$LOG" | tail -1 | cut -c1-230))"; fi
 }
 shotn() { shot "$SHOT_DIR/$1.png"; }
+pointer_start() {
+    rm -f "$WORK/vi.in"
+    mkfifo "$WORK/vi.in"
+    python3 -I "$HERE/vinput.py" "$SOCK" 1080 720 < "$WORK/vi.in" > "$WORK/vi.out" 2>&1 &
+    GUI_PIDS+=($!)
+    exec 9> "$WORK/vi.in"
+    sleep 1
+}
+vi() { echo "$*" >&9; sleep 0.1; }
+click() { vi "move $(($1 - 6)) $2"; vi "move $1 $2"; sleep 0.3; vi down; vi up; sleep 0.7; }
+# pixels PY [FILE...]: runs PY with `img(path)` giving (width, height, at(x, y) -> (r, g, b)) of a PPM.
+ppm() { vdesk sh grim -t ppm "$1" > /dev/null; }
+pixels() { local code=$1; shift; python3 -I -c '
+import sys
+def img(path):
+    data = open(path, "rb").read()
+    head = data.split(b"\n", 3)
+    w, h = map(int, head[1].split())
+    body = head[3]
+    return w, h, lambda x, y: tuple(body[(y * w + x) * 3:(y * w + x) * 3 + 3])
+'"$code" "$@"; }
+# imported ADDED REPLACED SKIPPED DESCRIPTION: an import that finished closes its dialog and logs its counts.
+imported() {
+    check "$4" wait_for "$LOG" "import: Finished added $1 replaced $2 skipped $3 failed 0" 40
+    expect 'import=none' "$4: the dialog is gone"
+}
 
 # card BOOK UID: the card as the book holds it, one line per line.
 card() { (cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" exec python3 -I tools/rig-cards.py dump "$1") 2> /dev/null | python3 -I -c '
@@ -124,7 +150,7 @@ if want edit; then
     check "only the name lines changed (got: $(changed_lines "$WORK/before.vcf" "$WORK/after.vcf"))" test "$(changed_lines "$WORK/before.vcf" "$WORK/after.vcf")" = "FN N"
     check "the new name is in the card" grep -q '^FN:DaraZed ' "$WORK/after.vcf"
     shotn 03-saved
-    # Escape asks first when something changed, and not when nothing did.
+    # Escape discards at once, and Ctrl+Z brings the edit back.
     keys Return
     expect 'edit=open' "Enter on the card opens the form"
     keys Escape
@@ -133,18 +159,13 @@ if want edit; then
     expect 'edit=open' "the form opens again"
     typed "x"
     keys Escape
-    expect 'edit=asking' "Escape on a changed form asks"
-    sleep 0.8
-    shotn 04-discard-dialog
+    expect 'edit=none notice=none drafts=0' "Escape on a changed form discards it at once"
+    sleep 0.5
+    shotn 04-discarded
+    chord ctrl z
+    expect 'edit=open notice=none drafts=1' "Ctrl+Z brings the discarded edit back, with its draft"
     keys Escape
-    expect 'edit=open' "Escape again keeps editing"
-    keys Escape
-    expect 'edit=asking' "asks again"
-    tab 1
-    sleep 0.3
-    shotn 04b-discard-focus
-    keys Return
-    expect 'edit=none notice=none drafts=0' "Discard closes the form and deletes the draft"
+    expect 'edit=none notice=none drafts=0' "discarding again deletes the draft"
     card $BOOK $UID1 > "$WORK/after2.vcf"
     check "the card is untouched by a discarded edit" test "$(changed_lines "$WORK/after.vcf" "$WORK/after2.vcf")" = ""
     stop_app
@@ -164,6 +185,8 @@ if want new; then
     expect 'edit=none notice=none drafts=0' "the new contact is saved" 20
     sleep 1
     check "the book has one more card" test "$(count_cards $BOOK)" = "$((n0 + 1))"
+    new=$( (cd "$GUI_REPO" && ./tools/test-eds.sh ctl "$RIG" exec python3 -I tools/rig-cards.py dump $BOOK) 2> /dev/null | tr -d '\r' | awk -v RS='END:VCARD' '/FN:Newton Placeholder/')
+    check "the empty phone and email of a new contact are not saved" bash -c '[[ $1 == *Newton* && $1 != *TEL* && $1 != *EMAIL* ]]' _ "$new"
     stop_app
 fi
 
@@ -230,13 +253,8 @@ if want quit; then
     check "the server lost the card" test -z "$(card $DAV7 $UID7Q)"
     check "the second window is still there" app_alive
     # Quitting with a menu open.
-    mkfifo "$WORK/vi.in"
-    python3 -I "$HERE/vinput.py" "$SOCK" 1080 720 < "$WORK/vi.in" > "$WORK/vi.out" 2>&1 &
-    GUI_PIDS+=($!)
-    exec 9> "$WORK/vi.in"
-    sleep 1
-    for l in "move 164 23" "move 170 23" down up; do echo "$l" >&9; sleep 0.1; done
-    sleep 0.7
+    pointer_start
+    click 170 23
     shotn 18-quit-menu
     chord ctrl q
     ends_well "Ctrl+Q with the View menu open"
@@ -455,7 +473,7 @@ if want import; then
     expect 'import=confirm cards=4' "Ctrl+Shift+I reads the file and says what is in it"
     shotn 21-import-confirm
     keys Return
-    expect 'import=done cards=4 added=3 replaced=0 skipped=1 failed=0' "importing adds the new ones and leaves the one there" 40
+    imported 3 0 1 "importing adds the new ones and leaves the one there"
     check "the book has three more cards" test "$(count_cards $BOOK)" = "$((n0 + 3))"
     card $BOOK $UIDI > "$WORK/after.vcf"
     check "the card already there is untouched" test "$(changed_lines "$WORK/before.vcf" "$WORK/after.vcf")" = ""
@@ -466,8 +484,6 @@ if want import; then
     check "a 2.1 card keeps its letters, its joined note and its JPEG picture" \
         bash -c '[[ $1 == *Färber* && $1 == *"NOTE:first\nsecond\, long line"* && $1 == *PHOTO* ]]' _ "$old"
     shotn 22-import-done
-    keys Return
-    expect 'import=none' "Enter closes the result"
     # Again, replacing: Shift+Tab from Import is Cancel, then "Replace".
     vdesk sh wtype -M ctrl -M shift -k i -m shift -m ctrl > /dev/null; sleep 0.8
     expect 'import=confirm' "the file is read again"
@@ -476,12 +492,10 @@ if want import; then
     shotn 23-import-replace
     tab 2
     keys Return
-    expect 'import=done cards=4 added=3 replaced=1 ' "Replace writes the file's version over the card" 40
+    imported 3 1 0 "Replace writes the file's version over the card"
     card $BOOK $UIDI > "$WORK/after.vcf"
     check "the card holds the file's version" grep -q '^FN:Replaced Person' "$WORK/after.vcf"
     check "the old card was kept" bash -c "grep -q '^UID:$UIDI' '$RIG'/state/cosmic-ext-contacts/replaced-*.vcf"
-    keys Escape
-    expect 'import=none' "Escape closes the result"
     stop_app
 fi
 
@@ -534,7 +548,6 @@ PY
     keys Return
     sleep 1.5
     shotn 15-crop
-    tab 2
     keys Return
     sleep 1.5
     shotn 16-picture-chosen
@@ -592,7 +605,11 @@ fi
 if want import-server; then
     VCF=$WORK/server.vcf
     vcard_with() { printf '%s\r\n' BEGIN:VCARD VERSION:3.0 "UID:$1" "FN:$2" "EMAIL:$3@example.test" END:VCARD; }
-    # import_to_family TABS: opens the file, picks Family, above the chosen book, and starts. TABS lead back to Import.
+    # The import dialog opens on the chosen default book; Family is the server's.
+    cfg=$RIG/config/cosmic/io.github.prestonbrown.cosmic_ext_contacts/v1
+    mkdir -p "$cfg"
+    printf '"rig-dav"' > "$cfg/default_book"
+    # import_to_family: opens the file and presses Enter, which is Import.
     import_to_family() {
         LOG=$WORK/app-$RANDOM.log
         app_start "$LOG" CONTACTS_TEST_IMPORT="$VCF" --
@@ -601,22 +618,19 @@ if want import-server; then
         sleep 1
         vdesk sh wtype -M ctrl -M shift -k i -m shift -m ctrl > /dev/null; sleep 0.8
         expect 'import=confirm' "the file is read"
-        back_tab 3 # Cancel, Personal, Family
-        keys Return
-        tab "$1"
         keys Return
     }
     { vcard_with urn:uuid:5f1c2a00-1111 "Colette Marchetti" colette; vcard_with 'left\,right' "Osric Pemberton" osric
       vcard_with plain-1 "Wilma Thornfield" wilma; } > "$VCF"
     n0=$(count_cards rig-dav)
-    import_to_family 3
-    expect 'import=done cards=3 added=3 replaced=0 skipped=0 failed=0' "a server takes cards whose identifiers it refuses as they are" 40
+    import_to_family
+    imported 3 0 0 "a server takes cards whose identifiers it refuses as they are"
     check "the server's book has three more" test "$(count_cards rig-dav)" = "$((n0 + 3))"
     check "a refused identifier lost only what the server refuses" test -n "$(card rig-dav 5f1c2a00-1111)"
     check "an identifier that was not refused is kept" test -n "$(card rig-dav plain-1)"
     stop_app
-    import_to_family 5 # past the two choices for cards already there
-    expect 'import=done cards=3 added=0 replaced=0 skipped=3 failed=0' "importing again finds all three" 40
+    import_to_family
+    imported 0 0 3 "importing again finds all three"
     stop_app
 
     i=0
@@ -624,7 +638,7 @@ if want import-server; then
         i=$((i + 1)); vcard_with "refused-$i" "$n" "refused$i"
     done > "$VCF"
     echo refuse > "$RIG/proxy-mode"
-    import_to_family 3
+    import_to_family
     expect 'import=done cards=7 added=0 replaced=0 skipped=0 failed=7' "refused cards are counted" 60
     shotn 24-import-refused
     stop_app
@@ -632,7 +646,7 @@ if want import-server; then
 
     for i in $(seq 400); do vcard_with "many-$i" "Person Number$i" "many$i"; done > "$VCF"
     n0=$(count_cards rig-dav)
-    import_to_family 3
+    import_to_family
     for _ in $(seq 100); do grep -Eq 'import=running .*added=[1-9]' "$LOG" && break; sleep 0.05; done
     kill "$PROXY_PID"
     expect 'import=lost cards=400 .*failed=0' "the import stops when the server is gone" 40
@@ -642,9 +656,122 @@ if want import-server; then
     proxy_start
     sleep 1
     keys Return
-    expect 'import=done cards=400 added=400 replaced=0 skipped=0 failed=0' "Try again adds the rest" 90
+    check "Try again adds the rest" wait_for "$LOG" 'import: Finished added 400 replaced 0 skipped 0 failed 0' 90
+    expect 'import=none' "Try again adds the rest: the dialog is gone"
     check "the server's book has all 400" test "$(count_cards rig-dav)" = "$((n0 + 400))"
     stop_app
+    rm "$cfg/default_book"
+fi
+
+# ---- dialogs: what Escape and Enter do, where the focus and the panes are afterward
+if want dialogs; then
+    python3 -I - "$WORK/pic.png" <<'PY'
+import struct, sys, zlib
+w, h = 600, 300
+rows = b"".join(b"\x00" + b"".join(bytes((int(255 * x / w), 80, 200)) for x in range(w)) for y in range(h))
+def chunk(t, d):
+    c = struct.pack(">I", len(d)) + t + d
+    return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+PY
+    UID11=rig-local-00015
+    LOG=$WORK/app-dlg.log
+    app_start "$LOG" CONTACTS_TEST_PICTURE="$WORK/pic.png" -- show $BOOK $UID11
+    wait_state "$LOG" 'selected=true' 40 || bad "no list"
+    wait_window || bad "the window never got the keyboard"
+    sleep 0.6
+    chord ctrl e
+    expect 'top=Form' "the form opens"
+    back_tab
+    keys Return
+    expect 'top=Picture' "Choose picture opens the crop dialog"
+    sleep 1
+    ppm "$WORK/crop.ppm"
+    # The picture is the only thing with a green of exactly 80: its middle is the window's, and its corners are not
+    # picture, so it is round.
+    shape=$(pixels '
+w, h, at = img(sys.argv[1])
+hit = [(x, y) for y in range(100, h - 100) for x in range(260, w - 260) if at(x, y)[1] == 80 and at(x, y)[2] == 200]
+xs, ys = [p[0] for p in hit], [p[1] for p in hit]
+left, right, top, bottom = min(xs), max(xs), min(ys), max(ys)
+corner = (left + 4, top + 4) in set(hit)
+print((left + right + 1) // 2, right - left + 1, int(corner))
+' "$WORK/crop.ppm")
+    check "the picture to cut is centered and round (middle x, width, corner: $shape)" bash -c 'set -- $1; [ $(($1 - 540)) -ge -1 ] && [ $(($1 - 540)) -le 1 ] && [ "$2" -ge 250 ] && [ "$3" = 0 ]' _ "$shape"
+    keys Left Left Left
+    ppm "$WORK/crop-left.ppm"
+    moved='
+a, b = img(sys.argv[1]), img(sys.argv[2])
+sys.exit(0 if any(a[2](x, y) != b[2](x, y) for y in range(260, 400, 4) for x in range(470, 610, 4)) else 1)
+'
+    check "the arrow keys move the square" pixels "$moved" "$WORK/crop.ppm" "$WORK/crop-left.ppm"
+    keys Escape
+    expect 'edit=open .*top=Form' "Escape closes the crop dialog and leaves the form"
+    keys Return
+    expect 'top=Picture' "the focus is back on Choose picture: Enter opens the dialog again"
+    sleep 1
+    keys Return
+    expect 'edit=open notice=none drafts=1 .*top=Form' "Enter uses the picture" 20
+    keys Escape
+    expect 'edit=none notice=none drafts=0' "Escape discards the form"
+    stop_app
+
+    pointer_start
+    start_app
+    chord ctrl n
+    expect 'top=Form' "a new form"
+    typed "Menu"
+    click 640 631
+    expect 'top=Menu' "Add field opens its list"
+    keys Escape
+    expect 'edit=open .*top=Form' "Escape closes the list and nothing else"
+    chord ctrl comma
+    expect 'top=Drawer' "settings over the form"
+    keys Escape
+    expect 'edit=open .*top=Form' "Escape closes the settings and nothing else"
+    keys Escape
+    expect 'edit=none notice=none drafts=0' "then it discards the form"
+    sleep 0.5
+    # The toast's Undo.
+    click 593 680
+    expect 'edit=open notice=none drafts=1' "Undo on the toast brings the new contact back"
+    click 364 165
+    expect 'edit=none notice=none drafts=1' "another contact closes the form and keeps the draft"
+    sleep 0.5
+    shotn 26-draft-kept
+    click 565 680
+    expect 'edit=open notice=none drafts=1' "Undo on that toast goes back to the form"
+    stop_app
+
+    # A card scrolled down does not carry over: each contact, and the form, starts at the top.
+    start_app
+    click 364 165
+    sleep 0.5
+    vi "move 560 30"; sleep 0.3
+    ppm "$WORK/top.ppm"
+    vi "move 800 400"; vi "scroll 5"; sleep 0.5
+    click 364 301
+    click 364 165
+    sleep 0.5
+    vi "move 560 30"; sleep 0.3
+    ppm "$WORK/again.ppm"
+    same='
+a, b = img(sys.argv[1]), img(sys.argv[2])
+sys.exit(0 if all(a[2](x, y) == b[2](x, y) for y in range(48, 620) for x in range(580, 1040, 2)) else 1)
+'
+    check "the next card starts at its top" pixels "$same" "$WORK/top.ppm" "$WORK/again.ppm"
+    vi "move 800 400"; vi "scroll 5"; sleep 0.5
+    chord ctrl e
+    expect 'top=Form' "the form opens over a scrolled card"
+    sleep 0.8
+    ppm "$WORK/form.ppm"
+    keys Escape
+    chord ctrl e
+    sleep 0.8
+    ppm "$WORK/form2.ppm"
+    check "the form starts at its top" pixels "$same" "$WORK/form.ppm" "$WORK/form2.ppm"
+    stop_app
+    exec 9>&-
 fi
 
 [ "$FAILS" = 0 ] && gsay "all $PASS checks passed" || { gsay "$FAILS failed, $PASS passed"; exit 1; }

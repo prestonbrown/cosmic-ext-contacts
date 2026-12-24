@@ -3,9 +3,9 @@
 //! without a window; `edit_app` turns their answers into tasks.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use contacts_core::{Draft, DraftState};
+use contacts_core::{Draft, DraftState, Drafts};
 use cosmic::widget;
 
 use crate::decide::{DeleteQueue, History};
@@ -25,6 +25,8 @@ pub struct EditHost {
     pub delete_toast: Option<widget::toaster::ToastId>,
     pub menu: Option<MenuId>,
     pub seq: u64,
+    /// A form that was just closed with changes, which Undo brings back.
+    pub aside: Option<Aside>,
     pub first_field: widget::Id,
     pub clash_first: widget::Id,
     /// Drafts that still have to be checked against their book.
@@ -56,6 +58,7 @@ impl EditHost {
             delete_toast: None,
             menu: None,
             seq: 0,
+            aside: None,
             first_field: widget::Id::new("edit-first-field"),
             clash_first: widget::Id::new("edit-clash-first"),
             to_verify: Vec::new(),
@@ -79,9 +82,91 @@ impl EditHost {
     }
 }
 
+/// A form closed with changes, for as long as its toast offers Undo.
+pub struct Aside {
+    pub session: Session,
+    /// The state its draft had.
+    state: Option<DraftState>,
+    pub seq: u64,
+    until: Instant,
+    /// Nothing that Ctrl+Z takes back has happened since.
+    pub latest: bool,
+}
+
 impl EditHost {
+    /// Closes the open form. `keep` leaves its changes on disk as a draft; otherwise they are discarded. Returns
+    /// the number to take them back with for `wait`, or `None` when there was nothing to lose.
+    pub fn set_aside(&mut self, keep: bool, now: Instant, wait: Duration) -> Option<u64> {
+        if keep {
+            self.write_draft(None);
+        }
+        let mut session = self.session.take()?;
+        self.menu = None;
+        let key = (session.book.clone(), session.uid.clone());
+        let lost = session.changed() || session.half_date();
+        let state = self.index.get(&key).copied();
+        if !keep || !lost {
+            self.drop_draft(&key);
+        }
+        if !lost {
+            return None;
+        }
+        // A picture still being chosen or cut does not come back with the form.
+        session.picture = None;
+        session.encoding = None;
+        self.seq += 1;
+        self.aside = Some(Aside {
+            session,
+            state,
+            seq: self.seq,
+            until: now + wait,
+            latest: true,
+        });
+        Some(self.seq)
+    }
+
+    /// Discards a draft that is on disk only, keeping it for Undo as `set_aside` keeps an open form.
+    pub fn discard_stored(&mut self, key: &Key, now: Instant, wait: Duration) -> Option<u64> {
+        let draft = Drafts::new(&self.dir).load(&key.0, &key.1).ok().flatten();
+        self.drop_draft(key);
+        let draft = draft?;
+        self.seq += 1;
+        self.aside = Some(Aside {
+            session: Session::reopen(&draft),
+            state: Some(draft.state),
+            seq: self.seq,
+            until: now + wait,
+            latest: true,
+        });
+        Some(self.seq)
+    }
+
+    /// Takes back what `set_aside` closed under `seq`, or whatever it closed last when `seq` is `None`.
+    pub fn take_back(
+        &mut self,
+        seq: Option<u64>,
+        now: Instant,
+    ) -> Option<(Session, Option<DraftState>)> {
+        let fits = |a: &Aside| match seq {
+            Some(n) => a.seq == n,
+            None => a.latest && now < a.until,
+        };
+        if !self.aside.as_ref().is_some_and(fits) {
+            return None;
+        }
+        self.aside.take().map(|a| (a.session, a.state))
+    }
+
     /// Opens `s`. Returns when the draft timer has to look at it, if `s` holds a change not yet written.
     pub fn open(&mut self, mut s: Session) -> Option<Instant> {
+        // A new form on the same card replaces what was set aside: Undo would write over it.
+        if self
+            .aside
+            .as_ref()
+            .is_some_and(|a| (&a.session.book, &a.session.uid) == (&s.book, &s.uid))
+        {
+            self.aside = None;
+        }
         let due = s.timer.arm();
         self.session = Some(s);
         self.menu = None;
@@ -185,8 +270,7 @@ mod tests {
     use super::*;
     use crate::decide::MergeResult;
     use crate::editor::Text;
-    use contacts_core::{Card, Drafts, NoPhotos, PhotoEdit};
-    use std::time::Duration;
+    use contacts_core::{Card, NoPhotos, PhotoEdit};
 
     const CARD: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Ann Placeholder\r\nN:Placeholder;Ann;;;\r\nEND:VCARD\r\n";
     const THEIRS: &str = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:u1\r\nFN:Ann Placeholder\r\nN:Placeholder;Anne;;;\r\nEND:VCARD\r\n";
@@ -212,6 +296,87 @@ mod tests {
 
     fn late() -> Instant {
         Instant::now() + Duration::from_secs(5)
+    }
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn a_discarded_form_leaves_no_draft_and_comes_back_with_its_changes() {
+        let (mut h, _dir) = host();
+        h.open(session());
+        given(&mut h, "Annabel");
+        h.tick(late());
+        let now = Instant::now();
+        let n = h.set_aside(false, now, WAIT).unwrap();
+        assert!(h.session.is_none());
+        assert!(on_disk(&h, "b", "u1").is_none());
+        assert!(h.take_back(Some(n + 1), now).is_none(), "an old toast");
+        let (s, _) = h.take_back(Some(n), now).unwrap();
+        assert_eq!(s.edit.form.name.given, "Annabel");
+        assert!(h.take_back(Some(n), now).is_none(), "once");
+    }
+
+    #[test]
+    fn a_form_left_for_another_contact_keeps_its_draft() {
+        let (mut h, _dir) = host();
+        h.open(session());
+        given(&mut h, "Annabel");
+        assert!(h.set_aside(true, Instant::now(), WAIT).is_some());
+        let d = on_disk(&h, "b", "u1").unwrap();
+        assert_eq!(Session::reopen(&d).edit.form.name.given, "Annabel");
+    }
+
+    #[test]
+    fn an_unchanged_form_closes_with_nothing_to_take_back() {
+        let (mut h, _dir) = host();
+        h.open(session());
+        assert!(h.set_aside(false, Instant::now(), WAIT).is_none());
+        assert!(h.session.is_none() && h.aside.is_none());
+        assert!(on_disk(&h, "b", "u1").is_none());
+    }
+
+    #[test]
+    fn ctrl_z_takes_back_only_while_the_toast_is_up_and_nothing_came_after() {
+        let (mut h, _dir) = host();
+        let now = Instant::now();
+        let discard = |h: &mut EditHost| {
+            h.open(session());
+            given(h, "Annabel");
+            h.set_aside(false, now, WAIT).unwrap();
+        };
+        discard(&mut h);
+        assert!(h.take_back(None, now + WAIT).is_none(), "too late");
+        assert!(h.take_back(None, now).is_some());
+        discard(&mut h);
+        h.aside.as_mut().unwrap().latest = false;
+        assert!(h.take_back(None, now).is_none(), "a delete came after");
+    }
+
+    #[test]
+    fn editing_the_same_card_again_drops_what_was_set_aside() {
+        let (mut h, _dir) = host();
+        h.open(session());
+        given(&mut h, "Annabel");
+        let n = h.set_aside(false, Instant::now(), WAIT).unwrap();
+        h.open(Session::create("b"));
+        assert!(h.aside.is_some(), "another card");
+        h.session = None;
+        h.open(session());
+        assert!(h.take_back(Some(n), Instant::now()).is_none());
+    }
+
+    #[test]
+    fn a_draft_discarded_from_the_card_comes_back() {
+        let (mut h, _dir) = host();
+        h.open(session());
+        given(&mut h, "Annabel");
+        h.set_aside(true, Instant::now(), WAIT);
+        h.writer.flush(Duration::from_secs(5));
+        let key = ("b".to_string(), "u1".to_string());
+        let n = h.discard_stored(&key, Instant::now(), WAIT).unwrap();
+        assert!(on_disk(&h, "b", "u1").is_none());
+        let (s, _) = h.take_back(Some(n), Instant::now()).unwrap();
+        assert_eq!(s.edit.form.name.given, "Annabel");
     }
 
     #[test]

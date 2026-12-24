@@ -155,7 +155,6 @@ pub struct Session {
     pub theirs: HashSet<Field>,
     pub merges: u8,
     /// Asking whether to discard a changed form.
-    pub asking: bool,
     /// The short code of the last failed save.
     pub reason: String,
     /// The edit as it was before it was merged with a newer card, for choosing Theirs.
@@ -246,7 +245,6 @@ impl Session {
             clashes: Vec::new(),
             theirs: HashSet::new(),
             merges: 0,
-            asking: false,
             reason: String::new(),
             premerge: None,
             combined: false,
@@ -295,7 +293,19 @@ impl Session {
     pub fn create(book: &str) -> Session {
         let edit = Edit::create();
         let uid = edit.original().contact().uid.clone();
-        Session::new(book, &uid, true, edit, String::new())
+        let mut s = Session::new(book, &uid, true, edit, String::new());
+        s.seed_new();
+        s
+    }
+
+    /// A new contact shows an empty phone and email; one left empty is not saved.
+    fn seed_new(&mut self) {
+        if self.edit.form.phones.is_empty() {
+            self.add(Add::Phone);
+        }
+        if self.edit.form.emails.is_empty() {
+            self.add(Add::Email);
+        }
     }
 
     /// The edit a draft holds. A new contact's draft has an original with nothing but a UID.
@@ -314,6 +324,9 @@ impl Session {
             edit,
             if is_new { String::new() } else { original },
         );
+        if is_new {
+            s.seed_new();
+        }
         s.timer.changed(Instant::now());
         s
     }
@@ -438,10 +451,27 @@ impl Session {
     }
 
     /// Something in the form cannot be saved as it is: a year with too few digits.
+    /// Whether a date was started and not finished: it has a month, a day or a year, but not month and day.
+    pub fn half_date(&self) -> bool {
+        let half = |d: &PartialDate, year: &str| {
+            !d.is_complete() && (d.month != 0 || d.day != 0 || !year.is_empty())
+        };
+        let f = &self.edit.form;
+        f.birthday
+            .as_ref()
+            .is_some_and(|d| half(d, &self.birthday_year))
+            || f.dates
+                .iter()
+                .zip(&self.date_years)
+                .any(|(d, y)| half(&d.value, y))
+    }
+
+    /// What keeps the form from being saved: a year that is not four digits, or a date with a part missing.
     pub fn problem(&self) -> bool {
         let bad = |t: &str| !t.is_empty() && parse_year(t).is_none();
         (self.is_shown(Opt::Birthday) && bad(&self.birthday_year))
             || self.date_years.iter().any(|y| bad(y))
+            || self.half_date()
     }
 
     pub fn apply(&mut self, op: Op, now: Instant) {
@@ -620,13 +650,13 @@ impl Session {
                 .related
                 .push(Item::new(Related::default(), first(ListKind::Related))),
             Add::Date => {
-                f.dates.push(Item::new(TODAY, first(ListKind::Dates)));
+                f.dates.push(Item::new(UNSET, first(ListKind::Dates)));
                 self.date_years.push(String::new());
             }
             Add::Opt(o) => {
                 self.shown.insert(o);
                 if o == Opt::Birthday && f.birthday.is_none() {
-                    f.birthday = Some(TODAY);
+                    f.birthday = Some(UNSET);
                     self.birthday_year.clear();
                 }
             }
@@ -694,11 +724,11 @@ impl Session {
     }
 }
 
-/// The date a new date field starts with.
-const TODAY: PartialDate = PartialDate {
+/// A new date field: no month and no day until the person picks them, and nothing to save until both are there.
+const UNSET: PartialDate = PartialDate {
     year: None,
-    month: 1,
-    day: 1,
+    month: 0,
+    day: 0,
 };
 
 fn set_first(list: &mut Vec<String>, v: String) {
@@ -786,17 +816,73 @@ mod tests {
         assert!(!s.is_shown(Opt::Company));
         s.apply(Op::Add(Add::Opt(Opt::Birthday)), now());
         assert!(s.is_shown(Opt::Birthday));
-        assert_eq!(
-            s.edit.form.birthday,
-            Some(PartialDate {
-                year: None,
-                month: 1,
-                day: 1
-            })
-        );
         s.apply(Op::RemoveOpt(Opt::Birthday), now());
         assert!(!s.is_shown(Opt::Birthday));
         assert_eq!(s.edit.form.birthday, None);
+    }
+
+    fn saved(s: &Session) -> String {
+        String::from_utf8(s.edit.card().bytes().to_vec()).unwrap()
+    }
+
+    #[test]
+    fn a_date_is_saved_only_once_month_and_day_are_both_picked() {
+        let mut s = session();
+        s.apply(Op::Add(Add::Opt(Opt::Birthday)), now());
+        s.apply(Op::Add(Add::Date), now());
+        assert!(!s.changed() && !s.half_date() && !s.problem());
+        assert_eq!(saved(&s), CARD);
+        for d in [DateOf::Birthday, DateOf::Entry(0)] {
+            let before = saved(&s);
+            s.apply(Op::Month(d, 3), now());
+            assert!(s.half_date() && s.problem(), "{d:?}: a month alone");
+            assert_eq!(saved(&s), before, "{d:?}: a month alone is not saved");
+            s.apply(Op::Day(d, 1), now());
+            assert!(!s.problem());
+        }
+        let out = saved(&s);
+        assert!(
+            out.contains("BDAY;X-APPLE-OMIT-YEAR=1604:1604-04-02"),
+            "{out}"
+        );
+        assert_eq!(out.matches("1604-04-02").count(), 2, "{out}");
+    }
+
+    #[test]
+    fn a_day_or_a_year_alone_holds_the_save() {
+        for op in [
+            Op::Day(DateOf::Birthday, 4),
+            Op::Year(DateOf::Birthday, "1980".into()),
+        ] {
+            let mut s = session();
+            s.apply(Op::Add(Add::Opt(Opt::Birthday)), now());
+            s.apply(op.clone(), now());
+            assert!(s.problem(), "{op:?}");
+            assert_eq!(saved(&s), CARD, "{op:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_contact_shows_a_phone_and_an_email_and_saves_neither_empty() {
+        let mut s = Session::create("b");
+        assert_eq!(s.edit.form.phones.len(), 1);
+        assert_eq!(s.edit.form.emails.len(), 1);
+        assert!(!s.changed());
+        s.apply(Op::Text(Text::Given, "Zed".into()), now());
+        let out = saved(&s);
+        assert!(!out.contains("TEL") && !out.contains("EMAIL"), "{out}");
+        let again = Session::reopen(
+            &s.edit
+                .draft("b", &s.uid, contacts_core::DraftState::Editing),
+        );
+        assert_eq!(again.edit.form.phones.len(), 1, "the empty rows come back");
+        assert_eq!(again.edit.form.emails.len(), 1);
+        s.apply(
+            Op::Value(ListKind::Emails, 0, "zed@example.test".into()),
+            now(),
+        );
+        assert!(saved(&s).contains("zed@example.test"));
+        assert!(!saved(&s).contains("TEL"));
     }
 
     #[test]

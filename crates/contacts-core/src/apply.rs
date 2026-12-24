@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use crate::Card;
 use crate::document::{Document, eol_len};
 use crate::form::{Form, Item, ListKind, PhotoEdit, apple_builtin, type_words};
-use crate::model::{Contact, Label, NON_LABEL_TYPES, join_name};
+use crate::model::{Contact, Label, NON_LABEL_TYPES, PartialDate, join_name};
 use crate::plan::Plan;
 use crate::specs::{
     Spec, address_spec, apply_enc, date_enc, date_spec, email_spec, phone_spec, photo_line,
@@ -359,11 +359,12 @@ impl<'a> Cx<'a> {
     }
 
     fn birthday(&mut self, f: &Form) {
-        if f.birthday == self.c.birthday {
+        let chosen = f.birthday.filter(PartialDate::is_complete);
+        if chosen == self.c.birthday {
             return;
         }
         let existing = self.c.lines.birthday;
-        let Some(d) = f.birthday else {
+        let Some(d) = chosen else {
             if let Some(i) = existing {
                 self.delete_line(i);
             }

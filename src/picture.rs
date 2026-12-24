@@ -12,6 +12,8 @@ use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, imageops:
 
 /// The side of a saved picture. A smaller picture is kept as it is.
 pub const SAVED_PX: u32 = 720;
+use crate::photos::circle;
+
 /// The side of the preview of the chosen square.
 const PREVIEW_PX: u32 = 256;
 /// The shorter side of the picture kept for cropping, and the longer one.
@@ -30,6 +32,8 @@ pub enum Msg {
     Decoded(Option<Arc<DynamicImage>>),
     /// The square moved along the longer side: 0 to 1.
     Position(f32),
+    /// The square moved by this much, from an arrow key.
+    Nudge(f32),
     /// Use the chosen square.
     Use,
     /// The square was cut, shrunk and encoded.
@@ -89,7 +93,9 @@ fn preview(img: &DynamicImage, position: f32) -> Handle {
     let small = cut(img, position)
         .resize_exact(PREVIEW_PX, PREVIEW_PX, FilterType::Triangle)
         .to_rgba8();
-    Handle::from_rgba(small.width(), small.height(), small.into_raw())
+    // Round, as the picture is shown everywhere. The corners are cut in the pixels, so it stays a circle at any
+    // display scale.
+    Handle::from_rgba(PREVIEW_PX, PREVIEW_PX, circle(small, PREVIEW_PX))
 }
 
 /// Reads and decodes a picture file, shrunk so that cropping stays sharp without holding a huge bitmap.
@@ -184,6 +190,17 @@ pub fn handle_of(bytes: &[u8]) -> Option<Handle> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_preview_is_cut_round_in_its_pixels() {
+        let white = image::RgbaImage::from_pixel(600, 300, image::Rgba([255; 4]));
+        let Handle::Rgba { pixels, .. } = preview(&DynamicImage::ImageRgba8(white), 0.5) else {
+            panic!("the preview is not pixels");
+        };
+        let alpha = |x: u32, y: u32| pixels[((y * PREVIEW_PX + x) * 4 + 3) as usize];
+        assert_eq!(alpha(4, 4), 0);
+        assert_eq!(alpha(PREVIEW_PX / 2, PREVIEW_PX / 2), 255);
+    }
+
     use super::*;
     use image::{Rgb, RgbImage, Rgba, RgbaImage};
 

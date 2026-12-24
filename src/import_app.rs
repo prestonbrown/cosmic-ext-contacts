@@ -2,7 +2,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use contacts_core::{Card, ContactId};
@@ -16,23 +16,13 @@ use crate::app::{App, Message};
 use crate::decide::default_book;
 use crate::edit_app::{await_save, read_link};
 use crate::fl;
+use crate::form_row::radio;
 use crate::import::{self, ImportError, Parsed};
+use crate::layers::{DIALOG_PRIMARY, focus_primary};
 use crate::share::card_text;
-
-/// The dialog's main button, in every stage.
-static PRIMARY: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("import-primary"));
-
-/// Puts the keyboard on the dialog's main button once the dialog is drawn.
-fn focus_primary() -> Task<Message> {
-    Task::future(async {
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        cosmic::Action::App(Message::Import(ImportMsg::Focus))
-    })
-}
 
 #[derive(Clone, Debug)]
 pub enum ImportMsg {
-    Focus,
     /// The file chooser answered: the file's name and what it held. `None` when nothing was chosen.
     Read(Option<(String, Result<Arc<Parsed>, ReadError>)>),
     Book(usize),
@@ -112,6 +102,11 @@ const NAMED: usize = 5;
 /// A longer name is cut in the result.
 const NAME_CHARS: usize = 40;
 
+/// Whether the result needs a window: something could not be saved. Anything else is said in a toast.
+fn keeps_window(end: End, failed: usize) -> bool {
+    end == End::Lost || failed > 0
+}
+
 /// What the answer to one card leads to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum After {
@@ -166,6 +161,51 @@ fn first_names(names: &[String]) -> (String, usize) {
 }
 
 impl Import {
+    /// What the dialog's main button does now.
+    pub(crate) fn primary(&self) -> Option<ImportMsg> {
+        match self.stage {
+            Stage::Confirm => (!self.parsed.cards.is_empty()).then_some(ImportMsg::Start),
+            Stage::Running { stopping } => (!stopping).then_some(ImportMsg::Stop),
+            Stage::Done(End::Lost) => Some(ImportMsg::Resume),
+            Stage::Done(_) => Some(ImportMsg::Close),
+        }
+    }
+
+    /// What came of the import, one short line each.
+    fn result(&self, end: End) -> Vec<String> {
+        let (c, total) = (self.counts, self.parsed.cards.len());
+        let mut out = Vec::new();
+        if end == End::Lost {
+            out.push(fl!("import-lost", book = self.names[self.book].clone()));
+        }
+        out.push(fl!("import-added", count = c.added));
+        if c.updated > 0 {
+            out.push(fl!("import-updated", count = c.updated));
+        }
+        if c.skipped > 0 {
+            out.push(fl!("import-skipped", count = c.skipped));
+        }
+        if c.failed > 0 {
+            let (names, more) = first_names(&self.failed);
+            out.push(match more {
+                0 => fl!("import-failed", count = c.failed, names = names),
+                _ => fl!(
+                    "import-failed-more",
+                    count = c.failed,
+                    names = names,
+                    more = more
+                ),
+            });
+        }
+        if end != End::Finished && total > self.next {
+            out.push(fl!("import-not-done", count = (total - self.next)));
+        }
+        if let Some(p) = &self.backup {
+            out.push(fl!("import-old-cards", file = home_short(p)));
+        }
+        out
+    }
+
     /// Counts the card at hand as one that could not be saved, and keeps its name.
     fn fail(&mut self, order: crate::settings::NameOrder) {
         self.counts.failed += 1;
@@ -215,7 +255,6 @@ impl App {
 
     pub(crate) fn import_msg(&mut self, m: ImportMsg) -> Task<Message> {
         match m {
-            ImportMsg::Focus => return widget::button::focus(PRIMARY.clone()),
             ImportMsg::Read(None) => {}
             ImportMsg::Read(Some((file, Err(e)))) => {
                 let _ = file;
@@ -256,9 +295,11 @@ impl App {
                     kept: None,
                     waits: 0,
                 });
+                self.ed.menu = None;
                 return focus_primary();
             }
             ImportMsg::Book(i) => {
+                self.ed.menu = None;
                 if let Some(imp) = &mut self.import
                     && i < imp.books.len()
                 {
@@ -324,7 +365,10 @@ impl App {
                     imp.stage = Stage::Running { stopping: true };
                 }
             }
-            ImportMsg::Close => self.import = None,
+            ImportMsg::Close => {
+                self.import = None;
+                self.ed.menu = None;
+            }
         }
         Task::none()
     }
@@ -416,7 +460,17 @@ impl App {
             c.failed
         );
         imp.stage = Stage::Done(end);
-        focus_primary()
+        if keeps_window(end, c.failed) {
+            return focus_primary();
+        }
+        let mut lines = imp.result(end);
+        if end == End::Stopped {
+            lines.insert(0, fl!("import-stopped-title"));
+        }
+        // The path of the old cards takes longer to read.
+        let secs = if imp.backup.is_some() { 15 } else { 6 };
+        self.import = None;
+        self.toast(lines.join(" · "), secs)
     }
 
     /// Escape on the import dialog: leave it, or stop a running import.
@@ -465,7 +519,6 @@ impl App {
             )
         };
         let total = imp.parsed.cards.len();
-        let c = imp.counts;
         Some(match imp.stage {
             Stage::Confirm => {
                 let book = &imp.books[imp.book];
@@ -485,24 +538,18 @@ impl App {
                 if imp.parsed.unreadable > 0 {
                     found.push(fl!("import-unreadable", count = imp.parsed.unreadable));
                 }
-                // Buttons, so that the keyboard reaches every choice.
-                let choice = |label: String, chosen: bool, on: ImportMsg| {
-                    button::custom(text::body(label))
-                        .class(if chosen {
-                            theme::Button::Suggested
-                        } else {
-                            theme::Button::Standard
-                        })
-                        .padding([sp.space_xxs, sp.space_s])
-                        .width(Length::Fill)
-                        .on_press(msg(on))
-                };
                 let mut body = lines(found)
                     .spacing(sp.space_xs)
-                    .push(text::heading(fl!("import-into")));
-                for (i, name) in imp.names.iter().enumerate() {
-                    body = body.push(choice(name.clone(), i == imp.book, ImportMsg::Book(i)));
-                }
+                    .push(text::heading(fl!("import-into")))
+                    .push(crate::edit_view::choice(
+                        self,
+                        crate::edit_app::MenuId::ImportBook,
+                        imp.names[imp.book].clone(),
+                        imp.names.clone(),
+                        Length::Fixed(280.0),
+                        false,
+                        move |i| msg(ImportMsg::Book(i)),
+                    ));
                 if there > 0 {
                     let name = imp.names[imp.book].clone();
                     body = body
@@ -511,22 +558,19 @@ impl App {
                             count = there,
                             book = name
                         )))
-                        .push(choice(
+                        .push(radio(
                             fl!("import-skip"),
                             !imp.update,
-                            ImportMsg::Update(false),
+                            msg(ImportMsg::Update(false)),
                         ))
-                        .push(choice(
+                        .push(radio(
                             fl!("import-update"),
                             imp.update,
-                            ImportMsg::Update(true),
+                            msg(ImportMsg::Update(true)),
                         ));
-                    if imp.update {
-                        body = body.push(text::caption(fl!("import-update-note")));
-                    }
                 }
                 let start = button::suggested(fl!("import-start"))
-                    .id(PRIMARY.clone())
+                    .id(DIALOG_PRIMARY.clone())
                     .on_press_maybe((total > 0).then(|| msg(ImportMsg::Start)));
                 widget::dialog()
                     .title(fl!("import-title", file = imp.file.clone()))
@@ -544,51 +588,24 @@ impl App {
                     .body(fl!("import-running", done = done, total = total))
                     .primary_action(
                         button::standard(fl!("import-stop"))
-                            .id(PRIMARY.clone())
+                            .id(DIALOG_PRIMARY.clone())
                             .on_press_maybe((!stopping).then(|| msg(ImportMsg::Stop))),
                     )
                     .into()
             }
             Stage::Done(end) => {
-                let mut out = Vec::new();
-                if end == End::Lost {
-                    out.push(fl!("import-lost", book = imp.names[imp.book].clone()));
-                }
-                out.push(fl!("import-added", count = c.added));
-                if c.updated > 0 {
-                    out.push(fl!("import-updated", count = c.updated));
-                }
-                if c.skipped > 0 {
-                    out.push(fl!("import-skipped", count = c.skipped));
-                }
-                if c.failed > 0 {
-                    let (names, more) = first_names(&imp.failed);
-                    out.push(match more {
-                        0 => fl!("import-failed", count = c.failed, names = names),
-                        _ => fl!(
-                            "import-failed-more",
-                            count = c.failed,
-                            names = names,
-                            more = more
-                        ),
-                    });
-                }
-                if end != End::Finished && total > imp.next {
-                    out.push(fl!("import-not-done", count = (total - imp.next)));
-                }
-                if let Some(p) = &imp.backup {
-                    out.push(fl!("import-backup", file = home_short(p)));
-                }
                 let title = match end {
-                    End::Finished => fl!("import-done-title"),
-                    End::Stopped | End::Lost => fl!("import-stopped-title"),
+                    End::Lost => fl!("import-stopped-title"),
+                    _ => fl!("import-failed-title"),
                 };
-                let dialog = widget::dialog().title(title).control(lines(out));
+                let dialog = widget::dialog()
+                    .title(title)
+                    .control(lines(imp.result(end)));
                 if end == End::Lost {
                     dialog
                         .primary_action(
                             button::suggested(fl!("import-resume"))
-                                .id(PRIMARY.clone())
+                                .id(DIALOG_PRIMARY.clone())
                                 .on_press(msg(ImportMsg::Resume)),
                         )
                         .secondary_action(
@@ -599,7 +616,7 @@ impl App {
                     dialog
                         .primary_action(
                             button::suggested(fl!("close"))
-                                .id(PRIMARY.clone())
+                                .id(DIALOG_PRIMARY.clone())
                                 .on_press(msg(ImportMsg::Close)),
                         )
                         .into()
@@ -696,6 +713,15 @@ mod tests {
     const REFUSED: &str =
         "org.gtk.GDBus.UnmappedGError.Quark._e_2dsoup_2dsession_2derror_2dquark.Code400";
     const NO_SERVER: &str = "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code39";
+
+    #[test]
+    fn only_a_failure_keeps_the_result_on_screen() {
+        assert!(!keeps_window(End::Finished, 0));
+        assert!(!keeps_window(End::Stopped, 0));
+        assert!(keeps_window(End::Finished, 1));
+        assert!(keeps_window(End::Stopped, 1));
+        assert!(keeps_window(End::Lost, 0));
+    }
 
     #[test]
     fn a_book_or_server_that_goes_away_is_waited_for_and_then_ends_the_import() {
