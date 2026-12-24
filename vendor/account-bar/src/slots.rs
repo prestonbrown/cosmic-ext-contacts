@@ -41,7 +41,8 @@ pub fn beside<'a, M: 'a, const N: usize>(
 }
 
 /// `parts` under each other, `gap` apart. Each is known by its name, so the others keep their state when one of them
-/// goes away.
+/// goes away. All parts must be the same kind of widget: one that takes over another's place is not checked
+/// against its state, and a different kind would panic.
 pub fn named<'a, M: 'a>(parts: Vec<(&str, Element<'a, M>)>, gap: f32) -> Element<'a, M> {
     keyed::Column::with_children(parts.into_iter().map(|(name, part)| {
         let mut h = DefaultHasher::new();
