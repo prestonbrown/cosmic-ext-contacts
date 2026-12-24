@@ -30,7 +30,6 @@ pub mod probe;
 pub mod settings;
 pub mod share;
 pub mod share_app;
-pub mod slots;
 pub mod state;
 pub mod view;
 

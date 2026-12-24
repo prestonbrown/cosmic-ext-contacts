@@ -1,5 +1,9 @@
 //! How an online account that is not working is shown: a bar filled with the theme's warning color, and a
 //! mark in the same color. The words come from the app.
+//!
+//! [`slots`] gives such a part a fixed place, so that the view below it keeps its state.
+
+pub mod slots;
 
 use cosmic::iced::{Alignment, Background, Border, Color, Length};
 use cosmic::widget::{self, button, column, container, icon, row, text};

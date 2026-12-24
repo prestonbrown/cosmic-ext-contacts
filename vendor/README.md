@@ -5,7 +5,7 @@ Do not edit `eds-calendar/`, `account-bar/` or `fake-goa.py` here. They are copi
 
 | Path | What it is | Source commit | License |
 |---|---|---|---|
-| `eds-calendar/` | Evolution Data Server over D-Bus; Contacts uses its account health and sign-in rules | cosmic-ext-eds b0181abf52bf7604ede337202e8cca1f9d27d42d | GPL-3.0-or-later |
+| `eds-calendar/` | Evolution Data Server over D-Bus; Contacts uses its account health and sign-in rules | cosmic-ext-eds eb59453e0926621b130962869a93c506ae16f3ce | GPL-3.0-or-later |
 | `account-bar/` | the warning bar and mark for an online account that is not working | the same | GPL-3.0-or-later |
 | `fake-goa.py` | a stand-in Online Accounts for tests | the same | GPL-3.0-or-later |
 | `iced_graphics/` | libcosmic's renderer crate with one change, see its `PATCH.md` | not synced | MIT |

@@ -224,7 +224,7 @@ pub fn content(app: &App) -> Element<'_, Message> {
     } else {
         Length::Fill
     };
-    let base = crate::slots::beside([
+    let base = account_bar::slots::beside([
         (wide && st.sidebar_open)
             .then(|| framed(app, Zone::Sidebar, Length::Shrink, sidebar(app, sidebar_w))),
         (wide && st.sidebar_open).then(|| divider(app, Divider::Sidebar)),
@@ -300,11 +300,11 @@ fn under_bars<'a>(app: &'a App, panes: Element<'a, Message>) -> Element<'a, Mess
         })
         .collect();
     let bars = (!parts.is_empty()).then(|| {
-        container(crate::slots::named(parts, sp.space_xxs.into()))
+        container(account_bar::slots::named(parts, sp.space_xxs.into()))
             .padding([sp.space_xxs, sp.space_xs])
             .into()
     });
-    crate::slots::under([bars], sp.space_xxs.into(), panes).into()
+    account_bar::slots::under([bars], sp.space_xxs.into(), panes).into()
 }
 
 /// The line between two panes. Dragging it sets the width of the pane before it; a double click restores the
@@ -648,7 +648,7 @@ fn list_pane(app: &App, width: Length) -> Element<'_, Message> {
     let sp = theme::spacing();
     let search = (st.layout == Layout::Narrow).then(|| search_field(app, Length::Fill));
     let [failed, service] = banners(app);
-    crate::slots::under(
+    account_bar::slots::under(
         [search, failed, service],
         sp.space_xxs.into(),
         message(app).unwrap_or_else(|| rows(app)),
@@ -669,7 +669,7 @@ fn failed_names(st: &crate::state::State) -> String {
 /// With no rows to list, one message is centered over the list and card panes together.
 fn message_pane(app: &App) -> Element<'_, Message> {
     let sp = theme::spacing();
-    crate::slots::under(
+    account_bar::slots::under(
         banners(app),
         sp.space_xxs.into(),
         message(app).expect("there is a message when there are no rows"),
@@ -1255,7 +1255,7 @@ fn card_pane(app: &App) -> Element<'_, Message> {
         r = r.push(text::caption(fl!("saved-in", book = book.clone())));
         col = col.push(r);
     }
-    let body = crate::slots::under([draft], TILE_GAP, col).max_width(620);
+    let body = account_bar::slots::under([draft], TILE_GAP, col).max_width(620);
     crate::form_row::pane(None, buttons, body.into(), app.card_scroll_id.clone())
 }
 

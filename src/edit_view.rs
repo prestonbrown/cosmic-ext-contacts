@@ -925,7 +925,7 @@ fn framed_form<'a>(
     crate::form_row::pane(
         Some(title),
         vec![cancel.into(), done.into()],
-        crate::slots::under(above, TILE_GAP, body)
+        account_bar::slots::under(above, TILE_GAP, body)
             .max_width(FORM_W)
             .into(),
         app.card_scroll_id.clone(),

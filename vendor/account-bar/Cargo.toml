@@ -9,3 +9,7 @@ description = "The warning bar and mark for an online account that is not workin
 # The app that builds this picks libcosmic's version and features.
 [dependencies]
 libcosmic = { git = "https://github.com/pop-os/libcosmic.git", default-features = false }
+
+[dev-dependencies]
+# The tests of `slots` lay views out with the software renderer. An app runs them: `cargo test -p account-bar`.
+futures = "0.3"
