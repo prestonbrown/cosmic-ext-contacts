@@ -84,6 +84,11 @@ const NO_KEY: &str =
     "Failed to obtain an access token for \"river\": No credentials found in the keyring";
 const REFUSED: &str = "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code39";
 const OTHER: &str = "org.example.Error";
+/// EDS's own "authentication required", which it makes of a 401 or 403 once the source was connected.
+const ASKS: &str = "org.gtk.GDBus.UnmappedGError.Quark._e_2dclient_2derror_2dquark.Code5";
+/// A 403 while the source was connecting.
+const FORBIDDEN: &str =
+    "org.gtk.GDBus.UnmappedGError.Quark._e_2dsoup_2dsession_2derror_2dquark.Code403";
 
 #[test]
 fn only_accounts_are_listed_and_a_disconnected_source_is_not_a_fault() {
@@ -200,6 +205,37 @@ fn a_password_that_is_asked_for_counts_once_the_wait_has_lasted() {
     b.set_status("work", "connecting", t.at(3));
     b.set_status("work", "connected", t.at(4));
     assert_eq!(state(&b, t.at(60)), State::Fine);
+}
+
+#[test]
+fn a_change_the_server_forbids_is_not_a_missing_password() {
+    let (mut b, t) = password_book("connected");
+    b.set_status("work", "awaiting-credentials", t.at(1));
+    let put = "Failed to put data: HTTP error code 403 (Forbidden)";
+    b.credentials_required("work", "required", ASKS, put, t.at(1));
+    assert_eq!(state(&b, t.at(60)), State::Fine);
+    // The same source loses its password while it still waits.
+    let gone = "Failed to put data: HTTP error code 401 (Unauthorized)";
+    b.credentials_required("work", "required", ASKS, gone, t.at(61));
+    assert_eq!(state(&b, t.at(70)), State::Fine);
+    assert_eq!(state(&b, t.at(71)), State::NeedsSignIn);
+}
+
+#[test]
+fn a_forbidden_change_does_not_hide_a_refused_password() {
+    let (mut b, t) = password_book("awaiting-credentials");
+    b.credentials_required("work", "rejected", OTHER, "Unauthorized", t.at(1));
+    let put = "Failed to put data: HTTP error code 403 (Forbidden)";
+    b.credentials_required("work", "required", ASKS, put, t.at(2));
+    assert_eq!(state(&b, t.at(2)), State::NeedsSignIn);
+}
+
+#[test]
+fn a_server_that_forbids_connecting_without_a_password_needs_a_sign_in() {
+    let (mut b, t) = password_book("awaiting-credentials");
+    let list = "Failed to get properties: HTTP error code 403 (Forbidden)";
+    b.credentials_required("work", "required", FORBIDDEN, list, t.at(1));
+    assert_eq!(state(&b, t.at(10)), State::NeedsSignIn);
 }
 
 #[test]

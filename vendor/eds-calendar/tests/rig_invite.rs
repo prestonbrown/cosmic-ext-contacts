@@ -3,16 +3,12 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
 
-use common::{Rig, draft, nd, read, source};
+use common::{ME, Rig, Server, draft, nd, read, serve, source, wait};
 use eds_calendar::ical::Reply;
 use eds_calendar::invite::lines_of;
 use eds_calendar::{CalendarRead, Client, Source};
-
-const ME: &str = "river@example.test";
 
 fn mine(e: &eds_calendar::Event) -> Reply {
     e.attendees
@@ -113,66 +109,6 @@ fn calendar(c: &Client, s: &Source) -> CalendarRead {
         common::utc(2027, 4, 1),
     )
     .unwrap()
-}
-
-/// The CalDAV server with its one invitation, and the rig's source for it.
-struct Server {
-    dir: PathBuf,
-    child: Child,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn wait<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
-    let start = Instant::now();
-    loop {
-        if let Some(v) = f() {
-            return v;
-        }
-        assert!(start.elapsed() < Duration::from_secs(30), "no {what}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-fn serve(rig: &Rig) -> (Server, Client, Source) {
-    let dir = rig.dir.join("caldav");
-    std::fs::create_dir_all(&dir).unwrap();
-    let invitation = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//rig//EN\r\nBEGIN:VEVENT\r\nUID:offsite\r\n\
-DTSTAMP:20270301T080000Z\r\nSUMMARY:Offsite\r\nDTSTART:20270315T150000Z\r\nDTEND:20270315T160000Z\r\n\
-ORGANIZER;CN=Tomas Reyes:mailto:tomas@example.test\r\n\
-ATTENDEE;CN=Tomas Reyes;PARTSTAT=ACCEPTED:mailto:tomas@example.test\r\n\
-ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:river@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-    std::fs::write(dir.join("offsite.ics"), invitation).unwrap();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/fake-caldav.py");
-    let child = Command::new(script).arg(&dir).spawn().unwrap();
-    let server = Server {
-        dir: dir.clone(),
-        child,
-    };
-    let port = wait("port", || std::fs::read_to_string(dir.join("port")).ok());
-    std::fs::write(
-        rig.dir.join("config/evolution/sources/rig-dav.source"),
-        format!(
-            "[Data Source]\nDisplayName=Server\nEnabled=true\n\n[Calendar]\nBackendName=caldav\n\n\
-[WebDAV Backend]\nResourcePath=/cal/\nCalendarAutoSchedule=true\nEmailAddress={ME}\n\n\
-[Authentication]\nHost=127.0.0.1\nPort={port}\nMethod=none\n\n[Security]\nMethod=none\n\n\
-[Offline]\nStaySynchronized=true\n"
-        ),
-    )
-    .unwrap();
-    let c = rig.client();
-    let s = wait("source", || {
-        c.sources()
-            .unwrap()
-            .into_iter()
-            .find(|s| s.name == "Server")
-    });
-    (server, c, s)
 }
 
 fn puts(server: &Server) -> Vec<String> {

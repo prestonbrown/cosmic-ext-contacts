@@ -1,10 +1,17 @@
 //! The private EDS every rig test starts (`tools/test-eds.sh`).
 #![allow(dead_code)]
 
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+
 use chrono::{NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::America::New_York;
 pub use eds_calendar::rig::Rig;
 use eds_calendar::{Client, Draft, Repeat, Source};
+
+/// The user's address on the CalDAV server.
+pub const ME: &str = "river@example.test";
 
 pub fn source(list: &[Source], name: &str) -> Source {
     list.iter()
@@ -64,4 +71,64 @@ pub fn starts(events: &[eds_calendar::Event], summary: &str) -> Vec<NaiveDateTim
         .filter(|e| e.summary == summary)
         .map(|e| e.start)
         .collect()
+}
+
+/// The CalDAV server with its one invitation, and the rig's source for it.
+pub struct Server {
+    pub dir: PathBuf,
+    child: Child,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub fn wait<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(v) = f() {
+            return v;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "no {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+pub fn serve(rig: &Rig) -> (Server, Client, Source) {
+    let dir = rig.dir.join("caldav");
+    std::fs::create_dir_all(&dir).unwrap();
+    let invitation = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//rig//EN\r\nBEGIN:VEVENT\r\nUID:offsite\r\n\
+DTSTAMP:20270301T080000Z\r\nSUMMARY:Offsite\r\nDTSTART:20270315T150000Z\r\nDTEND:20270315T160000Z\r\n\
+ORGANIZER;CN=Tomas Reyes:mailto:tomas@example.test\r\n\
+ATTENDEE;CN=Tomas Reyes;PARTSTAT=ACCEPTED:mailto:tomas@example.test\r\n\
+ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:river@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    std::fs::write(dir.join("offsite.ics"), invitation).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/fake-caldav.py");
+    let child = Command::new(script).arg(&dir).spawn().unwrap();
+    let server = Server {
+        dir: dir.clone(),
+        child,
+    };
+    let port = wait("port", || std::fs::read_to_string(dir.join("port")).ok());
+    std::fs::write(
+        rig.dir.join("config/evolution/sources/rig-dav.source"),
+        format!(
+            "[Data Source]\nDisplayName=Server\nEnabled=true\n\n[Calendar]\nBackendName=caldav\n\n\
+[WebDAV Backend]\nResourcePath=/cal/\nCalendarAutoSchedule=true\nEmailAddress={ME}\n\n\
+[Authentication]\nHost=127.0.0.1\nPort={port}\nMethod=none\n\n[Security]\nMethod=none\n\n\
+[Offline]\nStaySynchronized=true\n"
+        ),
+    )
+    .unwrap();
+    let c = rig.client();
+    let s = wait("source", || {
+        c.sources()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name == "Server")
+    });
+    (server, c, s)
 }

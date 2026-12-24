@@ -206,6 +206,17 @@ fn is_no_token(message: &str) -> bool {
         .contains("no credentials found in the keyring")
 }
 
+/// Whether a request for credentials only means that the server forbids what was asked of it, such as a change
+/// to a list that is read-only there. EDS makes "authentication required" of a 403 on a connection without a
+/// password, and the source then waits for one until something connects it again. It translates the message
+/// around the number. A 403 to the connecting itself keeps its own error name, and does need a password.
+fn is_forbidden_request(name: &str, message: &str) -> bool {
+    name == "org.gtk.GDBus.UnmappedGError.Quark._e_2dclient_2derror_2dquark.Code5"
+        && message
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|n| n == "403")
+}
+
 fn has_content(s: &RawSource) -> bool {
     CONTENT
         .iter()
@@ -262,15 +273,7 @@ impl Book {
             AWAITING => self.asked(uid, now, false),
             // Still the same attempt.
             "connecting" => {}
-            _ => {
-                if self
-                    .failures
-                    .get(uid)
-                    .is_some_and(|t| t.what == Failure::Asked)
-                {
-                    self.failures.remove(uid);
-                }
-            }
+            _ => self.not_asked(uid),
         }
     }
 
@@ -346,6 +349,17 @@ impl Book {
                     old: false,
                 },
             );
+        }
+    }
+
+    /// The source does not wait for credentials, or needs none.
+    fn not_asked(&mut self, uid: &str) {
+        if self
+            .failures
+            .get(uid)
+            .is_some_and(|t| t.what == Failure::Asked)
+        {
+            self.failures.remove(uid);
         }
     }
 
@@ -427,6 +441,7 @@ impl Book {
             .and_then(|s| key_value(&s.data, "Authentication", "Method"));
         let oauth2 = !matches!(method, None | Some("" | "none" | "plain/password"));
         let what = match reason {
+            "required" if is_forbidden_request(name, message) => return self.not_asked(uid),
             // EDS looks credentials up itself first and says this when it found none.
             "required" => return self.asked(uid, now, true),
             "" => return,

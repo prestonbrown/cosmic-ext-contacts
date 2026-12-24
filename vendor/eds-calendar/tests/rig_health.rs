@@ -4,7 +4,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::Rig;
+use common::{Rig, draft, nd, serve, wait};
 use eds_calendar::Config;
 use eds_calendar::health::{self, Account, State, Watch};
 use zbus::blocking::{Connection, connection};
@@ -478,4 +478,61 @@ fn a_remote_list_added_by_itself_says_when_its_password_is_refused() {
         (own.account_uid.as_str(), own.account.as_str()),
         ("rig-own", "")
     );
+}
+
+/// Adds an event to a calendar whose server refuses it with `status`, and waits until EDS asks for a password. The
+/// account's state is then for `follow` to check. EDS itself waits 60 s.
+fn refused_change(status: &str, follow: impl FnOnce(&Watch)) {
+    let rig = Rig::start();
+    let (server, client, remote) = serve(&rig);
+    // The first fetch connects the calendar.
+    wait("connection", || {
+        let _ = client.refresh(&remote);
+        let all = client.sources().unwrap();
+        let s = all.iter().find(|s| s.uid == remote.uid)?;
+        (s.status == "connected").then_some(())
+    });
+    std::fs::write(server.dir.join("refuse"), status).unwrap();
+    let watch = health::watch(&config(&rig));
+    server_reaches(&watch, |s| *s == State::Fine);
+    let saving = std::thread::spawn(move || {
+        let d = draft("Lunch", nd(2027, 3, 12, 12, 0), nd(2027, 3, 12, 13, 0));
+        let _ = client.create_event(&remote, &d);
+    });
+    let conn = connection::Builder::address(rig.bus.as_str())
+        .unwrap()
+        .build()
+        .unwrap();
+    wait("request for a password", || {
+        held_request(&conn, "rig-dav")
+            .contains(status)
+            .then_some(())
+    });
+    follow(&watch);
+    drop(rig);
+    let _ = saving.join();
+}
+
+/// Waits for a report in which the account of the CalDAV server is in `want`.
+fn server_reaches(watch: &Watch, want: impl Fn(&State) -> bool) {
+    wait("such a report", || {
+        let all = watch.reports().try_recv().ok()?;
+        all.iter()
+            .any(|a| a.uid == "rig-dav" && want(&a.state))
+            .then_some(())
+    });
+}
+
+#[test]
+fn a_change_a_server_without_a_password_forbids_is_no_sign_out() {
+    refused_change("403", |watch| {
+        stays(watch, Duration::from_secs(25), &State::Fine)
+    });
+}
+
+#[test]
+fn a_change_a_server_wants_a_password_for_is_a_sign_out() {
+    refused_change("401", |watch| {
+        server_reaches(watch, |s| *s == State::NeedsSignIn)
+    });
 }
