@@ -182,9 +182,9 @@ pub fn handle_of(bytes: &[u8]) -> Option<Handle> {
         .resize_exact(PREVIEW_PX, PREVIEW_PX, FilterType::Triangle)
         .to_rgba8();
     Some(Handle::from_rgba(
-        small.width(),
-        small.height(),
-        small.into_raw(),
+        PREVIEW_PX,
+        PREVIEW_PX,
+        crate::photos::circle(small, PREVIEW_PX),
     ))
 }
 
@@ -203,6 +203,20 @@ mod tests {
 
     use super::*;
     use image::{Rgb, RgbImage, Rgba, RgbaImage};
+
+    #[test]
+    fn the_chosen_picture_shows_round_in_the_form() {
+        let mut out = Cursor::new(Vec::new());
+        RgbaImage::from_pixel(300, 300, Rgba([255; 4]))
+            .write_to(&mut out, ImageFormat::Png)
+            .unwrap();
+        let Some(Handle::Rgba { pixels, width, .. }) = handle_of(out.get_ref()) else {
+            panic!("no preview pixels");
+        };
+        let alpha = |x: u32, y: u32| pixels[((y * width + x) * 4 + 3) as usize];
+        assert_eq!(alpha(4, 4), 0);
+        assert_eq!(alpha(width / 2, width / 2), 255);
+    }
 
     #[test]
     fn a_picture_over_the_pixel_cap_is_not_decoded() {
