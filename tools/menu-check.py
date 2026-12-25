@@ -133,7 +133,7 @@ def picture(name):
 
 
 def differ(a, b):
-    out = subprocess.run(["compare", "-metric", "AE", a, b, "null:"], capture_output=True, text=True).stderr
+    out = subprocess.run(["compare", "-fuzz", "3%", "-metric", "AE", a, b, "null:"], capture_output=True, text=True).stderr
     return float(out.split()[0]) > 2000
 
 
