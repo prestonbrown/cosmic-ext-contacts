@@ -155,11 +155,10 @@ fn accounts_dialog() -> Element<'static, Message> {
         .title(fl!("accounts-missing-title"))
         .body(fl!("accounts-missing-body"))
         .control(text::monotext(command))
-        .primary_action(
+        .primary_action(crate::layers::primary(
             button::suggested(fl!("copy"))
-                .id(crate::layers::DIALOG_PRIMARY.clone())
                 .on_press(Message::Launch(Launch::Copy(command.to_string()))),
-        )
+        ))
         .secondary_action(button::standard(fl!("close")).on_press(Message::CloseAccountsDialog))
         .into()
 }

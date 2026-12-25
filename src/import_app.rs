@@ -18,7 +18,7 @@ use crate::edit_app::{await_save, read_link};
 use crate::fl;
 use crate::form_row::radio;
 use crate::import::{self, ImportError, Parsed};
-use crate::layers::{DIALOG_PRIMARY, focus_primary};
+use crate::layers::{focus_primary, primary};
 use crate::share::card_text;
 
 #[derive(Clone, Debug)]
@@ -569,9 +569,10 @@ impl App {
                             msg(ImportMsg::Update(true)),
                         ));
                 }
-                let start = button::suggested(fl!("import-start"))
-                    .id(DIALOG_PRIMARY.clone())
-                    .on_press_maybe((total > 0).then(|| msg(ImportMsg::Start)));
+                let start = primary(
+                    button::suggested(fl!("import-start"))
+                        .on_press_maybe((total > 0).then(|| msg(ImportMsg::Start))),
+                );
                 widget::dialog()
                     .title(fl!("import-title", file = imp.file.clone()))
                     .control(body)
@@ -586,11 +587,10 @@ impl App {
                 widget::dialog()
                     .title(fl!("import-title", file = imp.file.clone()))
                     .body(fl!("import-running", done = done, total = total))
-                    .primary_action(
+                    .primary_action(primary(
                         button::standard(fl!("import-stop"))
-                            .id(DIALOG_PRIMARY.clone())
                             .on_press_maybe((!stopping).then(|| msg(ImportMsg::Stop))),
-                    )
+                    ))
                     .into()
             }
             Stage::Done(end) => {
@@ -603,22 +603,19 @@ impl App {
                     .control(lines(imp.result(end)));
                 if end == End::Lost {
                     dialog
-                        .primary_action(
+                        .primary_action(primary(
                             button::suggested(fl!("import-resume"))
-                                .id(DIALOG_PRIMARY.clone())
                                 .on_press(msg(ImportMsg::Resume)),
-                        )
+                        ))
                         .secondary_action(
                             button::standard(fl!("close")).on_press(msg(ImportMsg::Close)),
                         )
                         .into()
                 } else {
                     dialog
-                        .primary_action(
-                            button::suggested(fl!("close"))
-                                .id(DIALOG_PRIMARY.clone())
-                                .on_press(msg(ImportMsg::Close)),
-                        )
+                        .primary_action(primary(
+                            button::suggested(fl!("close")).on_press(msg(ImportMsg::Close)),
+                        ))
                         .into()
                 }
             }

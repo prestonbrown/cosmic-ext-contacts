@@ -3,18 +3,25 @@
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use cosmic::Element;
 use cosmic::app::Task;
 use cosmic::iced::core::keyboard::{Key, key::Named};
-use cosmic::widget;
+use cosmic::widget::{self, button};
 
 use crate::app::{App, Message};
 use crate::edit_app::EditMsg;
 use crate::import_app::ImportMsg;
+use crate::named::alone;
 use crate::picture::Msg;
 
 /// The main button of the dialog that is up.
 pub static DIALOG_PRIMARY: LazyLock<widget::Id> =
     LazyLock::new(|| widget::Id::new("dialog-primary"));
+
+/// `b` as the main button of a dialog. The buttons beside it differ from step to step.
+pub fn primary<'a>(b: button::TextButton<'a, Message>) -> Element<'a, Message> {
+    alone(b.id(DIALOG_PRIMARY.clone()))
+}
 
 /// What is open over the list and card.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

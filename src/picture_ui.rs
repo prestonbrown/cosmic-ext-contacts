@@ -13,7 +13,7 @@ use crate::app::{App, CARD_PHOTO, Message};
 use crate::edit_app::EditMsg;
 use crate::editor::Session;
 use crate::fl;
-use crate::layers::{DIALOG_PRIMARY, focus_primary};
+use crate::layers::{focus_primary, primary};
 use crate::picture::{self, Msg, Pending};
 
 fn msg(m: Msg) -> Message {
@@ -125,11 +125,9 @@ pub fn crop_dialog<'a>(p: &'a Pending) -> Element<'a, Message> {
         .title(fl!("crop-title"))
         .control(container(body).width(Length::Fill))
         .width(Length::Fixed(CROP_DIALOG_W))
-        .primary_action(
-            button::suggested(fl!("crop-use"))
-                .id(DIALOG_PRIMARY.clone())
-                .on_press_maybe((!p.busy).then(|| msg(Msg::Use))),
-        )
+        .primary_action(primary(
+            button::suggested(fl!("crop-use")).on_press_maybe((!p.busy).then(|| msg(Msg::Use))),
+        ))
         .secondary_action(button::standard(fl!("edit-cancel")).on_press(msg(Msg::Cancel)))
         .into()
 }

@@ -23,6 +23,7 @@ pub mod layout;
 pub mod leave;
 pub mod list;
 mod menus;
+mod named;
 pub mod names;
 pub mod perf;
 pub mod photos;

@@ -11,6 +11,7 @@
 - Each contact, and the form, starts at the top.
 - A round preview when cutting a picture; the arrow keys move it.
 - Import: a list of address books and two choices. A clean import shows a message instead of a dialog.
+- A dialog's main button no longer blinks when an import stops and the dialog changes.
 - The package now includes the licenses of the fonts built into it.
 - Menus open on every click, also right after another menu was used or closed. Escape closes an open menu.
 - Says in a bar when an online account needs you to sign in again, and while you edit one of its contacts. The bar
