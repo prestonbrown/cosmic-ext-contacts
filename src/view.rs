@@ -1,7 +1,6 @@
 //! The widgets: header, sidebar, list, card and settings, built from `App`'s state.
 
 use std::collections::HashMap;
-use std::sync::LazyLock;
 
 use contacts_core::{ContactId, Heading, Kind};
 use cosmic::iced::advanced::text::{Ellipsize, EllipsizeHeightLimit};
@@ -26,8 +25,6 @@ use crate::list::{HEAD_H, Line, ROW_H};
 use crate::names::{self, Subtitle};
 use crate::settings::NameOrder;
 use crate::state::{ListView, Nav};
-
-static MENU_ID: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("contacts-menu"));
 
 /// Menu width in pixels: the longest entry and its shortcut ("Previous contact", "Ctrl + Shift + E") fit on one line.
 const MENU_WIDTH: u16 = 320;
@@ -103,7 +100,7 @@ pub fn header_start(app: &App) -> Vec<Element<'_, Message>> {
             .into_element(
                 app.core_ref(),
                 app.keybinds_ref(),
-                MENU_ID.clone(),
+                app.menus.id(),
                 Message::Surface,
                 vec![
                     (fl!("menu-file"), file),

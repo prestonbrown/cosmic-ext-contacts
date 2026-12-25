@@ -25,6 +25,7 @@ use crate::edit_app::{EditHost, EditMsg};
 use crate::fl;
 use crate::layers::Top;
 use crate::layout::{self, Divider, Layout, Pane, Zone};
+use crate::menus::Menus;
 use crate::photos::{self, Cache, Loader, Source};
 use crate::probe;
 use crate::settings::{self, Config, NameOrder, SortBy};
@@ -271,6 +272,7 @@ pub struct App {
     core: Core,
     pub state: State,
     keybinds: HashMap<KeyBind, MenuAction>,
+    pub(crate) menus: Menus,
     /// `keybinds` relabeled for the menus' shortcut text.
     menu_keys: HashMap<KeyBind, MenuAction>,
     /// What the context drawer shows while it is open.
@@ -695,10 +697,12 @@ impl Application for App {
         *EVENTS.lock().expect("events lock") = Some(eds.events().clone());
         let account_watch = accounts::watch();
         let loader = Loader::start(3);
+        let (menus, menu_actions) = Menus::new("contacts-menu");
         let mut app = App {
             core,
             state,
             keybinds: keybinds(),
+            menus,
             menu_keys: crate::help::menu_keys(&keybinds()),
             drawer: crate::help::Drawer::Settings,
             about: crate::help::about(),
@@ -774,7 +778,10 @@ impl Application for App {
             .unwrap_or_default();
             Message::Edit(EditMsg::DraftsListed(listed))
         });
-        (app, Task::batch([handlers, label, wait, drafts]))
+        (
+            app,
+            Task::batch([menu_actions, handlers, label, wait, drafts]),
+        )
     }
 
     fn on_window_resize(&mut self, _id: cosmic::iced::window::Id, width: f32, height: f32) {
@@ -794,6 +801,7 @@ impl Application for App {
 
     /// The compositor closed the window.
     fn on_close_requested(&self, id: cosmic::iced::window::Id) -> Option<Message> {
+        self.menus.closed(id);
         crate::edit_ops::closing_ends_app(id, self.main_window())
             .then_some(Message::Edit(EditMsg::CloseWindow))
     }
@@ -1256,11 +1264,7 @@ impl App {
                 self.store_width(d, default.round() as u32);
             }
             Message::ConfigChanged(c) => return self.apply_config(c),
-            Message::Surface(a) => {
-                return cosmic::task::message(cosmic::Action::Cosmic(
-                    cosmic::app::Action::Surface(a),
-                ));
-            }
+            Message::Surface(a) => self.menus.send(a),
             Message::Show(id) => return self.launch(Launch::Show(id)),
             Message::PerfStep => return self.perf_step(),
             Message::PerfIdleStart => {

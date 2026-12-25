@@ -12,6 +12,7 @@
 - A round preview when cutting a picture; the arrow keys move it.
 - Import: a list of address books and two choices. A clean import shows a message instead of a dialog.
 - The package now includes the licenses of the fonts built into it.
+- Menus open on every click, also right after another menu was used or closed. Escape closes an open menu.
 - Says in a bar when an online account needs you to sign in again, and while you edit one of its contacts. The bar
   can be closed. A book that is only still connecting is no longer marked. The bar is in the warning color and
   says what "Sign in…" opens.
