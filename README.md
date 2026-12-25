@@ -16,17 +16,18 @@ Evolution Data Server (EDS) holds for your online accounts and on this computer.
   edit.
 - Imports vCard files, and copies or exports one contact as a vCard.
 - Follows changes made in other apps while it is open.
+- Says when an online account needs you to sign in again.
 
 [The manual](docs/MANUAL.md) explains each of these.
 
 ## Install
 
 On Ubuntu 24.04, Debian 13 or another system that uses .deb packages, download
-`cosmic-ext-contacts_0.2.0_amd64.deb` from the
+`cosmic-ext-contacts_0.2.1_amd64.deb` from the
 [releases page](https://github.com/prestonbrown/cosmic-ext-contacts/releases) and install it:
 
 ```sh
-sudo apt install ./cosmic-ext-contacts_0.2.0_amd64.deb
+sudo apt install ./cosmic-ext-contacts_0.2.1_amd64.deb
 ```
 
 Version 0.1.0 only reads contacts. To install from source, see [Building](#building), then run `sudo just install`.

@@ -1,23 +1,22 @@
 # Contacts changelog
 
-## 0.2.1 (not released yet)
+## 0.2.1 (2026-12-26)
 
-- Phone and other labels read as you write them: iPhone, Mobile, Work fax. A label you typed stays as typed.
+- Menus open on every click, also right after you used or closed another one. Esc closes an open menu.
+- When an online account needs you to sign in again, a bar across the window says so and what to do. A note also
+  shows while you edit one of its contacts. You can close the bar.
+- A new contact starts with empty phone and email fields, and the button says **Add** or **Save**.
+- **Cancel** and Esc discard your changes at once, with **Undo**. If you choose another contact, your draft is kept
+  and a message says so.
 - A birthday or date is saved only when you pick both the month and the day. Adding the field no longer saves
   January 1.
-- A new contact starts with empty phone and email fields, and the button says **Add** or **Save**.
-- **Cancel** and Esc discard at once, with **Undo**. Choosing another contact keeps the draft and says so.
-- Esc closes only the thing on top, and Enter presses the main button of a dialog.
-- Each contact, and the form, starts at the top.
-- A round preview when cutting a picture; the arrow keys move it.
-- Import: a list of address books and two choices. A clean import shows a message instead of a dialog.
-- A dialog's main button no longer blinks when an import stops and the dialog changes.
-- The package now includes the licenses of the fonts built into it.
-- Menus open on every click, also right after another menu was used or closed. Escape closes an open menu.
-- Says in a bar when an online account needs you to sign in again, and while you edit one of its contacts. The bar
-  can be closed. A book that is only still connecting is no longer marked. The bar is in the warning color and
-  says what "Sign in…" opens.
-- A field keeps the keyboard and the cursor when such a bar or another message appears or goes away while you type.
+- Phone and other labels read as people write them: iPhone, Mobile, Work fax. A label you typed stays as typed.
+- Esc closes only what is on top, and Enter presses the main button of a dialog.
+- Each contact, and the edit form, opens at the top.
+- When you cut a picture to fit, you see a round preview, and the arrow keys move it.
+- Importing is simpler: pick the address book, and whether to keep or replace contacts you already have. When
+  everything is imported, a short message says so.
+- The package now includes the licenses of the fonts built into the app.
 
 ## 0.2.0 (2026-12-22)
 

@@ -1,3 +1,14 @@
+cosmic-ext-contacts (0.2.1) unstable; urgency=medium
+
+  * Menus open on every click, and Escape closes an open menu.
+  * A bar across the window says when an online account needs a new sign-in.
+  * A birthday or date is saved only when the month and the day are picked.
+  * Cancel discards changes at once, with Undo.
+  * Labels read as people write them. Simpler import, round picture preview.
+  * The package includes the licenses of the fonts built into the program.
+
+ -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Sat, 26 Dec 2026 12:00:00 -0500
+
 cosmic-ext-contacts (0.2.0) unstable; urgency=medium
 
   * Adds, edits and deletes contacts, with pictures and groups. Deletions and

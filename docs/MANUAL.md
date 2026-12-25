@@ -222,6 +222,8 @@ The identifiers are those of EDS.
 **"… needs you to sign in again".** The account's sign-in ran out, or the system lost it. Press **Sign in…** and sign
 in in Online Accounts.
 
+![A Google account that needs a new sign-in](images/account-signed-out-light.png)
+
 - The saved contacts stay visible, or are missing if none were saved.
 - A change to one of the account's contacts cannot reach it. A save or delete can take a minute or two to fail.
 - If a save fails, your edit is kept on this computer. Save it again after you sign in.

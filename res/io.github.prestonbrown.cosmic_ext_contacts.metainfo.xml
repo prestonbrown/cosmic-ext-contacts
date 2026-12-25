@@ -68,6 +68,18 @@
   </provides>
 
   <releases>
+    <release version="0.2.1" date="2026-12-26">
+      <description>
+        <ul>
+          <li>Menus open on every click, and Esc closes an open menu</li>
+          <li>A bar across the window says when an online account needs you to sign in again</li>
+          <li>A birthday or date is saved only when you pick both the month and the day</li>
+          <li>Cancel discards your changes at once, with Undo</li>
+          <li>Phone and other labels read as people write them</li>
+          <li>Importing a vCard file is simpler, and cutting a picture shows a round preview</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-22">
       <description>
         <p>Contacts can now be changed, not only read.</p>
