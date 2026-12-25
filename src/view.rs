@@ -1263,13 +1263,13 @@ fn default_label(kind: FieldKind) -> String {
     }
 }
 
-/// The label of a card row, written as the form's label menu writes it.
+/// The caption of a card row: its label, or the kind of the field when it has none.
 pub(crate) fn label_of(f: &Field) -> String {
-    crate::edit_view::label_title(&if f.label.is_empty() {
-        default_label(f.kind)
+    if f.label.is_empty() {
+        crate::card::label_title(&default_label(f.kind))
     } else {
         f.label.clone()
-    })
+    }
 }
 
 /// A round icon button with a tooltip.

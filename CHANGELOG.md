@@ -2,6 +2,7 @@
 
 ## 0.2.1 (not released yet)
 
+- Phone and other labels read as you write them: iPhone, Mobile, Work fax. A label you typed stays as typed.
 - A birthday or date is saved only when you pick both the month and the day. Adding the field no longer saves
   January 1.
 - A new contact starts with empty phone and email fields, and the button says **Add** or **Save**.

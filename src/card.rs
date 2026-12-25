@@ -2,8 +2,8 @@
 //! Pure data; `app.rs` turns it into widgets.
 
 use contacts_core::{
-    Contact, ContactId, Directory, Entry, Kind, NameParts, NameSource, Organization, PartialDate,
-    Related,
+    Contact, ContactId, Directory, Entry, Kind, Label, ListKind, NameParts, NameSource,
+    Organization, PartialDate, Related, label_choices,
 };
 
 use crate::actions::{self, Handlers, Launch, MapChoice};
@@ -31,7 +31,7 @@ pub enum FieldKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Field {
     pub kind: FieldKind,
-    /// The label the card gives it ("mobile", "home"); empty when it has none.
+    /// The label as shown ("Mobile", "Home"); empty when the entry has none.
     pub label: String,
     pub text: String,
     /// The value as stored, for the copy button; `text` writes invisible characters out.
@@ -129,6 +129,36 @@ pub fn resolve_related(dir: &Directory, book: &str, r: &Related) -> Option<Conta
     dir.only_named(&r.name).map(|e| e.id().clone())
 }
 
+/// A built-in label name, or a word of the app's own, as people write it: "iPhone", "Work fax".
+pub(crate) fn label_title(name: &str) -> String {
+    if name == "iphone" {
+        return "iPhone".to_string();
+    }
+    let mut c = name.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+/// A contact's label as it is shown. One that was typed stays exactly as typed. A custom label that is one of the
+/// built-in words ("spouse", read from a TYPE list) reads like the built-in one.
+pub(crate) fn shown_label(label: &Label) -> String {
+    let built_in = [
+        ListKind::Phones,
+        ListKind::Emails,
+        ListKind::Dates,
+        ListKind::Related,
+    ]
+    .iter()
+    .any(|k| label_choices(*k).contains(&label.name.as_str()));
+    if label.custom && !built_in {
+        label.name.clone()
+    } else {
+        label_title(&label.name)
+    }
+}
+
 fn field(kind: FieldKind, label: &str, text: &str, click: Option<Launch>) -> Field {
     Field {
         kind,
@@ -201,7 +231,7 @@ pub fn chat_rows(c: &Contact) -> Vec<Field> {
     for m in &c.messaging {
         out.push(field(
             FieldKind::Messaging,
-            &m.value.service,
+            &label_title(&m.value.service),
             &m.value.address,
             None,
         ));
@@ -213,7 +243,7 @@ pub fn chat_rows(c: &Contact) -> Vec<Field> {
         }
         out.push(field(
             FieldKind::Social,
-            &s.service,
+            &label_title(&s.service),
             text,
             actions::web(&s.url),
         ));
@@ -249,7 +279,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
     for p in &c.phones {
         fields.push(field(
             FieldKind::Phone,
-            &p.label.name,
+            &shown_label(&p.label),
             &p.value,
             actions::call(&p.value, ctx.handlers),
         ));
@@ -257,7 +287,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
     for e in &c.emails {
         fields.push(field(
             FieldKind::Email,
-            &e.label.name,
+            &shown_label(&e.label),
             &e.value,
             actions::mail(&e.value),
         ));
@@ -269,7 +299,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
         }
         let mut f = field(
             FieldKind::Address,
-            &a.label.name,
+            &shown_label(&a.label),
             &text,
             actions::map(&a.value, ctx.map, ctx.handlers),
         );
@@ -282,7 +312,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
     for u in &c.urls {
         fields.push(field(
             FieldKind::Url,
-            &u.label.name,
+            &shown_label(&u.label),
             &u.value,
             actions::web(&u.value),
         ));
@@ -305,7 +335,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
             label: if d.label.name.is_empty() {
                 fl!("label-date")
             } else {
-                d.label.name.clone()
+                shown_label(&d.label)
             },
             text: format_date(d.value),
             raw: format_date(d.value),
@@ -326,7 +356,7 @@ pub fn build(entry: &Entry, ctx: &Ctx) -> CardView {
         let open = resolve_related(ctx.dir, book, &r.value).map(Launch::Show);
         fields.push(Field {
             kind: FieldKind::Related,
-            label: r.label.name.clone(),
+            label: shown_label(&r.label),
             raw: text.clone(),
             text,
             click: open,
@@ -497,10 +527,10 @@ mod tests {
         assert_eq!(
             got,
             [
-                (FieldKind::Phone, "mobile", "+1 555 0100"),
-                (FieldKind::Phone, "work", "555 0111"),
-                (FieldKind::Email, "work", "ann@example.test"),
-                (FieldKind::Address, "home", "1 Main St\nSampletown, 12345"),
+                (FieldKind::Phone, "Mobile", "+1 555 0100"),
+                (FieldKind::Phone, "Work", "555 0111"),
+                (FieldKind::Email, "Work", "ann@example.test"),
+                (FieldKind::Address, "Home", "1 Main St\nSampletown, 12345"),
                 (FieldKind::Url, "", "example.test"),
                 (FieldKind::Date, "Birthday", "April 2, 1980"),
             ]
@@ -629,6 +659,31 @@ mod tests {
     }
 
     #[test]
+    fn labels_read_as_people_write_them_and_typed_ones_stay_as_typed() {
+        let d = dir(&[(
+            "p",
+            "a",
+            "FN:Ann Placeholder\r\nTEL;TYPE=IPHONE:1\r\nTEL;TYPE=WORK,FAX:2\r\nTEL;TYPE=CELL:3\r\n\
+             item1.TEL:4\r\nitem1.X-ABLabel:lake house\r\nitem2.TEL:5\r\nitem2.X-ABLabel:eBay line\r\n\
+             item3.TEL:6\r\nitem3.X-ABLabel:_$!<Main>!$_\r\nTEL:7\r\n",
+        )]);
+        let v = view(&d, "p", "a", ALL);
+        let got: Vec<String> = v.fields.iter().map(crate::view::label_of).collect();
+        assert_eq!(
+            got,
+            [
+                "iPhone",
+                "Work fax",
+                "Mobile",
+                "lake house",
+                "eBay line",
+                "Main",
+                "Phone",
+            ]
+        );
+    }
+
+    #[test]
     fn a_related_name_opens_its_card_when_exactly_one_matches() {
         let d = dir(&[
             (
@@ -639,7 +694,7 @@ mod tests {
             ("p", "b", "FN:Bea Example\r\n"),
         ]);
         let v = view(&d, "p", "a", ALL);
-        assert_eq!(v.fields[0].label, "spouse");
+        assert_eq!(v.fields[0].label, "Spouse");
         assert_eq!(
             v.fields[0].click,
             Some(Launch::Show(ContactId::new("p", "b")))

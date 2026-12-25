@@ -6,7 +6,7 @@ use cosmic::widget::{self, button, column, container, icon, row, text};
 use cosmic::{Element, theme};
 
 use crate::app::{App, Message};
-use crate::card::month_name;
+use crate::card::{label_title, month_name};
 use crate::decide::Notice;
 use crate::edit_app::MenuId;
 use crate::editor::{Add, DateOf, Op, Opt, Part, Session, Text};
@@ -16,15 +16,6 @@ use crate::layout::{LABEL_H, Slot, TILE_GAP};
 
 /// The widest the form grows.
 const FORM_W: f32 = 620.0;
-
-/// A label as the menu shows it: the first letter in capitals.
-pub fn label_title(name: &str) -> String {
-    let mut c = name.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().chain(c).collect(),
-        None => String::new(),
-    }
-}
 
 fn op(o: Op) -> Message {
     Message::Edit(crate::edit_app::EditMsg::Op(o))
