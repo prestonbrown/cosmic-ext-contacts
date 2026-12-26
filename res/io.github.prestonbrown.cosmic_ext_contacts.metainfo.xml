@@ -77,6 +77,7 @@
           <li>Cancel discards your changes at once, with Undo</li>
           <li>Phone and other labels read as people write them</li>
           <li>Importing a vCard file is simpler, and cutting a picture shows a round preview</li>
+          <li>Double-clicking an entry in a menu no longer closes the app</li>
         </ul>
       </description>
     </release>

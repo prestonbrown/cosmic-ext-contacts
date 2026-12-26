@@ -6,6 +6,7 @@ cosmic-ext-contacts (0.2.1) unstable; urgency=medium
   * Cancel discards changes at once, with Undo.
   * Labels read as people write them. Simpler import, round picture preview.
   * The package includes the licenses of the fonts built into the program.
+  * Double-clicking an entry in a menu no longer closes the app.
 
  -- Preston Brown <7024735+prestonbrown@users.noreply.github.com>  Sat, 26 Dec 2026 12:00:00 -0500
 

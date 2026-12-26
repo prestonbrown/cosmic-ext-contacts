@@ -3,6 +3,7 @@
 ## 0.2.1 (2026-12-26)
 
 - Keeps running when its log cannot be written.
+- Double-clicking an entry in a menu no longer closes the app.
 - Menus open on every click, also right after you used or closed another one. Esc closes an open menu.
 - When an online account needs you to sign in again, a bar across the window says so and what to do. A note also
   shows while you edit one of its contacts. You can close the bar.
