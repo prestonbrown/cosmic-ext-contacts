@@ -86,7 +86,7 @@ impl App {
     }
 
     pub(crate) fn delete_done(&mut self, id: ContactId, o: DeleteOutcome) -> Task<Message> {
-        eprintln!(
+        say!(
             "{} edit: delete outcome {:?}",
             crate::clock(),
             delete_name(&o)
@@ -216,7 +216,7 @@ impl App {
         let Some(job) = self.ed.history_job.take_if(|j| j.seq == seq) else {
             return Task::none();
         };
-        eprintln!(
+        say!(
             "{} edit: history save {}",
             crate::clock(),
             crate::edit_app::outcome_name(&o)
@@ -300,7 +300,7 @@ impl App {
         if !deletes.is_empty()
             && let Err(e) = hand_over(&deletes)
         {
-            eprintln!(
+            say!(
                 "{} edit: deletes not handed over: {:?}",
                 crate::clock(),
                 e.kind()

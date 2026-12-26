@@ -1,3 +1,8 @@
+#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
+
+#[macro_use]
+mod say;
+
 use cosmic::iced::Size;
 use cosmic_ext_contacts::app::{App, Cli, DEFAULT_SIZE};
 use cosmic_ext_contacts::{guard, leave};
@@ -14,23 +19,23 @@ fn main() {
     {
         Ok(a) => a,
         Err(_) => {
-            eprintln!("{USAGE}");
+            say!("{USAGE}");
             std::process::exit(2);
         }
     };
     match args.first().map(String::as_str) {
         Some("--version" | "-V") => {
-            println!("cosmic-ext-contacts {}", env!("CARGO_PKG_VERSION"));
+            answer!("cosmic-ext-contacts {}", env!("CARGO_PKG_VERSION"));
             return;
         }
         Some("--help" | "-h") => {
-            println!("{USAGE}");
+            answer!("{USAGE}");
             return;
         }
         _ => {}
     }
     if let Err(e) = guard::check_process_env() {
-        eprintln!("{} refusing to start: {e}", cosmic_ext_contacts::clock());
+        say!("{} refusing to start: {e}", cosmic_ext_contacts::clock());
         std::process::exit(2);
     }
     if args == [leave::FINISH_DELETES] {
@@ -45,7 +50,7 @@ fn main() {
         [] => Cli::none(),
         ["show", book, uid] => Cli::show(book, uid),
         _ => {
-            eprintln!("{USAGE}");
+            say!("{USAGE}");
             std::process::exit(2);
         }
     };
@@ -57,7 +62,7 @@ fn main() {
                 .min_height(480.0),
         );
     if let Err(e) = cosmic::app::run_single_instance::<App>(settings, cli) {
-        eprintln!("{} the window stopped: {e}", cosmic_ext_contacts::clock());
+        say!("{} the window stopped: {e}", cosmic_ext_contacts::clock());
         std::process::exit(1);
     }
 }

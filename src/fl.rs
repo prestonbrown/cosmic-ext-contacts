@@ -35,7 +35,7 @@ pub fn init() {
         Box::from(DefaultLocalizer::new(&*LANGUAGE_LOADER, &Localizations));
     let requested = i18n_embed::DesktopLanguageRequester::requested_languages();
     if let Err(e) = localizer.select(&requested) {
-        eprintln!("{} i18n: could not select a language: {e}", crate::clock());
+        say!("{} i18n: could not select a language: {e}", crate::clock());
     }
     LANGUAGE_LOADER.set_use_isolating(false);
 }

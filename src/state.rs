@@ -502,7 +502,7 @@ impl State {
                     }
                     let done = self.dir.apply(batch);
                     if done.skipped > 0 {
-                        eprintln!("{} cards skipped: {}", crate::clock(), done.skipped);
+                        say!("{} cards skipped: {}", crate::clock(), done.skipped);
                     }
                 }
                 Event::FirstLoadFinished { book } => {

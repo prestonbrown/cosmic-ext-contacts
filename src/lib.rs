@@ -1,5 +1,9 @@
 //! Contacts for the COSMIC desktop: a viewer over Evolution Data Server.
 
+#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
+
+#[macro_use]
+mod say;
 pub mod accounts;
 pub mod actions;
 pub mod app;
@@ -57,7 +61,7 @@ pub fn panic_line(location: Option<(&str, u32)>) -> String {
 pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let at = info.location().map(|l| (l.file(), l.line()));
-        eprintln!("{}", panic_line(at));
+        say!("{}", panic_line(at));
     }));
 }
 

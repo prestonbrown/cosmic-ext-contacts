@@ -14,7 +14,7 @@ static REPORTS: Mutex<Option<eds_calendar::Receiver<Vec<health::Account>>>> = Mu
 /// Starts following the accounts on the session bus, until the returned watch is dropped.
 pub fn watch() -> health::Watch {
     let watch = health::watch(&eds_calendar::Config {
-        log: Arc::new(|l| eprintln!("{l}")),
+        log: Arc::new(|l| say!("{l}")),
         ..eds_calendar::Config::default()
     });
     *REPORTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(watch.reports().clone());

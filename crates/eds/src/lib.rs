@@ -13,6 +13,8 @@
 //!   again, and only cards that differ from what was sent are delivered, cards that vanished are sent
 //!   as removed, then [`Event::FirstLoadFinished`] again.
 
+#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
+
 mod accounts;
 mod bus;
 mod event;

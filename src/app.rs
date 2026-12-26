@@ -325,7 +325,7 @@ fn show_timeout() -> Task<Message> {
 }
 
 fn log(msg: &str) {
-    eprintln!("{} app: {msg}", crate::clock());
+    say!("{} app: {msg}", crate::clock());
 }
 
 impl App {
@@ -691,7 +691,7 @@ impl Application for App {
         let config = Config::load();
         let mut state = State::new(config, DEFAULT_SIZE.0);
         state.view_h = DEFAULT_SIZE.1 - HEADER_H;
-        let sink: eds::LogSink = std::sync::Arc::new(|l| eprintln!("{l}"));
+        let sink: eds::LogSink = std::sync::Arc::new(|l| say!("{l}"));
         let eds = eds::start(eds::Config {
             log: sink,
             ..eds::Config::default()

@@ -1,5 +1,7 @@
 //! The vCard document, the contact model read from it, search and sorting. No UI and no D-Bus.
 
+#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
+
 mod apply;
 mod codec;
 mod collate;
