@@ -69,6 +69,29 @@ def img(path):
     body = head[3]
     return w, h, lambda x, y: tuple(body[(y * w + x) * 3:(y * w + x) * 3 + 3])
 '"$code" "$@"; }
+# A message with Undo sits at the bottom middle of the window. These compare that strip with a shot taken without one.
+MESSAGE_PY='
+_, h, a = img(sys.argv[1])
+_, _, b = img(sys.argv[2])
+changed = [(x, y) for y in range(h - 160, h - 14) for x in range(300, 800) if a(x, y) != b(x, y)]
+'
+# no_message BEFORE [LEFT]: nothing lies over the strip now. LEFT leaves out a list that has scrolled.
+no_message() { ppm "$WORK/now.ppm"; [ "$(pixels "$MESSAGE_PY"'print(int(sum(x >= int(sys.argv[3]) for x, y in changed) < 800))' "$1" "$WORK/now.ppm" "${2:-300}")" = 1 ]; }
+# click_undo BEFORE: clicks Undo of the lowest message over the strip, which is the oldest.
+click_undo() {
+    local at
+    ppm "$WORK/now.ppm"
+    at=$(pixels "$MESSAGE_PY"'
+link = [(x, y) for x, y in changed if b(x, y)[0] < 140 and b(x, y)[1] > 150 and b(x, y)[2] > 150 and 480 < x < 760]
+# A focused pane has a ring of the same color: its sides are far taller than a letter.
+link = [(x, y) for x, y in link if sum(1 for p in link if p[0] == x) < 40]
+low = max(y for _, y in link)
+word = [(x, y) for x, y in link if y > low - 20]
+xs = [p[0] for p in word]
+print((min(xs) + max(xs)) // 2, low - 5)
+' "$1" "$WORK/now.ppm") || { bad "no Undo to click"; return 1; }
+    click $at
+}
 # imported ADDED REPLACED SKIPPED DESCRIPTION: an import that finished closes its dialog and logs its counts.
 imported() {
     check "$4" wait_for "$LOG" "import: Finished added $1 replaced $2 skipped $3 failed 0" 40
@@ -196,12 +219,55 @@ if want delete; then
     start_app show $BOOK $UID2
     expect 'selected=true' "a contact is shown"
     n0=$(count_cards $BOOK)
+    ppm "$WORK/quiet.ppm"
     keys Delete
     expect 'selected=false .*pending_deletes=1' "Delete hides the contact and starts the wait"
     shotn 06-delete-toast
     chord ctrl z
     expect 'selected=true .*pending_deletes=0' "Ctrl+Z brings it back"
-    sleep 12
+    sleep 0.5
+    check "the message leaves with Ctrl+Z" no_message "$WORK/quiet.ppm"
+    pointer_start
+    keys Delete
+    expect 'pending_deletes=1' "Delete, to click Undo"
+    sleep 0.5
+    click_undo "$WORK/quiet.ppm"
+    expect 'selected=true .*pending_deletes=0' "Undo on the message brings it back"
+    sleep 0.5
+    shotn 06b-undone
+    check "the message leaves with its Undo" no_message "$WORK/quiet.ppm"
+    # Two deletes: each message's Undo is for the contact it names.
+    total=$(grep ' state ' "$LOG" | tail -1 | grep -o ' contacts=[0-9]*' | cut -d= -f2)
+    keys Delete
+    expect 'pending_deletes=1' "Delete the first of two"
+    keys Down
+    expect 'selected=true' "the next contact is picked"
+    keys Delete
+    expect 'selected=false .*pending_deletes=1' "Delete the second"
+    sleep 0.5
+    click_undo "$WORK/quiet.ppm"
+    expect "selected=true" "the older message's Undo selects its contact"
+    shotn 06c-two
+    sleep 14
+    check "the first of the two is still in the book" test -n "$(card $BOOK $UID2)"
+    expect "contacts=$((total - 1)) .*pending_deletes=0" "the second of the two is gone"
+    n0=$(count_cards $BOOK)
+    # A form closed with changes: Ctrl+Z reopens it, and its message leaves.
+    chord ctrl e
+    expect 'edit=open' "the form opens"
+    typed "Zz"
+    sleep 1
+    ppm "$WORK/form.ppm"
+    keys Escape
+    expect 'edit=none' "Escape discards"
+    chord ctrl z
+    expect 'edit=open' "Ctrl+Z reopens the form"
+    sleep 0.5
+    check "the message about the closed form leaves too" no_message "$WORK/form.ppm" 565
+    shotn 06d-reopened
+    keys Escape
+    sleep 11
+    ppm "$WORK/quiet.ppm"
     check "an undone delete never reached the book" test "$(count_cards $BOOK)" = "$n0"
     keys Delete
     expect 'pending_deletes=1' "Delete again"

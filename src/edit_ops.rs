@@ -4,7 +4,6 @@ use std::time::{Duration, Instant};
 
 use contacts_core::{Card, ContactId, Edit, repair};
 use cosmic::app::Task;
-use cosmic::widget::toaster::Toast;
 use eds::{DeleteOutcome, SaveOutcome};
 
 use crate::app::{App, Message};
@@ -12,6 +11,7 @@ use crate::decide::{AfterDelete, DELETE_WAIT, Why, after_delete, can_edit};
 use crate::edit_app::{EditMsg, HistoryJob, Seen, Step, await_save, matcher_for, read_link};
 use crate::fl;
 use crate::leave::{Delete, hand_over, leave};
+use crate::undo_toast::About;
 
 fn text_of(card: &Card) -> String {
     String::from_utf8_lossy(card.bytes()).into_owned()
@@ -41,24 +41,27 @@ impl App {
         if let Some(a) = &mut self.ed.aside {
             a.latest = false;
         }
-        let y = self.state.hide(id);
+        let y = self.state.hide(id.clone());
         self.want_photos();
-        let toast = self
-            .toasts
-            .push(
-                Toast::new(fl!("toast-deleted", name = name))
-                    .action(fl!("edit-undo"), |_| Message::Edit(EditMsg::UndoDelete))
-                    .duration(DELETE_WAIT),
-            )
-            .map(cosmic::Action::App);
+        let toast = self.undo_toasts.toast(
+            About::Delete(id.clone()),
+            fl!("toast-deleted", name = name),
+            fl!("edit-undo"),
+            Message::Edit(EditMsg::UndoDelete(Some(id.clone()))),
+            DELETE_WAIT,
+        );
+        let toast = self.toasts.push(toast).map(cosmic::Action::App);
         Task::batch([toast, self.scroll_task(y)])
     }
 
-    pub(crate) fn undo_delete(&mut self) -> Task<Message> {
-        let Some(id) = self.ed.deletes.latest().cloned() else {
+    /// Takes back the pending delete of `id`, or the latest one.
+    pub(crate) fn undo_delete(&mut self, id: Option<ContactId>) -> Task<Message> {
+        let Some(id) = id.or_else(|| self.ed.deletes.latest().cloned()) else {
             return Task::none();
         };
-        self.ed.deletes.undo(&id);
+        if self.ed.deletes.undo(&id).is_none() {
+            return Task::none();
+        }
         let y = self.state.unhide(&id);
         self.state.select(id, true);
         self.want_photos();
@@ -122,7 +125,7 @@ impl App {
             return reopened;
         }
         if !redo && !self.ed.deletes.is_empty() {
-            return self.undo_delete();
+            return self.undo_delete(None);
         }
         let step = if redo {
             self.ed.history.take_redo()

@@ -5,6 +5,7 @@
 - Menus open on every click, also right after you used or closed another one. Esc closes an open menu.
 - When an online account needs you to sign in again, a bar across the window says so and what to do. A note also
   shows while you edit one of its contacts. You can close the bar.
+- The message with **Undo** goes away once you have used it, and each message undoes what it names.
 - A new contact starts with empty phone and email fields, and the button says **Add** or **Save**.
 - **Cancel** and Esc discard your changes at once, with **Undo**. If you choose another contact, your draft is kept
   and a message says so.

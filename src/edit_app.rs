@@ -21,6 +21,7 @@ use crate::editor::{Op, Session};
 use crate::fl;
 use crate::layout::{Pane, Zone};
 use crate::photos::MAX_FILE;
+use crate::undo_toast::About;
 
 pub type Key = (String, String);
 
@@ -50,7 +51,7 @@ pub enum EditMsg {
     /// The Discard button of a form whose card is gone.
     Discard,
     /// Undo on the toast of a closed form, with the number it was set aside under.
-    TakeBack(cosmic::widget::toaster::ToastId, u64),
+    TakeBack(u64),
     /// Opens the list of a control, or closes the open one.
     Menu(Option<MenuId>),
     NewBook(String),
@@ -74,7 +75,7 @@ pub enum EditMsg {
     Reopen(Option<Key>),
     DiscardDraft(Key),
     Delete,
-    UndoDelete,
+    UndoDelete(Option<ContactId>),
     DeleteTick,
     DeleteDone(ContactId, eds::DeleteOutcome),
     Undo,
@@ -215,15 +216,14 @@ impl App {
     }
 
     fn undo_toast(&mut self, text: String, n: u64) -> Task<Message> {
-        self.toasts
-            .push(
-                Toast::new(text)
-                    .action(fl!("edit-undo"), move |id| {
-                        Message::Edit(EditMsg::TakeBack(id, n))
-                    })
-                    .duration(DELETE_WAIT),
-            )
-            .map(cosmic::Action::App)
+        let toast = self.undo_toasts.toast(
+            About::Form(n),
+            text,
+            fl!("edit-undo"),
+            Message::Edit(EditMsg::TakeBack(n)),
+            DELETE_WAIT,
+        );
+        self.toasts.push(toast).map(cosmic::Action::App)
     }
 
     /// Reopens a form that was closed with changes: `n` from its toast, `None` for Ctrl+Z.
@@ -838,10 +838,7 @@ impl App {
             EditMsg::Done => self.done(),
             EditMsg::Cancel => self.cancel(),
             EditMsg::Discard => self.set_aside(false),
-            EditMsg::TakeBack(toast, n) => {
-                self.toasts.remove(toast);
-                self.take_back(Some(n)).unwrap_or_else(Task::none)
-            }
+            EditMsg::TakeBack(n) => self.take_back(Some(n)).unwrap_or_else(Task::none),
             EditMsg::Menu(m) => {
                 self.ed.menu = m;
                 Task::none()
@@ -881,7 +878,7 @@ impl App {
                 }
             }
             EditMsg::Delete => self.delete_selected(),
-            EditMsg::UndoDelete => self.undo_delete(),
+            EditMsg::UndoDelete(id) => self.undo_delete(id),
             EditMsg::DeleteTick => self.delete_tick(),
             EditMsg::DeleteDone(id, o) => self.delete_done(id, o),
             EditMsg::Undo => self.history_run(false),

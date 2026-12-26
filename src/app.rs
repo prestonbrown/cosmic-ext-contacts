@@ -30,6 +30,7 @@ use crate::photos::{self, Cache, Loader, Source};
 use crate::probe;
 use crate::settings::{self, Config, NameOrder, SortBy};
 use crate::state::{Nav, State};
+use crate::undo_toast::{About, UndoToasts};
 use crate::view;
 
 /// The window's first width, before the compositor says otherwise.
@@ -279,6 +280,7 @@ pub struct App {
     drawer: crate::help::Drawer,
     about: cosmic::widget::about::About,
     pub(crate) toasts: Toasts<Message>,
+    pub(crate) undo_toasts: UndoToasts,
     pub(crate) ed: EditHost,
     pub(crate) import: Option<crate::import_app::Import>,
     cache: Cache<widget::image::Handle>,
@@ -707,6 +709,7 @@ impl Application for App {
             drawer: crate::help::Drawer::Settings,
             about: crate::help::about(),
             toasts: Toasts::new(Message::CloseToast),
+            undo_toasts: UndoToasts::default(),
             ed: EditHost::new(),
             import: None,
             cache: Cache::new(photos::CACHE_BUDGET),
@@ -929,6 +932,7 @@ impl Application for App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.update_inner(message);
+        self.retire_toasts();
         let owed = self.state.take_owed_scroll();
         // Each contact's card, and the form, starts at its top: the two share one scrollable.
         let shown = (self.state.selected().cloned(), self.ed.session.is_some());
@@ -968,6 +972,15 @@ impl Application for App {
 }
 
 impl App {
+    fn retire_toasts(&mut self) {
+        let (ed, now) = (&self.ed, Instant::now());
+        self.undo_toasts
+            .retire(&mut self.toasts, |about| match about {
+                About::Delete(id) => ed.deletes.hides(id),
+                About::Form(n) => ed.can_take_back(*n, now),
+            });
+    }
+
     pub(crate) fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Eds(events) => return self.on_eds(events),

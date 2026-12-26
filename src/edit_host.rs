@@ -22,7 +22,6 @@ pub struct EditHost {
     pub history: History<Step>,
     pub history_job: Option<HistoryJob>,
     pub deletes: DeleteQueue<Seen>,
-    pub delete_toast: Option<widget::toaster::ToastId>,
     pub menu: Option<MenuId>,
     pub seq: u64,
     /// A form that was just closed with changes, which Undo brings back.
@@ -55,7 +54,6 @@ impl EditHost {
             history: History::default(),
             history_job: None,
             deletes: DeleteQueue::default(),
-            delete_toast: None,
             menu: None,
             seq: 0,
             aside: None,
@@ -155,6 +153,13 @@ impl EditHost {
             return None;
         }
         self.aside.take().map(|a| (a.session, a.state))
+    }
+
+    /// Whether Undo can still bring back what was set aside under `seq`.
+    pub fn can_take_back(&self, seq: u64, now: Instant) -> bool {
+        self.aside
+            .as_ref()
+            .is_some_and(|a| a.seq == seq && now < a.until)
     }
 
     /// Opens `s`. Returns when the draft timer has to look at it, if `s` holds a change not yet written.

@@ -34,6 +34,7 @@ pub mod settings;
 pub mod share;
 pub mod share_app;
 pub mod state;
+mod undo_toast;
 pub mod view;
 
 /// The application id, also the cosmic-config id and the D-Bus name of the single running window. libcosmic turns the
