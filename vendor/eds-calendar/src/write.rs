@@ -7,7 +7,10 @@
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use chrono_tz::Tz;
 
+use crate::alarm;
 use crate::ical::{Event, parse_events, to_utc, wall_time};
+use crate::recur;
+use crate::split;
 use crate::text::{escape, split_line, unescape, unfold};
 
 /// How often an event repeats, as the editor offers it.
@@ -70,6 +73,9 @@ pub struct Draft {
     /// when an existing event keeps its zone.
     pub zone: Tz,
     pub repeat: Repeat,
+    /// The display alarms to have, each as the time before the start ([`crate::alarm`]); None leaves
+    /// the alarms as they are stored. Other alarms stay either way.
+    pub alarms: Option<Vec<Duration>>,
 }
 
 /// Which occurrences of a repeating event a change reaches.
@@ -105,7 +111,7 @@ pub fn rid_of(e: &Event) -> String {
 }
 
 /// The series' own start that an occurrence stands for, and the zone it is in.
-fn replaced_slot(e: &Event) -> (NaiveDateTime, Tz) {
+pub(crate) fn replaced_slot(e: &Event) -> (NaiveDateTime, Tz) {
     match e.recurrence_id {
         Some(at) => (at, e.recurrence_tz.unwrap_or(e.tz)),
         None => (e.start, e.tz),
@@ -179,6 +185,13 @@ pub fn new_component(draft: &Draft, uid: &str, now: DateTime<Utc>) -> String {
     if let Some(r) = draft.repeat.rrule() {
         lines.push(format!("RRULE:{r}"));
     }
+    for (n, before) in draft.alarms.iter().flatten().enumerate() {
+        lines.extend(alarm::lines(
+            *before,
+            &draft.summary,
+            &format!("{uid}-alarm{n}"),
+        ));
+    }
     lines.push("END:VEVENT".into());
     join(&lines)
 }
@@ -229,15 +242,23 @@ pub fn patched(stored: &str, edit: &Edit) -> Option<Patched> {
     let master = parse_events(&plain(&block), occ.tz).into_iter().next()?;
 
     // Properties to drop, and the lines that replace them.
-    let mut drop: Vec<&str> = vec!["SUMMARY", "LOCATION"];
+    let mut drop: Vec<&str> = Vec::new();
     // The stored start and end stay as they are when the editor did not change them, so a save
     // that touches only the title never rewrites them through another zone or form.
     let keep_times;
     let mut add: Vec<String> = Vec::new();
-    add.extend(text_line("SUMMARY", &d.summary));
-    add.extend(text_line("LOCATION", &d.location));
-    // Notes that were not touched keep their stored line, parameters and all.
-    if d.description != occ.description {
+    // A text that was not touched keeps its stored line, parameters and all. The event that was opened can be a
+    // changed day, whose own texts are not the series'. A series that ends as the one event takes them over.
+    let single = !instance && occ.repeats && d.repeat == Repeat::Never;
+    if single || d.summary.trim() != occ.summary.trim() {
+        drop.push("SUMMARY");
+        add.extend(text_line("SUMMARY", &d.summary));
+    }
+    if single || d.location.trim() != occ.location.trim() {
+        drop.push("LOCATION");
+        add.extend(text_line("LOCATION", &d.location));
+    }
+    if single || d.description != occ.description {
         drop.push("DESCRIPTION");
         add.extend(description_line(&d.description));
     }
@@ -266,13 +287,32 @@ pub fn patched(stored: &str, edit: &Edit) -> Option<Patched> {
         let shift = sd.start - master.start;
         // A series that becomes all-day or timed rewrites its dates to the new value type.
         let retype = master.all_day != sd.all_day;
-        keep_times = shift.is_zero() && !retype && sd.end - sd.start == master.duration;
+        let new_rule = (d.repeat != Repeat::Unchanged
+            && d.repeat != Repeat::from_rrule(master.rrule.as_deref()))
+        .then(|| d.repeat.rrule())
+        .flatten();
+        // A new rule starts the series on the first of its own days, in the rhythm of the edited one.
+        let first = new_rule.as_deref().map_or(sd.start, |rule| {
+            recur::first_in_rhythm(rule, occ.start + shift, sd.start, master.tz, sd.all_day)
+        });
+        let sd = Draft {
+            start: first,
+            end: first + (sd.end - sd.start),
+            ..sd
+        };
+        keep_times = sd.start == master.start && !retype && sd.end - sd.start == master.duration;
         if !keep_times {
             add.extend(span_lines(&sd, master.tz));
         }
+        // The days the new rule has; exceptions for any other day go.
+        let ruled = new_rule.as_deref().map(|rule| {
+            let extra = block.iter().filter(|l| top_level(l)).map(String::as_str);
+            recur::Ruled::new(rule, sd.start, master.tz, sd.all_day)
+                .with_extra(split::extra_dates(extra, master.tz))
+        });
         let by = line_shift(shift, retype, sd.start.date() - master.start.date());
         let retyped = retype.then_some((sd.all_day, master.tz, sd.start.time()));
-        let follow = |l: &str| follow_line(l, by, retyped);
+        let follow = |l: &str| follow_line(l, by, master.tz, retyped);
         if !by.is_zero() || retype {
             for l in block
                 .iter_mut()
@@ -280,6 +320,19 @@ pub fn patched(stored: &str, edit: &Edit) -> Option<Patched> {
             {
                 *l = follow(l);
             }
+        }
+        if let Some(ruled) = &ruled {
+            block = block
+                .into_iter()
+                .filter_map(|l| {
+                    if !top_level(&l) || name_of(&l) != "EXDATE" {
+                        return Some(l);
+                    }
+                    split::values_where(&l, |v, params| {
+                        wall_time(v, params, master.tz).is_none_or(|t| ruled.has(t))
+                    })
+                })
+                .collect();
         }
         // A moved instance follows the series' shift and type, and takes the text the edit
         // changed when it still had the text of the occurrence that was edited.
@@ -296,7 +349,21 @@ pub fn patched(stored: &str, edit: &Edit) -> Option<Patched> {
                 .iter()
                 .find(|l| name_of(l) == "RECURRENCE-ID")
                 .and_then(|l| split_line(l).map(|(_, _, v)| v.to_string()));
-            let moved: Vec<String> = b
+            let gone = ruled.as_ref().is_some_and(|ruled| {
+                b.iter()
+                    .find(|l| name_of(l) == "RECURRENCE-ID")
+                    .map(|l| follow(l))
+                    .and_then(|l| {
+                        let (_, params, v) = split_line(&l)?;
+                        wall_time(v, &params, master.tz)
+                    })
+                    .is_some_and(|t| !ruled.has(t))
+            });
+            if gone {
+                dropped.extend(old);
+                continue;
+            }
+            let mut moved: Vec<String> = b
                 .iter()
                 .filter_map(|l| {
                     if !top_level(l) {
@@ -305,7 +372,9 @@ pub fn patched(stored: &str, edit: &Edit) -> Option<Patched> {
                     let name = name_of(l);
                     match name.as_str() {
                         "RECURRENCE-ID" => Some(follow(l)),
-                        "DTSTART" | "DTEND" if !by.is_zero() => Some(shifted_line(l, by)),
+                        "DTSTART" | "DTEND" if !by.is_zero() => {
+                            Some(shifted_line(l, by, master.tz))
+                        }
                         _ => match (text(&name), split_line(l)) {
                             (Some((was, now)), Some((_, _, v)))
                                 if was.trim() != now.trim() && unescape(v).trim() == was.trim() =>
@@ -321,6 +390,27 @@ pub fn patched(stored: &str, edit: &Edit) -> Option<Patched> {
                     }
                 })
                 .collect();
+            // It has no line for a text that neither of them had.
+            for name in ["SUMMARY", "LOCATION", "DESCRIPTION"] {
+                let has = b.iter().any(|l| top_level(l) && name_of(l) == name);
+                if let Some((was, now)) = text(name)
+                    && !has
+                    && was.trim().is_empty()
+                    && !now.trim().is_empty()
+                {
+                    let end = moved.len() - 1;
+                    let line = match name {
+                        "DESCRIPTION" => description_line(now),
+                        _ => text_line(name, now),
+                    };
+                    moved.splice(end..end, line);
+                }
+            }
+            if let Some(wanted) = &d.alarms
+                && alarms_of(b) == alarm::editable(&occ.alarms)
+            {
+                set_alarms(&mut moved, wanted, &d.summary);
+            }
             if moved != *b {
                 detached.extend(old.map(|o| (o, plain(&moved))));
             }
@@ -329,7 +419,10 @@ pub fn patched(stored: &str, edit: &Edit) -> Option<Patched> {
         {
             drop.push("RRULE");
             add.extend(d.repeat.rrule().map(|r| format!("RRULE:{r}")));
-        } else if let Some(rule) = master.rrule.as_deref() {
+        } else if let Some(rule) = master.rrule.as_deref()
+            // Two rules are left as they are stored.
+            && !several_rules(&master)
+        {
             // A rule that names weekdays follows the series when it moves to another day.
             let rotated = follow_date(rule, master.start.date(), sd.start.date());
             let rotated = follow_until(&rotated, &master, sd.start, sd.all_day);
@@ -355,11 +448,122 @@ pub fn patched(stored: &str, edit: &Edit) -> Option<Patched> {
     // Nested components (alarms) keep their lines; only top-level properties are dropped.
     let end = block.len() - 1;
     block.splice(end..end, add);
+    if let Some(wanted) = &d.alarms {
+        let title = parse_events(&plain(&block), occ.tz).into_iter().next();
+        set_alarms(
+            &mut block,
+            wanted,
+            &title.map_or(String::new(), |e| e.summary),
+        );
+    }
+    float_until(&mut block, occ.tz);
     Some(Patched {
         component: plain(&block),
         detached,
         dropped,
     })
+}
+
+/// True for a series with more than one RRULE, whose `series_rule` has one a line.
+pub(crate) fn several_rules(event: &Event) -> bool {
+    event
+        .series_rule
+        .as_deref()
+        .is_some_and(|r| r.contains('\n'))
+}
+
+/// A series whose start has no zone ends at a time without one, as the format wants: the wall time in `tz`
+/// of an end given in UTC.
+pub(crate) fn float_until(block: &mut [String], tz: Tz) {
+    let floating = block.iter().any(|l| {
+        top_level(l)
+            && name_of(l) == "DTSTART"
+            && split_line(l).is_some_and(|(_, params, value)| {
+                !value.ends_with('Z')
+                    && value.contains('T')
+                    && !params.iter().any(|(k, _)| k.eq_ignore_ascii_case("TZID"))
+            })
+    });
+    if !floating {
+        return;
+    }
+    for line in block
+        .iter_mut()
+        .filter(|l| top_level(l) && name_of(l) == "RRULE")
+    {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let parts: Vec<String> = value
+            .split(';')
+            .map(|part| {
+                let utc = part
+                    .strip_prefix("UNTIL=")
+                    .and_then(|v| NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%SZ").ok());
+                match utc {
+                    Some(utc) => {
+                        let wall = utc.and_utc().with_timezone(&tz).naive_local();
+                        format!("UNTIL={}", wall.format("%Y%m%dT%H%M%S"))
+                    }
+                    None => part.to_string(),
+                }
+            })
+            .collect();
+        *line = format!("{name}:{}", parts.join(";"));
+    }
+}
+
+/// The VALARMs of a block: where each starts and ends in it, and what it says.
+fn alarm_blocks(block: &[String]) -> Vec<(std::ops::Range<usize>, Option<alarm::Alarm>)> {
+    let mut found = Vec::new();
+    let mut from = None;
+    for (at, line) in block.iter().enumerate() {
+        let bare = line.trim_start_matches('\u{1}');
+        if bare.eq_ignore_ascii_case("BEGIN:VALARM") {
+            from = Some(at);
+        } else if bare.eq_ignore_ascii_case("END:VALARM")
+            && let Some(start) = from.take()
+        {
+            let lines = block[start + 1..at].iter().map(|l| &l[l.len().min(1)..]);
+            found.push((start..at + 1, alarm::read(lines)));
+        }
+    }
+    found
+}
+
+pub(crate) fn alarms_of(block: &[String]) -> Vec<Duration> {
+    let all: Vec<_> = alarm_blocks(block).iter().filter_map(|(_, a)| *a).collect();
+    alarm::editable(&all)
+}
+
+/// Gives a block the display alarms `wanted`: one it has already stays as stored, one that is not
+/// wanted goes, and the rest are added. Alarms an editor does not offer stay.
+pub(crate) fn set_alarms(block: &mut Vec<String>, wanted: &[Duration], summary: &str) {
+    let mut missing = wanted.to_vec();
+    let mut gone = Vec::new();
+    for (range, alarm) in alarm_blocks(block) {
+        let Some(before) = alarm.and_then(|a| a.editable()) else {
+            continue;
+        };
+        match missing.iter().position(|w| *w == before) {
+            Some(at) => {
+                missing.remove(at);
+            }
+            None => gone.push(range),
+        }
+    }
+    for range in gone.into_iter().rev() {
+        block.drain(range);
+    }
+    let uid = new_uid(Utc::now());
+    let added: Vec<String> = missing
+        .iter()
+        .enumerate()
+        .flat_map(|(n, before)| alarm::lines(*before, summary, &format!("{uid}-alarm{n}")))
+        .map(|l| format!("\u{1}{l}"))
+        .collect();
+    let end = block.len().saturating_sub(1);
+    block.splice(end..end, added);
 }
 
 /// True when the draft's times, as the editor shows them, are the occurrence's own.
@@ -394,6 +598,11 @@ fn series_draft(master: &Event, occ: &Event, d: &Draft) -> Draft {
         start.date().and_time(NaiveTime::MIN)
     } else {
         start
+    };
+    // A changed day that only moves keeps its own length to itself.
+    let span = match d.all_day == occ.all_day && span == occ.duration {
+        true if master.all_day == d.all_day => master.duration,
+        _ => span,
     };
     Draft {
         start,
@@ -452,12 +661,13 @@ pub(crate) fn line_shift(shift: Duration, retype: bool, days: Duration) -> Durat
 pub(crate) fn follow_line(
     line: &str,
     by: Duration,
+    tz: Tz,
     retyped: Option<(bool, Tz, NaiveTime)>,
 ) -> String {
     let moved = if by.is_zero() {
         line.to_string()
     } else {
-        shifted_line(line, by)
+        shifted_line(line, by, tz)
     };
     match retyped {
         Some((all_day, tz, time)) => retyped_line(&moved, all_day, tz, time),
@@ -688,14 +898,15 @@ pub(crate) fn pick<'a>(blocks: &'a [Vec<String>], rid: Option<&str>) -> Option<&
         .or(series)
 }
 
-/// A date or date-time property line with its value moved by `by`; the parameters stay as they were.
-pub(crate) fn shifted_line(line: &str, by: Duration) -> String {
+/// A date or date-time property line with its value moved by `by`; the parameters stay as they were. One in
+/// UTC keeps its time of day in `tz`, the series' zone, on both sides of a clock change.
+pub(crate) fn shifted_line(line: &str, by: Duration, tz: Tz) -> String {
     let Some((name, params, value)) = split_line(line) else {
         return line.to_string();
     };
     let moved: Vec<String> = value
         .split(',')
-        .map(|v| shifted_value(v.trim(), by))
+        .map(|v| shifted_value(v.trim(), by, tz))
         .collect();
     let mut out = name;
     for (k, v) in params {
@@ -706,7 +917,7 @@ pub(crate) fn shifted_line(line: &str, by: Duration) -> String {
     out
 }
 
-fn shifted_value(v: &str, by: Duration) -> String {
+fn shifted_value(v: &str, by: Duration, tz: Tz) -> String {
     if v.len() == 8 {
         return NaiveDate::parse_from_str(v, "%Y%m%d")
             .map(|d| {
@@ -716,13 +927,18 @@ fn shifted_value(v: &str, by: Duration) -> String {
             })
             .unwrap_or_else(|_| v.to_string());
     }
-    let (body, z) = match v.strip_suffix(['Z', 'z']) {
-        Some(b) => (b, "Z"),
-        None => (v, ""),
+    let (body, utc) = match v.strip_suffix(['Z', 'z']) {
+        Some(body) => (body, true),
+        None => (v, false),
     };
-    NaiveDateTime::parse_from_str(body, "%Y%m%dT%H%M%S")
-        .map(|t| format!("{}{z}", (t + by).format("%Y%m%dT%H%M%S")))
-        .unwrap_or_else(|_| v.to_string())
+    let Ok(at) = NaiveDateTime::parse_from_str(body, "%Y%m%dT%H%M%S") else {
+        return v.to_string();
+    };
+    if utc {
+        let wall = in_zone(Tz::UTC, at, tz) + by;
+        return when_value(Tz::UTC, in_zone(tz, wall, Tz::UTC), false);
+    }
+    (at + by).format("%Y%m%dT%H%M%S").to_string()
 }
 
 /// A date-time value without separators or a trailing Z, to compare RECURRENCE-IDs.
@@ -809,6 +1025,7 @@ mod tests {
             end: dt("2027-03-12 13:30"),
             zone: New_York,
             repeat: Repeat::Never,
+            alarms: None,
         }
     }
 
@@ -885,6 +1102,7 @@ mod tests {
         let d = Draft {
             summary: "Renamed".into(),
             repeat: Repeat::from_rrule(occ.series_rule.as_deref().or(occ.rrule.as_deref())),
+            alarms: None,
             ..same_draft(&occ)
         };
         let out = edit_all(&stored, &occ, &d).component;
@@ -956,7 +1174,7 @@ mod tests {
         assert_eq!(e.start, dt("2027-03-12 12:00"));
         assert_eq!(e.duration, Duration::minutes(90));
         assert_eq!(e.attendees.len(), 1);
-        assert_eq!(e.alarms, vec![Duration::minutes(15)]);
+        assert_eq!(alarm::editable(&e.alarms), [Duration::minutes(15)]);
         // The alarm's own SUMMARY is untouched and the old event SUMMARY is gone.
         assert_eq!(out.matches("SUMMARY:").count(), 2, "{out}");
         assert!(!out.contains("SUMMARY:Old"));
@@ -1224,6 +1442,7 @@ mod tests {
             end,
             zone: occ.tz,
             repeat: Repeat::Unchanged,
+            alarms: None,
         }
     }
 
@@ -1580,3 +1799,8 @@ mod tests {
         NaiveDate::from_ymd_opt(y, m, d).unwrap()
     }
 }
+
+#[cfg(test)]
+mod field_tests;
+#[cfg(test)]
+mod rule_tests;

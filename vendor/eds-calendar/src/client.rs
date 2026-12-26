@@ -4,6 +4,7 @@
 //! one) and closed again.
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -12,13 +13,17 @@ use zbus::blocking::{Connection, Proxy, connection};
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 
+use crate::check::Check;
+use crate::held::etag;
 use crate::ical::{self, Event, Reply};
 use crate::invite;
+use crate::kept::{lost_fields, partly_kept};
+use crate::past::{Past, Trail};
 use crate::recur;
+use crate::series::{Change, Failed, Saved};
 use crate::source::{self, Kind, RawSource, Source};
-use crate::split;
 use crate::todo::{self, RawTodo, TaskRead};
-use crate::write::{self, Draft, Edit, Scope};
+use crate::write::{self, Draft};
 
 pub(crate) const SOURCES_NAME: &str = "org.gnome.evolution.dataserver.Sources5";
 const SOURCES_PATH: &str = "/org/gnome/evolution/dataserver/SourceManager";
@@ -54,7 +59,7 @@ pub(crate) fn code(e: zbus::Error) -> Error {
 }
 
 /// An error code that says which step of a write failed.
-fn step(what: &str, e: zbus::Error) -> Error {
+pub(crate) fn step(what: &str, e: zbus::Error) -> Error {
     Error(format!("{what}: {}", code(e)))
 }
 
@@ -74,6 +79,8 @@ pub struct CalendarRead {
 
 pub struct Client {
     conn: Connection,
+    /// By source and UID.
+    past: Mutex<HashMap<(String, String), Past>>,
 }
 
 fn proxy<'a>(
@@ -121,7 +128,21 @@ impl Client {
             None => connection::Builder::session().map_err(code)?,
         };
         let conn = builder.method_timeout(call_timeout).build().map_err(code)?;
-        Ok(Client { conn })
+        Ok(Client {
+            conn,
+            past: Mutex::default(),
+        })
+    }
+
+    /// A trail for a change of the event `uid`, which knows the states that earlier changes from here replaced.
+    pub(crate) fn trail(&self, source: &Source, uid: &str) -> Trail {
+        let mut all = self.past.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|_, past| !past.is_idle());
+        let past = all.entry((source.uid.clone(), uid.to_string()));
+        Trail {
+            past: past.or_default().clone(),
+            ..Default::default()
+        }
     }
 
     /// The registry's sources as key files.
@@ -188,7 +209,7 @@ impl Client {
     }
 
     /// Runs `f` on the opened calendar of `source`, then closes it.
-    fn with_calendar<T>(
+    pub(crate) fn with_calendar<T>(
         &self,
         source: &Source,
         f: impl FnOnce(&Proxy<'_>) -> Result<T, Error>,
@@ -284,7 +305,7 @@ impl Client {
     }
 
     /// Like `with_calendar`, but fails with `read-only` for a calendar EDS says cannot be changed.
-    fn with_writable_calendar<T>(
+    pub(crate) fn with_writable_calendar<T>(
         &self,
         source: &Source,
         f: impl FnOnce(&Proxy<'_>) -> Result<T, Error>,
@@ -297,7 +318,8 @@ impl Client {
         })
     }
 
-    /// Adds an event to `source`; returns its UID.
+    /// Adds an event to `source`; returns its UID. Fails with `partly-kept` ([`Error::not_kept_fields`]) when it is
+    /// there but for something that its server left out.
     pub fn create_event(&self, source: &Source, draft: &Draft) -> Result<String, Error> {
         let now = Utc::now();
         let uid = write::new_uid(now);
@@ -309,85 +331,19 @@ impl Client {
     /// a [`Draft`] does not carry, such as alarms.
     pub fn create_event_text(&self, source: &Source, component: &str) -> Result<(), Error> {
         self.with_writable_calendar(source, |cal| {
-            let _: Vec<String> = cal
+            let uids: Vec<String> = cal
                 .call("CreateObjects", &(vec![component.to_string()], 0u32))
                 .map_err(code)?;
-            Ok(())
-        })
-    }
-
-    /// Changes `occurrence` (an event read from `source`) to `draft`, for one occurrence, the series, or
-    /// the occurrence and every later one (the series is split there; see [`crate::split`]).
-    pub fn modify_event(
-        &self,
-        source: &Source,
-        occurrence: &Event,
-        scope: Scope,
-        draft: &Draft,
-    ) -> Result<(), Error> {
-        self.with_writable_calendar(source, |cal| {
-            if scope == Scope::Following {
-                return modify_following(cal, occurrence, draft).map(drop);
-            }
-            modify_in(cal, occurrence, scope, draft)
-        })
-    }
-
-    /// Changes like [`Client::modify_event`] and returns what [`Client::restore_event`] needs to undo it;
-    /// None when the changed event could not be read back.
-    pub fn modify_event_saving(
-        &self,
-        source: &Source,
-        occurrence: &Event,
-        scope: Scope,
-        draft: &Draft,
-    ) -> Result<Option<Saved>, Error> {
-        let mut saved = self.snapshot_event(source, &occurrence.uid)?;
-        let added = self.with_writable_calendar(source, |cal| {
-            if scope == Scope::Following {
-                return modify_following(cal, occurrence, draft);
-            }
-            modify_in(cal, occurrence, scope, draft).map(|()| None)
-        })?;
-        let read = |uid: &str| self.snapshot_event(source, uid).map(|s| s.components);
-        let Ok(after) = read(&occurrence.uid) else {
-            return Ok(None);
-        };
-        let added = match added {
-            Some(uid) => match read(&uid) {
-                Ok(components) => Some((uid, components)),
-                Err(_) => return Ok(None),
-            },
-            None => None,
-        };
-        saved.modified = Some(Modified { after, added });
-        Ok(Some(saved))
-    }
-
-    /// Removes `occurrence`, its whole series, or it and every later occurrence.
-    pub fn remove_event(
-        &self,
-        source: &Source,
-        occurrence: &Event,
-        scope: Scope,
-    ) -> Result<(), Error> {
-        self.with_writable_calendar(source, |cal| {
-            if scope == Scope::Following {
-                return remove_following(cal, occurrence);
-            }
-            let rid = write::rid_of(occurrence);
-            let ask = if scope == Scope::This {
-                rid.clone()
-            } else {
-                String::new()
+            // EDS has read it from a server that did not say it stored what it was sent.
+            let held = uids.first().map(|uid| stored_components(cal, uid));
+            let Some(Ok(held)) = held else {
+                return Ok(());
             };
-            let kind = scope.mod_type(!rid.is_empty());
-            cal.call_method(
-                "RemoveObjects",
-                &(vec![(occurrence.uid.clone(), ask)], kind, 0u32),
-            )
-            .map_err(code)?;
-            Ok(())
+            let lost = match etag(&held.components) {
+                Some(_) => lost_fields(&[], &[component.to_string()], &[], &held.components),
+                None => Vec::new(),
+            };
+            partly_kept(&lost).map_or(Ok(()), Err)
         })
     }
 
@@ -400,18 +356,22 @@ impl Client {
         me: &str,
         answer: Reply,
     ) -> Result<(), Error> {
-        self.with_writable_calendar(source, |cal| {
-            let stored = stored_components(cal, uid)?;
-            let changed = invite::with_answer(&stored.components.join("\r\n"), me, answer);
-            if changed.is_empty() {
-                return Err(Error("not-invited".into()));
-            }
-            for (is_instance, text) in changed {
-                let kind = if is_instance { "this" } else { "all" };
-                cal.call_method("ModifyObjects", &(vec![text], kind, 0u32))
-                    .map_err(|e| step("answer", e))?;
-            }
-            Ok(())
+        let check = self.begin_answer(source, uid, me, answer);
+        check.and_then(|c| self.wait_for(c)).map_err(|f| f.error)
+    }
+
+    /// Answers like [`Client::answer_event`], and leaves the look at the server to the caller; see [`Client::look`].
+    pub(crate) fn begin_answer(
+        &self,
+        source: &Source,
+        uid: &str,
+        me: &str,
+        answer: Reply,
+    ) -> Result<Option<Check>, Failed> {
+        self.begin_change(source, uid, |stored| {
+            let wanted = invite::answered_all(stored, me, answer);
+            let wanted = wanted.ok_or_else(|| Error("not-invited".into()))?;
+            Ok(Change::told(wanted))
         })
     }
 
@@ -424,17 +384,30 @@ impl Client {
         me: &str,
         guests: &[String],
     ) -> Result<(), Error> {
+        let check = self.begin_guests(source, uid, me, guests);
+        check.and_then(|c| self.wait_for(c)).map_err(|f| f.error)
+    }
+
+    /// Sets the guests like [`Client::set_guests`], and leaves the look at the server to the caller; see
+    /// [`Client::look`].
+    pub(crate) fn begin_guests(
+        &self,
+        source: &Source,
+        uid: &str,
+        me: &str,
+        guests: &[String],
+    ) -> Result<Option<Check>, Failed> {
         check_addresses(me, guests)?;
-        self.with_writable_calendar(source, |cal| {
-            let stored = stored_components(cal, uid)?;
-            let series = write::component_texts(&stored.components.join("\r\n"))
-                .into_iter()
-                .find(|(is_instance, _)| !is_instance)
-                .and_then(|(_, text)| invite::with_guests(&text, me, guests))
-                .ok_or_else(|| Error("no-component".into()))?;
-            cal.call_method("ModifyObjects", &(vec![series], "all", 0u32))
-                .map_err(|e| step("invite", e))?;
-            Ok(())
+        self.begin_change(source, uid, |stored| {
+            let mut wanted = write::component_texts(&stored.join("\r\n"));
+            let series = wanted.iter_mut().find(|(is_day, _)| !is_day);
+            let invited = series.and_then(|(_, text)| {
+                *text = invite::with_guests(text, me, guests)?;
+                Some(())
+            });
+            invited.ok_or_else(|| Error("no-component".into()))?;
+            let wanted = wanted.into_iter().map(|(_, text)| text).collect();
+            Ok(Change::told(wanted))
         })
     }
 
@@ -469,95 +442,6 @@ impl Client {
         self.with_calendar(source, |cal| stored_components(cal, uid))
     }
 
-    /// Removes like [`Client::remove_event`] and returns what [`Client::restore_event`] needs to undo it.
-    pub fn remove_event_saving(
-        &self,
-        source: &Source,
-        occurrence: &Event,
-        scope: Scope,
-    ) -> Result<Saved, Error> {
-        let mut saved = self.snapshot_event(source, &occurrence.uid)?;
-        self.remove_event(source, occurrence, scope)?;
-        // Without it a following-removal cannot be undone, which `restore_event` reports.
-        let after = self
-            .snapshot_event(source, &occurrence.uid)
-            .map(|a| a.components)
-            .unwrap_or_default();
-        saved.removed = Some(Removed {
-            scope,
-            rid: write::rid_of(occurrence),
-            after,
-        });
-        Ok(saved)
-    }
-
-    /// Undoes a change made by [`Client::modify_event_saving`], or a removal made by
-    /// [`Client::remove_event_saving`].
-    ///
-    /// A change is undone only when the calendar still holds what the change left, else the restore fails
-    /// with `changed`. A removal is undone by touching only what it changed:
-    /// - one occurrence: its skipped day is taken out of the series, and its moved instance comes back;
-    /// - a whole event: it is created again, when nothing is stored under its UID;
-    /// - an occurrence and every later one: the series and its later moved instances come back, when
-    ///   the calendar still holds what the removal left.
-    ///
-    /// Anything else stored under the UID since, such as an edit of another occurrence, stays; when the
-    /// calendar differs from what the removal left, the restore fails with `changed` or `exists`.
-    pub fn restore_event(&self, source: &Source, saved: &Saved) -> Result<(), Error> {
-        let uid = saved.uid().ok_or_else(|| Error("no-component".into()))?;
-        self.with_writable_calendar(source, |cal| {
-            let now = stored_components(cal, &uid)?;
-            if let Some(modified) = &saved.modified {
-                return restore_modified(cal, &uid, saved, modified, &now);
-            }
-            let removed = saved.removed.as_ref();
-            if now.components.is_empty() {
-                // The removal left something, so what is missing was deleted since.
-                if removed.is_some_and(|r| !r.after.is_empty()) {
-                    return Err(Error("changed".into()));
-                }
-                return add_components(cal, saved);
-            }
-            match removed {
-                Some(r) if r.scope == Scope::This && !r.rid.is_empty() => {
-                    restore_occurrence(cal, saved, r, &now)
-                }
-                Some(r) if r.scope == Scope::Following && same_texts(&now, &r.after) => {
-                    restore_following(cal, saved, &now)
-                }
-                _ if same_texts(&now, saved) => Ok(()),
-                Some(_) => Err(Error("changed".into())),
-                None => Err(Error("exists".into())),
-            }
-        })
-    }
-
-    /// Moves the event with `uid` (all of a series, moved instances included) from one calendar to another
-    /// as it is stored, so its UID, people, alerts and extension properties stay. The copy is made first; if the
-    /// original cannot be removed the copy is removed again.
-    pub fn move_event(&self, from: &Source, to: &Source, uid: &str) -> Result<(), Error> {
-        let saved = self.with_writable_calendar(from, |cal| stored_components(cal, uid))?;
-        if saved.components.is_empty() {
-            return Err(Error("not-found".into()));
-        }
-        self.with_writable_calendar(to, |cal| {
-            if !stored_components(cal, uid)?.components.is_empty() {
-                return Err(Error("exists".into()));
-            }
-            add_components(cal, &saved)
-        })?;
-        let removed = self.with_writable_calendar(from, |cal| remove_uid(cal, uid));
-        if let Err(e) = removed {
-            // The copy goes again; when that fails too the event is in both calendars.
-            let undone = self.with_writable_calendar(to, |cal| remove_uid(cal, uid));
-            return Err(match undone {
-                Ok(()) => e,
-                Err(_) => Error(format!("{e}; copy-left")),
-            });
-        }
-        Ok(())
-    }
-
     /// The events of one calendar that overlap [from, to). `zone` is the zone for times written
     /// without one.
     pub fn read_calendar(
@@ -566,6 +450,18 @@ impl Client {
         zone: Tz,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
+    ) -> Result<CalendarRead, Error> {
+        self.read_calendar_with(source, zone, (from, to), &[])
+    }
+
+    /// Reads like [`Client::read_calendar`], with the events of `instead`, a UID and components each, in place of
+    /// what is stored of them.
+    pub(crate) fn read_calendar_with(
+        &self,
+        source: &Source,
+        zone: Tz,
+        (from, to): (DateTime<Utc>, DateTime<Utc>),
+        instead: &[(String, Vec<String>)],
     ) -> Result<CalendarRead, Error> {
         if source.kind != Kind::Calendar {
             return Err(Error("not-a-calendar".into()));
@@ -620,6 +516,9 @@ impl Client {
         });
         let _ = cal.call_method("Close", &());
         result?;
+        raw.retain(|e| !instead.iter().any(|(uid, _)| *uid == e.uid));
+        let texts = instead.iter().flat_map(|(_, texts)| texts);
+        raw.extend(texts.flat_map(|t| ical::parse_events(t, zone)));
         let mut events = recur::expand(&raw, from, to);
         for e in &mut events {
             e.source = source.uid.clone();
@@ -630,43 +529,6 @@ impl Client {
             address,
             sends_invitations,
         })
-    }
-}
-
-/// What an event is stored as, to put it back later.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Saved {
-    /// The texts EDS returned for the UID.
-    pub components: Vec<String>,
-    /// How it was removed, when it was: set by [`Client::remove_event_saving`].
-    pub removed: Option<Removed>,
-    /// What it was changed to, when it was: set by [`Client::modify_event_saving`].
-    pub modified: Option<Modified>,
-}
-
-/// A change, as [`Client::restore_event`] needs to undo it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Modified {
-    /// What the calendar held under the UID right after the change.
-    pub after: Vec<String>,
-    /// The series a "this and following" change added, with its UID.
-    pub added: Option<(String, Vec<String>)>,
-}
-
-/// A removal, as [`Client::restore_event`] needs to undo it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Removed {
-    pub scope: Scope,
-    /// The occurrence's identifier (see [`write::rid_of`]); empty for an event that does not repeat.
-    pub rid: String,
-    /// What the calendar held under the UID right after the removal.
-    pub after: Vec<String>,
-}
-
-impl Saved {
-    /// The UID of the stored event.
-    pub fn uid(&self) -> Option<String> {
-        write::event_uid(&self.components.join("\r\n"))
     }
 }
 
@@ -685,314 +547,14 @@ fn uid_query(uid: &str) -> String {
     format!("(uid? \"{}\")", sexp_text(uid))
 }
 
-fn stored_components(cal: &Proxy<'_>, uid: &str) -> Result<Saved, Error> {
+pub(crate) fn stored_components(cal: &Proxy<'_>, uid: &str) -> Result<Saved, Error> {
     let components: Vec<String> = cal
         .call("GetObjectList", &(uid_query(uid),))
         .map_err(code)?;
     Ok(Saved {
         components,
-        removed: None,
-        modified: None,
+        ..Default::default()
     })
-}
-
-/// True when both hold the same component texts, in any order, not counting the lines EDS stamps on
-/// every write (DTSTAMP, CREATED, LAST-MODIFIED, the CalDAV entity tag).
-fn same_texts(now: &Saved, other: &impl AsTexts) -> bool {
-    let norm = |v: &[String]| {
-        let mut v: Vec<String> = v
-            .iter()
-            .map(|t| {
-                t.lines()
-                    .map(str::trim)
-                    .filter(|l| {
-                        ![
-                            "DTSTAMP:",
-                            "CREATED:",
-                            "LAST-MODIFIED:",
-                            "X-EVOLUTION-CALDAV-ETAG:",
-                        ]
-                        .iter()
-                        .any(|n| l.starts_with(n))
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .collect();
-        v.sort();
-        v
-    };
-    norm(&now.components) == norm(other.texts())
-}
-
-trait AsTexts {
-    fn texts(&self) -> &[String];
-}
-
-impl AsTexts for Saved {
-    fn texts(&self) -> &[String] {
-        &self.components
-    }
-}
-
-impl AsTexts for Vec<String> {
-    fn texts(&self) -> &[String] {
-        self
-    }
-}
-
-/// The RECURRENCE-ID values (as digits) of the moved instances in `texts`.
-fn instance_ids(texts: &[String]) -> Vec<String> {
-    write::blocks_of(&texts.join("\r\n"))
-        .iter()
-        .filter_map(|b| write::recurrence_digits(b))
-        .collect()
-}
-
-/// Gives back one removed occurrence: its skipped day leaves the series, and its moved instance, when it
-/// had one, is created again.
-fn restore_occurrence(
-    cal: &Proxy<'_>,
-    saved: &Saved,
-    removed: &Removed,
-    now: &Saved,
-) -> Result<(), Error> {
-    let stored = now.components.join("\r\n");
-    if let Some(series) = split::without_exdate(&stored, &removed.rid) {
-        cal.call_method("ModifyObjects", &(vec![series], "all", 0u32))
-            .map_err(|e| step("restore", e))?;
-    }
-    let wanted = write::digits(&removed.rid);
-    let here = instance_ids(&now.components);
-    for (is_instance, text) in write::component_texts(&saved.components.join("\r\n")) {
-        let id = write::recurrence_digits(&write::blocks_of(&text)[0]);
-        if is_instance && id.as_deref() == Some(wanted.as_str()) && !here.contains(&wanted) {
-            cal.call_method("ModifyObjects", &(vec![text], "this", 0u32))
-                .map_err(|e| step("add-moved", e))?;
-        }
-    }
-    Ok(())
-}
-
-/// Gives back a series that was cut, with the moved instances the cut took away.
-fn restore_following(cal: &Proxy<'_>, saved: &Saved, now: &Saved) -> Result<(), Error> {
-    let here = instance_ids(&now.components);
-    let blocks = write::component_texts(&saved.components.join("\r\n"));
-    let Some((_, series)) = blocks.iter().find(|(rid, _)| !*rid) else {
-        return Err(Error("no-component".into()));
-    };
-    cal.call_method("ModifyObjects", &(vec![series.clone()], "all", 0u32))
-        .map_err(|e| step("restore", e))?;
-    for (is_instance, text) in &blocks {
-        let id = write::recurrence_digits(&write::blocks_of(text)[0]);
-        if *is_instance && id.is_some_and(|i| !here.contains(&i)) {
-            cal.call_method("ModifyObjects", &(vec![text.clone()], "this", 0u32))
-                .map_err(|e| step("add-moved", e))?;
-        }
-    }
-    Ok(())
-}
-
-/// Puts a changed event back as `saved` holds it, when the calendar still holds what the change left.
-fn restore_modified(
-    cal: &Proxy<'_>,
-    uid: &str,
-    saved: &Saved,
-    modified: &Modified,
-    now: &Saved,
-) -> Result<(), Error> {
-    if !same_texts(now, &modified.after) {
-        return Err(Error("changed".into()));
-    }
-    if let Some((added, texts)) = &modified.added
-        && !same_texts(&stored_components(cal, added)?, texts)
-    {
-        return Err(Error("changed".into()));
-    }
-    let old = write::component_texts(&saved.components.join("\r\n"));
-    let rid_of = |text: &str| write::recurrence_value(&write::blocks_of(text)[0]);
-    let kept: Vec<String> = old
-        .iter()
-        .filter_map(|(_, t)| rid_of(t).map(|r| write::digits(&r)))
-        .collect();
-    // Instances the change added go first: removing one can leave a skipped day on the series,
-    // which writing the series afterwards takes away again.
-    let extra: Vec<String> = write::component_texts(&now.components.join("\r\n"))
-        .iter()
-        .filter_map(|(_, t)| rid_of(t))
-        .filter(|r| !kept.contains(&write::digits(r)))
-        .collect();
-    remove_instances(cal, uid, extra)?;
-    for (is_instance, text) in &old {
-        if !is_instance {
-            cal.call_method("ModifyObjects", &(vec![text.clone()], "all", 0u32))
-                .map_err(|e| step("restore", e))?;
-        }
-    }
-    for (is_instance, text) in &old {
-        if *is_instance {
-            cal.call_method("ModifyObjects", &(vec![text.clone()], "this", 0u32))
-                .map_err(|e| step("add-moved", e))?;
-        }
-    }
-    if let Some((added, _)) = &modified.added {
-        remove_uid(cal, added)?;
-    }
-    Ok(())
-}
-
-fn remove_uid(cal: &Proxy<'_>, uid: &str) -> Result<(), Error> {
-    cal.call_method(
-        "RemoveObjects",
-        &(vec![(uid.to_string(), String::new())], "all", 0u32),
-    )
-    .map_err(|e| step("remove", e))?;
-    Ok(())
-}
-
-/// Creates the series (or single event) of `saved`, then each moved instance of it.
-fn add_components(cal: &Proxy<'_>, saved: &Saved) -> Result<(), Error> {
-    let blocks = write::component_texts(&saved.components.join("\r\n"));
-    let (series, instances): (Vec<_>, Vec<_>) = blocks.into_iter().partition(|(rid, _)| !*rid);
-    let Some((_, series)) = series.into_iter().next() else {
-        return Err(Error("no-component".into()));
-    };
-    let _: Vec<String> = cal
-        .call("CreateObjects", &(vec![series], 0u32))
-        .map_err(|e| step("create", e))?;
-    for (_, text) in instances {
-        cal.call_method("ModifyObjects", &(vec![text], "this", 0u32))
-            .map_err(|e| step("add-moved", e))?;
-    }
-    Ok(())
-}
-
-/// The edit of one occurrence or the series, written in place.
-fn modify_in(
-    cal: &Proxy<'_>,
-    occurrence: &Event,
-    scope: Scope,
-    draft: &Draft,
-) -> Result<(), Error> {
-    let stored = stored_components(cal, &occurrence.uid)?;
-    let patched = write::patched(
-        &stored.components.join("\r\n"),
-        &Edit {
-            occurrence,
-            scope,
-            draft,
-        },
-    )
-    .ok_or_else(|| Error("no-component".into()))?;
-    let rid = write::rid_of(occurrence);
-    let kind = scope.mod_type(!rid.is_empty());
-    cal.call_method("ModifyObjects", &(vec![patched.component], kind, 0u32))
-        .map_err(|e| step("modify", e))?;
-    for (old_rid, component) in patched.detached {
-        let was = stored_instance(&stored, &old_rid);
-        cal.call_method(
-            "RemoveObjects",
-            &(
-                vec![(occurrence.uid.clone(), old_rid.clone())],
-                "only-this",
-                0u32,
-            ),
-        )
-        .map_err(|e| step("remove-moved", e))?;
-        if let Err(e) = cal.call_method("ModifyObjects", &(vec![component], "this", 0u32)) {
-            // The instance is gone: put it back as it was.
-            if let Some(text) = was {
-                let _ = cal.call_method("ModifyObjects", &(vec![text], "this", 0u32));
-            }
-            return Err(step("add-moved", e));
-        }
-    }
-    remove_instances(cal, &occurrence.uid, patched.dropped)
-}
-
-/// The stored text of the moved instance whose RECURRENCE-ID is `rid`.
-fn stored_instance(stored: &Saved, rid: &str) -> Option<String> {
-    let wanted = write::digits(rid);
-    write::component_texts(&stored.components.join("\r\n"))
-        .into_iter()
-        .find(|(_, text)| {
-            write::recurrence_digits(&write::blocks_of(text)[0]).as_deref() == Some(wanted.as_str())
-        })
-        .map(|(_, text)| text)
-}
-
-fn remove_instances(cal: &Proxy<'_>, uid: &str, rids: Vec<String>) -> Result<(), Error> {
-    for rid in rids {
-        cal.call_method(
-            "RemoveObjects",
-            &(vec![(uid.to_string(), rid)], "only-this", 0u32),
-        )
-        .map_err(|e| step("remove-moved", e))?;
-    }
-    Ok(())
-}
-
-/// "This and following": the new series is created first, so a failure leaves the old one as it was; if the old
-/// one cannot be cut the new one is removed again. Returns the new series' UID, or None when the change
-/// reached the whole series.
-fn modify_following(
-    cal: &Proxy<'_>,
-    occurrence: &Event,
-    draft: &Draft,
-) -> Result<Option<String>, Error> {
-    let stored = stored_components(cal, &occurrence.uid)?;
-    let now = Utc::now();
-    let new_uid = write::new_uid(now);
-    let split = split::split(
-        &stored.components.join("\r\n"),
-        occurrence,
-        draft,
-        &new_uid,
-        now,
-    )
-    .map_err(|c| Error(c.into()))?;
-    let Some(split) = split else {
-        return modify_in(cal, occurrence, Scope::All, draft).map(|()| None);
-    };
-    let _: Vec<String> = cal
-        .call("CreateObjects", &(vec![split.new_series], 0u32))
-        .map_err(|e| step("create-new", e))?;
-    let cut = cal
-        .call_method("ModifyObjects", &(vec![split.cut.old], "all", 0u32))
-        .map_err(|e| step("cut-old", e));
-    if let Err(e) = cut {
-        let _ = remove_uid(cal, &new_uid);
-        return Err(e);
-    }
-    for text in split.moved {
-        if let Err(e) = cal.call_method("ModifyObjects", &(vec![text], "this", 0u32)) {
-            // The old series was cut already: make it whole again and drop the new one, so the moved
-            // instances after the cut do not show next to a second series.
-            let original = write::component_texts(&stored.components.join("\r\n"))
-                .into_iter()
-                .find(|(is_instance, _)| !is_instance)
-                .map(|(_, text)| text);
-            if let Some(text) = original {
-                let _ = cal.call_method("ModifyObjects", &(vec![text], "all", 0u32));
-            }
-            let _ = remove_uid(cal, &new_uid);
-            return Err(step("add-moved", e));
-        }
-    }
-    remove_instances(cal, &occurrence.uid, split.cut.gone)?;
-    Ok(Some(new_uid))
-}
-
-fn remove_following(cal: &Proxy<'_>, occurrence: &Event) -> Result<(), Error> {
-    let stored = stored_components(cal, &occurrence.uid)?;
-    let cut = split::truncate(&stored.components.join("\r\n"), occurrence)
-        .map_err(|c| Error(c.into()))?;
-    let Some(cut) = cut else {
-        return remove_uid(cal, &occurrence.uid);
-    };
-    cal.call_method("ModifyObjects", &(vec![cut.old], "all", 0u32))
-        .map_err(|e| step("cut-old", e))?;
-    remove_instances(cal, &occurrence.uid, cut.gone)
 }
 
 /// Text for a string inside a query: backslash and quote escaped.
@@ -1018,20 +580,5 @@ mod tests {
     fn a_time_range_is_written_as_utc_make_time() {
         let t = Utc.with_ymd_and_hms(2027, 3, 7, 5, 0, 9).unwrap();
         assert_eq!(sexp_time(t), "(make-time \"20270307T050009Z\")");
-    }
-
-    #[test]
-    fn a_moved_instance_is_found_by_its_recurrence_id_whatever_its_form() {
-        let stored = Saved {
-            components: vec![
-                "BEGIN:VEVENT\r\nUID:s\r\nDTSTART:20270301T090000Z\r\nRRULE:FREQ=DAILY\r\nEND:VEVENT\r\n".into(),
-                "BEGIN:VEVENT\r\nUID:s\r\nRECURRENCE-ID;TZID=America/New_York:20270304T090000\r\nSUMMARY:Moved\r\nEND:VEVENT\r\n".into(),
-            ],
-            removed: None,
-            modified: None,
-        };
-        let text = stored_instance(&stored, "20270304T090000").unwrap();
-        assert!(text.contains("SUMMARY:Moved\r\n"));
-        assert_eq!(stored_instance(&stored, "20270305T090000"), None);
     }
 }

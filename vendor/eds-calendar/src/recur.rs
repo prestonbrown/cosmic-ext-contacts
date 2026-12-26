@@ -265,6 +265,115 @@ fn starts(ev: &Event, rule: &Rule, stop: NaiveDateTime) -> Vec<NaiveDateTime> {
     out
 }
 
+/// A bare series for rule arithmetic: `rule` from `start` in `tz`.
+fn series(rule: &str, start: NaiveDateTime, tz: Tz, all_day: bool) -> Event {
+    Event {
+        source: String::new(),
+        uid: String::new(),
+        summary: String::new(),
+        location: String::new(),
+        description: String::new(),
+        all_day,
+        start,
+        tz,
+        duration: Duration::zero(),
+        rrule: Some(rule.to_string()),
+        series_rule: None,
+        exdates: Vec::new(),
+        rdates: Vec::new(),
+        recurrence_id: None,
+        recurrence_tz: None,
+        repeats: true,
+        status: Default::default(),
+        organizer: None,
+        attendees: Vec::new(),
+        alarms: Vec::new(),
+        conference: String::new(),
+    }
+}
+
+/// The starts a series of `rule` from `start` has. A rule that cannot be expanded counts every time as
+/// one of them.
+pub(crate) struct Ruled {
+    event: Event,
+    rule: Option<Rule>,
+    /// Starts the series has besides the rule's: its extra dates.
+    extra: Vec<NaiveDateTime>,
+}
+
+impl Ruled {
+    pub(crate) fn new(rule: &str, start: NaiveDateTime, tz: Tz, all_day: bool) -> Ruled {
+        let event = series(rule, start, tz, all_day);
+        let rule = parse_rule(rule, &event);
+        Ruled {
+            event,
+            rule,
+            extra: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with_extra(self, extra: Vec<NaiveDateTime>) -> Ruled {
+        Ruled { extra, ..self }
+    }
+
+    pub(crate) fn has(&self, at: NaiveDateTime) -> bool {
+        self.extra.contains(&at)
+            || self
+                .rule
+                .as_ref()
+                .is_none_or(|r| starts(&self.event, r, at).contains(&at))
+    }
+}
+
+/// The first start on or after `from`, at its time of day, of the series of `rule` that has a start at
+/// `anchor` in the same rhythm (every second week counts from the anchor's week). The anchor's day when
+/// there is none before it, or the rule cannot be expanded.
+pub(crate) fn first_in_rhythm(
+    rule: &str,
+    anchor: NaiveDateTime,
+    from: NaiveDateTime,
+    tz: Tz,
+    all_day: bool,
+) -> NaiveDateTime {
+    let fallback = anchor.date().and_time(from.time());
+    let mut event = series(rule, anchor, tz, all_day);
+    let Some(mut parsed) = parse_rule(rule, &event) else {
+        return fallback;
+    };
+    // The end does not move the days of the rhythm.
+    parsed.count = None;
+    parsed.until = None;
+    let day = anchor.date();
+    let interval = parsed.interval;
+    // A start long enough before `from`, whole periods back from the anchor.
+    let back = |k: i64| -> Option<NaiveDate> {
+        match parsed.freq {
+            Freq::Daily => Some(day - Duration::days(k * interval)),
+            Freq::Weekly => Some(day - Duration::weeks(k * interval)),
+            Freq::Monthly => {
+                let month = i64::from(day.year()) * 12 + i64::from(day.month0()) - k * interval;
+                let named = !parsed.by_day.is_empty() || !parsed.by_monthday.is_empty();
+                NaiveDate::from_ymd_opt(
+                    month.div_euclid(12) as i32,
+                    month.rem_euclid(12) as u32 + 1,
+                    if named { day.day().min(28) } else { day.day() },
+                )
+            }
+            Freq::Yearly => day.with_year(day.year() - (k * interval) as i32),
+        }
+    };
+    let Some(early) = (1..10_000).find_map(|k| back(k).filter(|d| *d < from.date())) else {
+        return fallback;
+    };
+    event.start = early.and_time(from.time());
+    let stop = day.and_time(from.time());
+    starts(&event, &parsed, stop)
+        .into_iter()
+        .skip(1)
+        .find(|t| t.date() >= from.date())
+        .unwrap_or(fallback)
+}
+
 fn overlaps(ev: &Event, from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
     let (s, e) = (ev.start_utc(), ev.end_utc());
     if e > s {

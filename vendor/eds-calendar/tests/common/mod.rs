@@ -1,6 +1,9 @@
 //! The private EDS every rig test starts (`tools/test-eds.sh`).
 #![allow(dead_code)]
 
+pub mod edits;
+pub mod gym;
+
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
@@ -41,6 +44,7 @@ pub fn draft(summary: &str, start: NaiveDateTime, end: NaiveDateTime) -> Draft {
         end,
         zone: New_York,
         repeat: Repeat::Never,
+        alarms: None,
     }
 }
 
@@ -79,6 +83,28 @@ pub struct Server {
     child: Child,
 }
 
+impl Server {
+    /// Starts it again where it listened, after it has ended.
+    pub fn again(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let port = std::fs::read_to_string(self.dir.join("port")).unwrap();
+        std::fs::remove_file(self.dir.join("port")).unwrap();
+        self.child = Command::new(caldav_script())
+            .args(["--port", port.trim()])
+            .arg(&self.dir)
+            .spawn()
+            .unwrap();
+        wait("port", || {
+            std::fs::read_to_string(self.dir.join("port")).ok()
+        });
+    }
+}
+
+fn caldav_script() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/fake-caldav.py")
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -102,8 +128,7 @@ pub fn caldav(rig: &Rig, name: &str, object: &str, options: &[&str]) -> (Server,
     let dir = rig.dir.join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(format!("{name}.ics")), object).unwrap();
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tools/fake-caldav.py");
-    let child = Command::new(script)
+    let child = Command::new(caldav_script())
         .args(options)
         .arg(&dir)
         .spawn()

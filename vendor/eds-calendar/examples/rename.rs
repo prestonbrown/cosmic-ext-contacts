@@ -42,6 +42,7 @@ fn main() {
                 end,
                 zone,
                 repeat: Repeat::Unchanged,
+                alarms: None,
             };
             client
                 .modify_event(&source, e, Scope::All, &draft)

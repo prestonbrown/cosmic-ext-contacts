@@ -8,11 +8,14 @@
 use chrono::{Duration, NaiveDateTime, Utc};
 use chrono_tz::Tz;
 
+use crate::alarm;
 use crate::ical::{Event, parse_events, to_utc, wall_time};
+use crate::recur;
 use crate::text::split_line;
 use crate::write::{
-    Draft, Repeat, blocks_of, description_line, follow_date, follow_line, follow_until, has_rid,
-    in_zone, line_shift, name_of, pick, plain, shifted_line, span_lines, text_line, top_level,
+    Draft, Repeat, alarms_of, blocks_of, description_line, follow_date, follow_line, follow_until,
+    has_rid, in_zone, line_shift, name_of, pick, plain, set_alarms, shifted_line, span_lines,
+    text_line, top_level,
 };
 
 /// True when the rule counts occurrences (`COUNT=`). Splitting such a series would need the number of
@@ -131,7 +134,7 @@ impl Parts {
 
     fn cut(&self) -> Cut {
         let until = series_until(&self.rule, self.cut, self.master.tz, self.master.all_day);
-        let old: Vec<String> = self
+        let mut old: Vec<String> = self
             .series()
             .iter()
             .filter_map(|l| {
@@ -147,6 +150,7 @@ impl Parts {
                 }
             })
             .collect();
+        crate::write::float_until(&mut old, self.master.tz);
         Cut {
             old: plain(&old),
             gone: self.later_instances().into_iter().map(|(r, _)| r).collect(),
@@ -154,9 +158,24 @@ impl Parts {
     }
 }
 
+/// The wall times in `tz` of the extra dates among `lines`.
+pub(crate) fn extra_dates<'a>(lines: impl Iterator<Item = &'a str>, tz: Tz) -> Vec<NaiveDateTime> {
+    let found = std::cell::RefCell::new(Vec::new());
+    for line in lines.filter(|l| name_of(l) == "RDATE") {
+        values_where(line, |value, params| {
+            found.borrow_mut().extend(wall_time(value, params, tz));
+            true
+        });
+    }
+    found.into_inner()
+}
+
 /// `line` (a property with comma separated values) with only the values `keep` accepts, given each value
 /// and the line's parameters; None when none is left.
-fn values_where(line: &str, keep: impl Fn(&str, &[(String, String)]) -> bool) -> Option<String> {
+pub(crate) fn values_where(
+    line: &str,
+    keep: impl Fn(&str, &[(String, String)]) -> bool,
+) -> Option<String> {
     let (name, params, value) = split_line(line)?;
     let kept: Vec<&str> = value
         .split(',')
@@ -173,6 +192,26 @@ fn values_where(line: &str, keep: impl Fn(&str, &[(String, String)]) -> bool) ->
     out.push(':');
     out.push_str(&kept.join(","));
     Some(out)
+}
+
+/// `component` (a series) with the day that starts at `slot`, the wall time in its zone, skipped. The date is
+/// written as the start of the series is: EDS writes one without a zone as UTC, or leaves the zone out.
+pub(crate) fn with_exdate(component: &str, slot: NaiveDateTime) -> Option<String> {
+    let mut block = blocks_of(component).into_iter().next()?;
+    let start = block
+        .iter()
+        .find(|l| top_level(l) && name_of(l) == "DTSTART")?;
+    let (_, params, value) = split_line(start)?;
+    let zone = params.iter().map(|(k, v)| format!(";{k}={v}"));
+    let zone: String = zone.collect();
+    let format = match (value.contains('T'), value.ends_with(['Z', 'z'])) {
+        (false, _) => "%Y%m%d",
+        (true, false) => "%Y%m%dT%H%M%S",
+        (true, true) => "%Y%m%dT%H%M%SZ",
+    };
+    let end = block.len() - 1;
+    block.insert(end, format!("EXDATE{zone}:{}", slot.format(format)));
+    Some(plain(&block))
 }
 
 /// `component` (a series) without the EXDATE value that skips the occurrence starting at `rid` (the
@@ -268,6 +307,26 @@ pub fn split(
     }
     add.extend(span_lines(draft, tz));
     let repeats = new_rule.is_some();
+    // The days a new rule has; exceptions for any other day go.
+    let ruled = new_rule.as_deref().filter(|_| rule_changed).map(|rule| {
+        let extra: Vec<String> = p
+            .series()
+            .iter()
+            .filter(|l| top_level(l) && name_of(l) == "RDATE")
+            .filter_map(|l| values_where(l, |v, params| p.at_or_after_cut(v, params)))
+            .map(|l| follow_line(&l, by, tz, retyped))
+            .collect();
+        recur::Ruled::new(rule, new_start, tz, draft.all_day)
+            .with_extra(extra_dates(extra.iter().map(String::as_str), tz))
+    });
+    let in_rule = |line: &str| {
+        let Some((_, params, value)) = split_line(line) else {
+            return true;
+        };
+        ruled
+            .as_ref()
+            .is_none_or(|r| wall_time(value, &params, tz).is_none_or(|t| r.has(t)))
+    };
     add.extend(new_rule.map(|r| format!("RRULE:{r}")));
     if repeats {
         for l in p
@@ -277,7 +336,17 @@ pub fn split(
         {
             add.extend(
                 values_where(l, |v, params| p.at_or_after_cut(v, params))
-                    .map(|l| follow_line(&l, by, retyped)),
+                    .map(|l| follow_line(&l, by, tz, retyped))
+                    .and_then(|l| {
+                        if name_of(&l) != "EXDATE" {
+                            return Some(l);
+                        }
+                        values_where(&l, |v, params| {
+                            ruled
+                                .as_ref()
+                                .is_none_or(|r| wall_time(v, params, tz).is_none_or(|t| r.has(t)))
+                        })
+                    }),
             );
         }
     }
@@ -287,12 +356,21 @@ pub fn split(
         .position(|l| !top_level(l))
         .unwrap_or(block.len() - 1);
     block.splice(at..at, add);
+    if let Some(wanted) = &draft.alarms {
+        set_alarms(&mut block, wanted, &draft.summary);
+    }
+    crate::write::float_until(&mut block, tz);
 
     let moved = if repeats {
         p.later_instances()
             .into_iter()
+            .filter(|(_, b)| {
+                b.iter()
+                    .find(|l| top_level(l) && name_of(l) == "RECURRENCE-ID")
+                    .is_none_or(|l| in_rule(&follow_line(l, by, tz, retyped)))
+            })
             .map(|(_, b)| {
-                let lines: Vec<String> = b
+                let mut lines: Vec<String> = b
                     .iter()
                     .map(|l| {
                         if !top_level(l) {
@@ -300,12 +378,17 @@ pub fn split(
                         }
                         match name_of(l).as_str() {
                             "UID" => format!("UID:{new_uid}"),
-                            "RECURRENCE-ID" => follow_line(l, by, retyped),
-                            "DTSTART" | "DTEND" => shifted_line(l, by),
+                            "RECURRENCE-ID" => follow_line(l, by, tz, retyped),
+                            "DTSTART" | "DTEND" => shifted_line(l, by, tz),
                             _ => l.clone(),
                         }
                     })
                     .collect();
+                if let Some(wanted) = &draft.alarms
+                    && alarms_of(b) == alarm::editable(&occ.alarms)
+                {
+                    set_alarms(&mut lines, wanted, &draft.summary);
+                }
                 plain(&lines)
             })
             .collect()
@@ -398,6 +481,21 @@ mod tests {
         assert!(!has_count("FREQ=WEEKLY;BYDAY=MO"));
     }
 
+    #[test]
+    fn a_floating_series_is_cut_at_a_floating_time() {
+        let stored = "BEGIN:VEVENT\r\nUID:s\r\nDTSTART:20270308T090000\r\nDTEND:20270308T100000\r\n\
+                      RRULE:FREQ=DAILY;UNTIL=20270319T130000Z\r\nEND:VEVENT\r\n";
+        let mut occurrence = parse_events(stored, New_York).remove(0);
+        occurrence.start = dt("2027-03-14 09:00");
+        let cut = truncate(stored, &occurrence).unwrap().unwrap();
+        assert!(
+            cut.old
+                .contains("\r\nRRULE:FREQ=DAILY;UNTIL=20270314T085959\r\n"),
+            "{}",
+            cut.old
+        );
+    }
+
     const SERIES: &str = "BEGIN:VEVENT\r\nUID:s@x\r\nSUMMARY:Planning\r\n\
 DTSTART;TZID=America/New_York:20270303T090000\r\nDTEND;TZID=America/New_York:20270303T093000\r\n\
 RRULE:FREQ=WEEKLY;BYDAY=WE\r\nEXDATE;TZID=America/New_York:20270310T090000,20270331T090000\r\n\
@@ -421,6 +519,7 @@ DTSTART;TZID=America/New_York:20270324T090000\r\nDTEND;TZID=America/New_York:202
             end: dt(end),
             zone: New_York,
             repeat: Repeat::Unchanged,
+            alarms: None,
         }
     }
 

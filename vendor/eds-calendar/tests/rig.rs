@@ -112,7 +112,10 @@ fn an_event_carries_its_people_link_alarm_and_notes() {
     assert_eq!(e.location, "Harbor Room");
     assert_eq!(e.description, "Agenda: Q2 roadmap, sidebar redesign.");
     assert_eq!(e.conference, "https://meet.example.test/qdr-4821");
-    assert_eq!(e.alarms, [chrono::Duration::minutes(15)]);
+    assert_eq!(
+        eds_calendar::alarm::editable(&e.alarms),
+        [chrono::Duration::minutes(15)]
+    );
     assert_eq!(e.status, Status::Confirmed);
     assert!(!e.repeats);
     let organizer = e.organizer.as_ref().unwrap();
@@ -410,7 +413,10 @@ fn editing_a_single_event_keeps_its_people_and_alarm() {
     assert_eq!(e.location, "Atrium");
     assert_eq!(e.description, "");
     assert_eq!(e.attendees.len(), 4);
-    assert_eq!(e.alarms, [chrono::Duration::minutes(15)]);
+    assert_eq!(
+        eds_calendar::alarm::editable(&e.alarms),
+        [chrono::Duration::minutes(15)]
+    );
     assert_eq!(e.conference, "https://meet.example.test/qdr-4821");
     assert!(after.iter().all(|e| e.summary != "Quarterly design review"));
 }

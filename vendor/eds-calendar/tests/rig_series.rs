@@ -146,3 +146,90 @@ RDATE;TZID=America/New_York:20270305T090000,20270309T090000\r\nEND:VEVENT\r\n";
     c.remove_event(&work, &shown[1], Scope::This).unwrap();
     assert_eq!(days(&c, &list), [at(3, 9), at(9, 9)]);
 }
+
+/// Every day at 9:00 from 8 March 2027.
+const DAILY: &str = "BEGIN:VEVENT\r\nUID:daily@rig\r\nDTSTAMP:20270301T080000Z\r\nSUMMARY:Series\r\n\
+DTSTART;TZID=America/New_York:20270308T090000\r\nDTEND;TZID=America/New_York:20270308T093000\r\n\
+RRULE:FREQ=DAILY\r\nEND:VEVENT\r\n";
+
+/// [`DAILY`] with the 10th renamed "Series ten" and the 11th "Series eleven", both moved to 15:00.
+fn two_changed(rig: &Rig) -> (Client, Vec<Source>) {
+    let (c, list) = setup(rig, DAILY);
+    let work = source(&list, "Work");
+    for (day, title) in [(10, "Series ten"), (11, "Series eleven")] {
+        let one = series(&c, &list)
+            .into_iter()
+            .find(|e| e.start == at(day, 9))
+            .unwrap();
+        let mut d = draft(title, at(day, 15), nd(2027, 3, day, 15, 30));
+        d.repeat = Repeat::Unchanged;
+        c.modify_event(&work, &one, Scope::This, &d).unwrap();
+    }
+    (c, list)
+}
+
+/// The titles and starts up to 13 March.
+fn first_days(c: &Client, list: &[Source]) -> Vec<(String, NaiveDateTime)> {
+    series(c, list)
+        .into_iter()
+        .filter(|e| e.start < at(14, 0))
+        .map(|e| (e.summary, e.start))
+        .collect()
+}
+
+fn named(rows: &[(&str, u32, u32)]) -> Vec<(String, NaiveDateTime)> {
+    rows.iter()
+        .map(|(title, day, hour)| (title.to_string(), at(*day, *hour)))
+        .collect()
+}
+
+/// The whole series a day later, under `rule`.
+fn a_day_later(c: &Client, list: &[Source], rule: Repeat) -> Result<(), eds_calendar::Error> {
+    let first = series(c, list).remove(0);
+    let mut d = draft("Series", at(9, 9), nd(2027, 3, 9, 9, 30));
+    d.repeat = rule;
+    c.modify_event(&source(list, "Work"), &first, Scope::All, &d)
+}
+
+#[test]
+fn a_moved_series_keeps_changed_days_that_follow_each_other() {
+    let rig = Rig::start();
+    let (c, list) = two_changed(&rig);
+    a_day_later(&c, &list, Repeat::Unchanged).unwrap();
+    assert_eq!(
+        first_days(&c, &list),
+        named(&[
+            ("Series", 9, 9),
+            ("Series", 10, 9),
+            ("Series ten", 11, 15),
+            ("Series eleven", 12, 15),
+            ("Series", 13, 9),
+        ])
+    );
+}
+
+#[test]
+fn a_moved_series_with_a_new_end_keeps_the_changed_day_it_still_has() {
+    let rig = Rig::start();
+    let (c, list) = two_changed(&rig);
+    // Through the 11th in New York, so the 12th is gone.
+    let rule = Repeat::Other("FREQ=DAILY;UNTIL=20270312T045959Z".into());
+    a_day_later(&c, &list, rule).unwrap();
+    assert_eq!(
+        first_days(&c, &list),
+        named(&[("Series", 9, 9), ("Series", 10, 9), ("Series ten", 11, 15)])
+    );
+}
+
+#[test]
+fn a_write_that_fails_half_way_leaves_the_series_as_it_was() {
+    let rig = Rig::start();
+    let (c, list) = two_changed(&rig);
+    let before = first_days(&c, &list);
+    // The two moved days, the removal of the first one's old place and the series: each fails in turn.
+    for nth in 1..=4 {
+        rig.fail_write(nth);
+        assert!(a_day_later(&c, &list, Repeat::Unchanged).is_err(), "{nth}");
+        assert_eq!(first_days(&c, &list), before, "{nth}");
+    }
+}

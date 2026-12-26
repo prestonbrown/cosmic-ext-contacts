@@ -1,5 +1,6 @@
 //! Log lines go to a callback the caller supplies. They hold counts, timings and error codes only.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,6 +13,25 @@ impl Log {
     pub(crate) fn line(&self, msg: &str) {
         (self.0)(&format!("{} eds-calendar: {msg}", clock()));
     }
+}
+
+thread_local! {
+    /// Where the writes of this thread are logged.
+    static OF_THREAD: RefCell<Option<Log>> = const { RefCell::new(None) };
+}
+
+/// Has [`note`] log to `log` on this thread.
+pub(crate) fn keep(log: &Log) {
+    OF_THREAD.set(Some(log.clone()));
+}
+
+/// Logs `msg` where this thread does, if anywhere.
+pub(crate) fn note(msg: &str) {
+    OF_THREAD.with_borrow(|log| {
+        if let Some(log) = log {
+            log.line(msg);
+        }
+    });
 }
 
 /// UTC time of day with milliseconds.

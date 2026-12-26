@@ -18,27 +18,42 @@
 //! Events are written with [`Client::create_event`], [`Client::modify_event`] and [`Client::remove_event`]
 //! (see [`write`]); [`Request::Watch`] reports changes other programs make.
 
+#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
+
 mod accounts;
+pub mod alarm;
 pub mod alerts;
 pub mod cache;
+mod check;
 mod client;
 pub mod clock;
 mod gate;
+mod half;
 pub mod health;
+mod held;
 pub mod ical;
+mod inbox;
 pub mod invite;
+mod kept;
 mod lanes;
 mod lists;
 pub mod loading;
 mod log;
+pub mod lost;
+mod past;
+mod pending;
 pub mod recur;
+mod restore;
 #[cfg(feature = "rig")]
 pub mod rig;
 #[cfg(feature = "serde")]
 mod seconds;
+mod series;
 pub mod sign_in;
 pub mod source;
 pub mod split;
+mod spread;
+mod steps;
 pub mod text;
 pub mod todo;
 mod watch;
@@ -48,10 +63,12 @@ pub mod write;
 
 pub use accounts::{ACCOUNTS_INSTALL_COMMAND, online_accounts_installed, open_online_accounts};
 pub use async_channel::Receiver;
+pub use check::{Check, Look, Missing, Unfinished};
 pub use chrono_tz::Tz;
-pub use client::{CalendarRead, Client, Error, Modified, Removed, Saved};
+pub use client::{CalendarRead, Client, Error};
 pub use ical::{Event, Person, Reply as Answer, Status};
 pub use log::{LogSink, clock, discard};
+pub use series::{Failed, Modified, Moved, Removed, Saved};
 pub use source::{Kind, RawSource, Source};
 pub use todo::{RawTodo, TaskRead};
 pub use worker::{

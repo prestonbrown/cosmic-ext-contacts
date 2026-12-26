@@ -17,6 +17,8 @@ chrono-tz = "0.10"
 zbus = "5"
 async-channel = "2"
 iana-time-zone = "0.1"
+# Titles are compared composed.
+unicode-normalization = "0.1"
 serde = { version = "1", features = ["derive"], optional = true }
 
 [[test]]
@@ -52,6 +54,14 @@ name = "rig_invite"
 required-features = ["rig"]
 
 [[test]]
+name = "rig_move"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_safe"
+required-features = ["rig"]
+
+[[test]]
 name = "rig_series"
 required-features = ["rig"]
 
@@ -61,4 +71,36 @@ required-features = ["rig"]
 
 [[test]]
 name = "rig_slow"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_rules"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_kept"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_others"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_reset"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_spread"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_waiting"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_half"
+required-features = ["rig"]
+
+[[test]]
+name = "rig_lost"
 required-features = ["rig"]

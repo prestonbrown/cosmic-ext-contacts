@@ -96,6 +96,19 @@ pub fn with_answer(stored: &str, me: &str, answer: Reply) -> Vec<(bool, String)>
         .collect()
 }
 
+/// Every component of `stored` with the answer of `me` where they are a guest; None when they are not invited.
+pub(crate) fn answered_all(stored: &[String], me: &str, answer: Reply) -> Option<Vec<String>> {
+    let mut invited = false;
+    let all = write::component_texts(&stored.join("\r\n"));
+    let all = all.into_iter().map(|(_, text)| {
+        let mine = with_answer(&text, me, answer).pop();
+        invited |= mine.is_some();
+        mine.map_or(text, |(_, answered)| answered)
+    });
+    let all = all.collect();
+    invited.then_some(all)
+}
+
 /// `component` (one VEVENT) with `guests` invited by `me`. Guests it has already keep their lines and
 /// answers, the ones not listed go, and new ones are asked. With no guests left the event has no
 /// organizer either. Alarms and everything else stay.

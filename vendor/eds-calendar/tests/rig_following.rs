@@ -116,7 +116,10 @@ fn editing_this_and_following_cuts_the_old_series_and_starts_a_new_one_with_ever
     assert!(new.contains("mailto:priya@example.test") && new.contains("mailto:lena@example.test"));
     assert!(new.contains("TRIGGER:-PT10M"), "{new}");
     assert_eq!(first_new.attendees.len(), 2);
-    assert_eq!(first_new.alarms, [chrono::Duration::minutes(10)]);
+    assert_eq!(
+        eds_calendar::alarm::editable(&first_new.alarms),
+        [chrono::Duration::minutes(10)]
+    );
     assert_eq!(first_new.location, "Harbor Room");
 }
 
@@ -293,7 +296,10 @@ fn moving_an_event_to_another_calendar_keeps_its_uid_people_and_alerts() {
     assert_eq!(e.summary, "Quarterly design review");
     assert_eq!(e.attendees.len(), 4);
     assert_eq!(e.organizer.as_ref().unwrap().email, "tomas@example.test");
-    assert_eq!(e.alarms, [chrono::Duration::minutes(15)]);
+    assert_eq!(
+        eds_calendar::alarm::editable(&e.alarms),
+        [chrono::Duration::minutes(15)]
+    );
     assert_eq!(e.conference, "https://meet.example.test/qdr-4821");
     assert_eq!(e.start, nd(2027, 3, 11, 10, 0));
 }
@@ -355,7 +361,10 @@ fn a_removed_event_is_restored_whole() {
     c.restore_event(&work, &saved).unwrap();
     let back = find().expect("restored");
     assert_eq!(back.attendees.len(), 4);
-    assert_eq!(back.alarms, [chrono::Duration::minutes(15)]);
+    assert_eq!(
+        eds_calendar::alarm::editable(&back.alarms),
+        [chrono::Duration::minutes(15)]
+    );
 }
 
 #[test]

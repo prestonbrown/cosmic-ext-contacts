@@ -26,6 +26,7 @@ fn main() {
         end: start + chrono::Duration::minutes(minutes),
         zone,
         repeat: Repeat::Never,
+        alarms: None,
     };
     client.create_event(&source, &draft).expect("created");
 }

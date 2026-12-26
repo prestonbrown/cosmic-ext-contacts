@@ -1,7 +1,8 @@
 //! The worker thread: reads and writes EDS for a UI that must never wait on D-Bus.
 //!
-//! The UI sends [`Request`]s and receives [`Reply`]s on an async channel. Writes all run, in order, before
-//! the reads asked with them. Events and tasks are read on threads of their own, events first, so neither
+//! The UI sends [`Request`]s and receives [`Reply`]s on an async channel. Writes run in order, before
+//! the reads asked with them; one of an event whose last change is still looked for waits for the end of that, and
+//! fails when the change was taken back. Events and tasks are read on threads of their own, events first, so neither
 //! waits for the other. Requests of one kind that pile up while a read runs are answered once, by the
 //! newest. A failed connection is tried again on the next request.
 
@@ -13,11 +14,18 @@ use chrono_tz::Tz;
 
 use std::collections::HashMap;
 
-use crate::client::{CalendarRead, Client, Error, Saved};
+use crate::check::Check;
+use crate::client::{CalendarRead, Client, Error};
+use crate::half::Halves;
 use crate::ical::Event;
+use crate::inbox::{Inbox, error_replies};
 use crate::lanes::{Lane, Lanes, Read};
 use crate::log::{Log, LogSink, discard};
+use crate::lost::{Lost, Preview, lost};
+use crate::pending::{Checks, Shown};
+use crate::series::{Failed, Saved};
 use crate::source::{Kind, Source};
+use crate::steps::NOT_KEPT;
 use crate::todo::TaskRead;
 use crate::watch::Watcher;
 use crate::write::{Draft, Scope};
@@ -89,17 +97,61 @@ pub enum Op {
         me: String,
         guests: Vec<String>,
     },
-    /// Move the event with this UID, a whole series included, to another calendar; see [`Client::move_event`].
+    /// Move the event of `occurrence`, a whole series included, to another calendar with the edit `draft`; see
+    /// [`Client::move_event_saving`].
     Move {
         from: Source,
         to: Source,
-        uid: String,
+        occurrence: Box<Event>,
+        draft: Draft,
+        /// Refuse with `guests` when any day of the event has some: a server would cancel or repeat invitations.
+        without_guests: bool,
     },
     /// Put a removed or changed event back as it was; see [`Client::restore_event`].
     Restore {
         source: Source,
         saved: Saved,
     },
+}
+
+impl Op {
+    /// The calendar the change is in; for a move, the one the event leaves.
+    pub fn source(&self) -> &Source {
+        match self {
+            Op::Create { source, .. }
+            | Op::Modify { source, .. }
+            | Op::Remove { source, .. }
+            | Op::Answer { source, .. }
+            | Op::Invite { source, .. }
+            | Op::Guests { source, .. }
+            | Op::Color { source, .. }
+            | Op::Restore { source, .. } => source,
+            Op::Move { from, .. } => from,
+        }
+    }
+
+    /// The UID of the event the change is of; None for a new event and for a color.
+    pub fn uid(&self) -> Option<String> {
+        match self {
+            Op::Modify { occurrence, .. }
+            | Op::Remove { occurrence, .. }
+            | Op::Move { occurrence, .. } => Some(occurrence.uid.clone()),
+            Op::Answer { uid, .. } | Op::Guests { uid, .. } => Some(uid.clone()),
+            Op::Restore { saved, .. } => saved.uid(),
+            Op::Create { .. } | Op::Invite { .. } | Op::Color { .. } => None,
+        }
+    }
+
+    /// The occurrence the change is made from; None when the whole event goes, or none is named.
+    pub fn day(&self) -> Option<&Event> {
+        match self {
+            Op::Remove {
+                scope: Scope::All, ..
+            } => None,
+            Op::Modify { occurrence, .. } | Op::Remove { occurrence, .. } => Some(occurrence),
+            _ => None,
+        }
+    }
 }
 
 pub enum Request {
@@ -110,6 +162,15 @@ pub enum Request {
     Watch(Vec<Source>),
     /// List the calendars and task lists.
     Sources,
+    /// What is stored of a series, and what an edit of it would remove; answered by a `Reply::Preview` with the
+    /// same `id`.
+    Preview {
+        id: u64,
+        source: Source,
+        occurrence: Box<Event>,
+        /// None for a deletion.
+        draft: Option<Box<Draft>>,
+    },
     /// Read every task of these task lists; answered by `Reply::Tasks`, see [`Config::answer_each`].
     Tasks(Vec<Source>),
     /// Read the events that overlap [from, to) from these calendars.
@@ -136,13 +197,19 @@ pub struct EventsReply {
 pub enum Reply {
     Sources(Result<Vec<Source>, Error>),
     Events(EventsReply),
+    Preview {
+        id: u64,
+        result: Result<Preview, Error>,
+    },
     /// One entry per requested task list answered here, in request order.
     Tasks(Vec<(String, Result<TaskRead, Error>)>),
+    /// How a write ended. A change that is not on the server after all is answered a second time, with the error.
     Written {
         id: u64,
         result: Result<(), Error>,
-        /// For a removed or changed event: what was stored before, so [`Op::Restore`] can put it back.
-        saved: Option<Saved>,
+        /// For a removed, changed or moved event: what was stored before, so [`Op::Restore`] can put it back. With
+        /// an error, the event is half written and nothing but [`Op::Restore`] has its old state.
+        saved: Option<Box<Saved>>,
     },
     /// The events or tasks of this calendar or task list (source UID) changed.
     Changed(String),
@@ -208,6 +275,7 @@ pub fn start(config: Config) -> Handle {
 
 fn run(config: Config, rx: async_channel::Receiver<Request>, tx: async_channel::Sender<Reply>) {
     let log = Log(config.log.clone());
+    crate::log::keep(&log);
     let mut client: Option<Client> = None;
     // Reads have a connection of their own: EDS counts a calendar's opens per connection, and a write's
     // close must not end one a read is using.
@@ -215,23 +283,45 @@ fn run(config: Config, rx: async_channel::Receiver<Request>, tx: async_channel::
     let lanes = Lanes::default();
     let mut watchers: HashMap<String, Watcher> = HashMap::new();
     let mut registry: Option<Watcher> = None;
-    while let Ok(first) = rx.recv_blocking() {
-        // Writes keep their order; of the rest, the newest of each kind wins.
-        let mut writes: Vec<(u64, Op)> = Vec::new();
-        let mut sources = false;
-        let mut events: Option<Request> = None;
-        let mut tasks: Option<Vec<Source>> = None;
-        let mut watch: Option<Vec<Source>> = None;
-        let mut next = Some(first);
-        while let Some(r) = next.take().or_else(|| rx.try_recv().ok()) {
-            match r {
-                Request::Write { id, op } => writes.push((id, *op)),
-                Request::Sources => sources = true,
-                Request::Watch(list) => watch = Some(list),
-                Request::Tasks(list) => tasks = Some(list),
-                e @ Request::Events { .. } => events = Some(e),
+    let mut checks = Checks::default();
+    let mut halves = Halves::default();
+    let mut inbox = Inbox::default();
+    loop {
+        match &client {
+            None => checks.clear(),
+            Some(c) => {
+                while let Some(end) = checks.look(c, inbox.writes.iter().map(|(_, op)| op)) {
+                    inbox.fill(&rx);
+                    if let Some(kept) = end.failed.as_ref().and_then(|f| f.kept.as_ref()) {
+                        halves.keep(end.source(), kept);
+                    }
+                    let dropped = match end.taken_back {
+                        true => inbox.drop_edits(|op| end.is_of(op)),
+                        false => Vec::new(),
+                    };
+                    say(end.reply(), &tx, &lanes, &log);
+                    refuse(dropped, &tx, &log);
+                }
             }
         }
+        inbox.fill(&rx);
+        let free = inbox.writes.iter().any(|(_, op)| !checks.holds(op));
+        if !free && !inbox.asks() {
+            if inbox.closed && inbox.writes.is_empty() {
+                break;
+            }
+            if checks.is_empty() {
+                let Ok(r) = rx.recv_blocking() else { break };
+                inbox.put(r);
+                inbox.fill(&rx);
+            } else {
+                checks.tick();
+                continue;
+            }
+        }
+        let sources = std::mem::take(&mut inbox.sources);
+        let (events, tasks) = (inbox.events.take(), inbox.tasks.take());
+        let (watch, preview) = (inbox.watch.take(), inbox.preview.take());
         if client.is_none() || reader.is_none() {
             let connect = || Client::connect(config.bus_address.as_deref(), config.call_timeout);
             match connect().and_then(|c| Ok((c, connect()?))) {
@@ -241,7 +331,7 @@ fn run(config: Config, rx: async_channel::Receiver<Request>, tx: async_channel::
                 }
                 Err(e) => {
                     log.line(&format!("no bus: {e}"));
-                    for (id, _) in writes {
+                    for (id, _) in inbox.writes.drain(..) {
                         let _ = tx.send_blocking(Reply::Written {
                             id,
                             result: Err(e.clone()),
@@ -267,15 +357,68 @@ fn run(config: Config, rx: async_channel::Receiver<Request>, tx: async_channel::
             sync_watchers(&mut watchers, &list, &config, &tx, &log);
         }
         let c = client.as_ref().expect("connected above");
-        for (id, op) in writes {
+        while let Some((id, op)) = inbox.next_write(|op| checks.holds(op)) {
             let t = Instant::now();
-            let (result, saved) = write(c, op);
+            let source = op.source().clone();
+            let edited = op.uid().filter(|_| !matches!(op, Op::Restore { .. }));
+            let (mut result, mut saved, check) = match halves.tidy(c, &op) {
+                Ok(()) => write(c, op),
+                Err(f) => {
+                    let (result, saved) = failed(f);
+                    (result, saved, None)
+                }
+            };
+            let mut stands = result.is_ok();
+            if let Some(end) = checks.first_look(c, id, check)
+                && let Some(f) = end.failed
+            {
+                stands = !end.taken_back;
+                (result, saved) = failed(f);
+            }
+            if let (Err(_), Some(half)) = (&result, &saved) {
+                halves.keep(&source, half);
+            }
             match &result {
                 Ok(()) => log.line(&format!("write {id}: ok, {} ms", t.elapsed().as_millis())),
-                Err(e) => log.line(&format!("write {id}: failed: {e}")),
+                Err(e) => {
+                    let half = saved.as_ref().map_or("", |_| ", half written");
+                    log.line(&format!("write {id}: failed: {e}{half}"));
+                }
+            }
+            let mut dropped = Vec::new();
+            if let Some(uid) = edited.filter(|_| !stands) {
+                inbox.fill(&rx);
+                let same =
+                    |op: &Op| op.source().uid == source.uid && op.uid().as_ref() == Some(&uid);
+                dropped = inbox.drop_edits(same);
             }
             lanes.wrote();
             let _ = tx.send_blocking(Reply::Written { id, result, saved });
+            refuse(dropped, &tx, &log);
+        }
+        if let Some(Request::Preview {
+            id,
+            source,
+            occurrence,
+            draft,
+        }) = preview
+        {
+            let result = c.snapshot_event(&source, &occurrence.uid).map(|saved| {
+                let stored = saved.components.join("\r\n");
+                let at = |scope| {
+                    let draft = draft.as_deref();
+                    draft.map_or_else(Lost::default, |d| lost(&stored, &occurrence, scope, d))
+                };
+                Preview {
+                    following: at(Scope::Following),
+                    all: at(Scope::All),
+                    events: saved.events(),
+                }
+            });
+            if let Err(e) = &result {
+                log.line(&format!("preview {id}: failed: {e}"));
+            }
+            let _ = tx.send_blocking(Reply::Preview { id, result });
         }
         if sources {
             let t = Instant::now();
@@ -312,7 +455,14 @@ fn run(config: Config, rx: async_channel::Receiver<Request>, tx: async_channel::
         }) = events
         {
             for (lane, sources) in split(Kind::Calendar, sources, config.answer_each) {
-                let read = events_read(reader, &log, seq, (from, to), zone, sources);
+                let read = events_read(
+                    (reader, &checks.shown),
+                    &log,
+                    seq,
+                    (from, to),
+                    zone,
+                    sources,
+                );
                 lanes.read(lane, read, &tx);
             }
         }
@@ -341,18 +491,42 @@ fn split(kind: Kind, sources: Vec<Source>, each: bool) -> Vec<(Lane, Vec<Source>
         .collect()
 }
 
+/// Sends what was found out about a change that was answered already.
+fn say(reply: Reply, tx: &async_channel::Sender<Reply>, lanes: &Lanes, log: &Log) {
+    if let Reply::Written { id, result, .. } = &reply {
+        let e = result.as_ref().map_or_else(|e| e.0.as_str(), |()| "ok");
+        log.line(&format!("write {id}: not on the server: {e}"));
+    }
+    lanes.wrote();
+    let _ = tx.send_blocking(reply);
+}
+
+/// Answers edits that are not written: the change they were made on failed.
+fn refuse(ids: Vec<u64>, tx: &async_channel::Sender<Reply>, log: &Log) {
+    for id in ids {
+        log.line(&format!(
+            "write {id}: not written, the one before it failed"
+        ));
+        let _ = tx.send_blocking(Reply::Written {
+            id,
+            result: Err(Error(NOT_KEPT.into())),
+            saved: None,
+        });
+    }
+}
+
 fn events_read(
-    c: &Arc<Client>,
+    (c, shown): (&Arc<Client>, &Shown),
     log: &Log,
     seq: u64,
     (from, to): (DateTime<Utc>, DateTime<Utc>),
     zone: Tz,
     sources: Vec<Source>,
 ) -> Read {
-    let (c, log) = (c.clone(), log.clone());
+    let (c, shown, log) = (c.clone(), shown.clone(), log.clone());
     Box::new(move || {
         let t = Instant::now();
-        let calendars = read_all(&c, &sources, zone, from, to);
+        let calendars = read_all(&c, &shown, &sources, zone, (from, to));
         let failed = calendars.iter().filter(|(_, r)| r.is_err()).count();
         let count: usize = calendars
             .iter()
@@ -393,49 +567,16 @@ fn tasks_read(c: &Arc<Client>, log: &Log, list: Vec<Source>) -> Read {
     })
 }
 
-/// The replies that answer a batch of requests with the error `e`: one for each kind asked.
-fn error_replies(
-    e: &Error,
-    sources: bool,
-    tasks: Option<&[Source]>,
-    events: Option<&Request>,
-) -> Vec<Reply> {
-    let mut out = Vec::new();
-    if sources {
-        out.push(Reply::Sources(Err(e.clone())));
-    }
-    if let Some(list) = tasks {
-        let lists = list
-            .iter()
-            .map(|s| (s.uid.clone(), Err(e.clone())))
-            .collect();
-        out.push(Reply::Tasks(lists));
-    }
-    if let Some(Request::Events {
-        seq,
-        from,
-        to,
-        sources,
-        ..
-    }) = events
-    {
-        let calendars = sources
-            .iter()
-            .map(|s| (s.uid.clone(), Err(e.clone())))
-            .collect();
-        out.push(Reply::Events(EventsReply {
-            seq: *seq,
-            from: *from,
-            to: *to,
-            calendars,
-        }));
-    }
-    out
+fn failed(f: Failed) -> (Result<(), Error>, Option<Box<Saved>>) {
+    (Err(f.error), f.kept)
 }
 
-/// Runs one write; a removal or a change also returns what was stored, taken just before.
-fn write(c: &Client, op: Op) -> (Result<(), Error>, Option<Saved>) {
-    match op {
+type Outcome = (Result<(), Error>, Option<Box<Saved>>, Option<Check>);
+
+/// Runs one write; a removal or a change also returns what was stored, taken just before, and what is to be looked
+/// at after it.
+fn write(c: &Client, op: Op) -> Outcome {
+    let (result, saved) = match op {
         Op::Color { source, color } => (c.set_color(&source, color.as_deref()), None),
         Op::Create { source, draft } => (c.create_event(&source, &draft).map(|_| ()), None),
         Op::Modify {
@@ -443,24 +584,27 @@ fn write(c: &Client, op: Op) -> (Result<(), Error>, Option<Saved>) {
             occurrence,
             scope,
             draft,
-        } => match c.modify_event_saving(&source, &occurrence, scope, &draft) {
-            Ok(saved) => (Ok(()), saved),
-            Err(e) => (Err(e), None),
+        } => match c.begin_modify(&source, &occurrence, scope, &draft) {
+            Ok((saved, check)) => return (Ok(()), saved.map(Box::new), check),
+            Err(e) => failed(e),
         },
         Op::Remove {
             source,
             occurrence,
             scope,
-        } => match c.remove_event_saving(&source, &occurrence, scope) {
-            Ok(saved) => (Ok(()), Some(saved)),
-            Err(e) => (Err(e), None),
+        } => match c.begin_remove(&source, &occurrence, scope) {
+            Ok((saved, check)) => return (Ok(()), Some(Box::new(saved)), check),
+            Err(e) => failed(e),
         },
         Op::Answer {
             source,
             uid,
             me,
             answer,
-        } => (c.answer_event(&source, &uid, &me, answer), None),
+        } => match c.begin_answer(&source, &uid, &me, answer) {
+            Ok(check) => return (Ok(()), None, check),
+            Err(e) => failed(e),
+        },
         Op::Invite {
             source,
             draft,
@@ -476,10 +620,26 @@ fn write(c: &Client, op: Op) -> (Result<(), Error>, Option<Saved>) {
             uid,
             me,
             guests,
-        } => (c.set_guests(&source, &uid, &me, &guests), None),
-        Op::Move { from, to, uid } => (c.move_event(&from, &to, &uid), None),
-        Op::Restore { source, saved } => (c.restore_event(&source, &saved), None),
-    }
+        } => match c.begin_guests(&source, &uid, &me, &guests) {
+            Ok(check) => return (Ok(()), None, check),
+            Err(e) => failed(e),
+        },
+        Op::Move {
+            from,
+            to,
+            occurrence,
+            draft,
+            without_guests,
+        } => match c.move_event_saving(&from, &to, &occurrence, &draft, without_guests) {
+            Ok(saved) => (Ok(()), saved.map(Box::new)),
+            Err(e) => failed(e),
+        },
+        Op::Restore { source, saved } => match c.restore_event_saving(&source, &saved) {
+            Ok(()) => (Ok(()), None),
+            Err(e) => failed(e),
+        },
+    };
+    (result, saved, None)
 }
 
 /// Starts a watcher for each listed calendar that has none and stops the ones no longer listed.
@@ -513,10 +673,10 @@ fn sync_watchers(
 /// Reads the calendars side by side; one that hangs costs the call limit, not the sum.
 fn read_all(
     c: &Client,
+    shown: &Shown,
     sources: &[Source],
     zone: Tz,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
+    range: (DateTime<Utc>, DateTime<Utc>),
 ) -> Vec<(String, Result<CalendarRead, Error>)> {
     std::thread::scope(|scope| {
         let jobs: Vec<_> = sources
@@ -525,7 +685,7 @@ fn read_all(
             .map(|s| {
                 (
                     s.uid.clone(),
-                    scope.spawn(move || c.read_calendar(s, zone, from, to)),
+                    scope.spawn(move || c.read_calendar_with(s, zone, range, &shown.of(&s.uid))),
                 )
             })
             .collect();
@@ -558,7 +718,6 @@ pub fn read_all_tasks(c: &Client, sources: &[Source]) -> Vec<(String, Result<Tas
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     fn calendar(uid: &str) -> Source {
         Source {
@@ -591,31 +750,5 @@ mod tests {
         assert_eq!(lanes(true), [("a".into(), 1), ("b".into(), 1)]);
         assert_eq!(lanes(false), [(String::new(), 2)]);
         assert_eq!(split(Kind::TaskList, Vec::new(), true).len(), 1);
-    }
-
-    #[test]
-    fn every_kind_asked_in_a_batch_gets_the_error_and_the_events_one_keeps_its_sequence() {
-        let t = Utc.with_ymd_and_hms(2027, 3, 1, 0, 0, 0).unwrap();
-        let events = Request::Events {
-            seq: 9,
-            from: t,
-            to: t,
-            zone: Tz::UTC,
-            sources: vec![calendar("a"), calendar("b")],
-        };
-        let tasks = vec![calendar("l")];
-        let e = Error("io".into());
-        let replies = error_replies(&e, true, Some(&tasks), Some(&events));
-        assert_eq!(replies.len(), 3);
-        assert!(matches!(&replies[0], Reply::Sources(Err(x)) if x.0 == "io"));
-        assert!(matches!(&replies[1], Reply::Tasks(l) if l.len() == 1 && l[0].0 == "l"));
-        let Reply::Events(r) = &replies[2] else {
-            panic!("events")
-        };
-        assert_eq!(r.seq, 9);
-        let names: Vec<&str> = r.calendars.iter().map(|(u, _)| u.as_str()).collect();
-        assert_eq!(names, ["a", "b"]);
-        assert!(r.calendars.iter().all(|(_, x)| x.is_err()));
-        assert!(error_replies(&e, false, None, None).is_empty());
     }
 }

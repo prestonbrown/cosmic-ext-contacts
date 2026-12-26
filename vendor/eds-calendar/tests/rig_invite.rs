@@ -35,7 +35,10 @@ fn an_answer_changes_only_the_users_own_line_and_the_alert_stays() {
         .find(|p| p.email.starts_with("lena"))
         .unwrap();
     assert_eq!(lena.reply, Reply::Tentative);
-    assert_eq!(e.alarms, [chrono::Duration::minutes(15)]);
+    assert_eq!(
+        eds_calendar::alarm::editable(&e.alarms),
+        [chrono::Duration::minutes(15)]
+    );
     assert_eq!(
         c.answer_event(&work, "review", "nobody@example.test", Reply::Accepted)
             .unwrap_err()

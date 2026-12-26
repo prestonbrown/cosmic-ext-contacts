@@ -8,6 +8,7 @@
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 
+use crate::alarm::{self, Alarm};
 use crate::text::{split_line, unescape, unfold};
 
 /// An attendee's answer (PARTSTAT).
@@ -76,9 +77,8 @@ pub struct Event {
     pub status: Status,
     pub organizer: Option<Person>,
     pub attendees: Vec<Person>,
-    /// How long before the start each alarm fires.
-    #[cfg_attr(feature = "serde", serde(with = "crate::seconds::list"))]
-    pub alarms: Vec<Duration>,
+    /// Its alarms, as stored.
+    pub alarms: Vec<Alarm>,
     /// A video call link: X-GOOGLE-CONFERENCE, else the URL property.
     pub conference: String,
 }
@@ -248,13 +248,15 @@ struct Raw {
     dtend: Option<(String, Vec<(String, String)>)>,
     duration: Option<String>,
     rrule: Option<String>,
+    /// Every RRULE line's value.
+    rules: Vec<String>,
     exdates: Vec<(String, Vec<(String, String)>)>,
     rdates: Vec<(String, Vec<(String, String)>)>,
     recurrence_id: Option<(String, Vec<(String, String)>)>,
     status: Status,
     organizer: Option<Person>,
     attendees: Vec<Person>,
-    alarms: Vec<Duration>,
+    alarms: Vec<Alarm>,
     url: String,
     conference: String,
 }
@@ -295,6 +297,7 @@ pub fn parse_events(text: &str, floating: Tz) -> Vec<Event> {
     // A bare VEVENT and one wrapped in a VCALENDAR both parse.
     let mut stack: Vec<String> = Vec::new();
     let mut cur: Option<Raw> = None;
+    let mut alarm: Vec<String> = Vec::new();
     for line in unfold(text) {
         let Some((name, params, value)) = split_line(&line) else {
             continue;
@@ -309,6 +312,13 @@ pub fn parse_events(text: &str, floating: Tz) -> Vec<Event> {
             }
             "END" => {
                 let done = stack.pop();
+                if done.as_deref() == Some("VALARM") {
+                    let read = alarm::read(alarm.iter().map(String::as_str));
+                    if let (Some(r), Some(a)) = (cur.as_mut(), read) {
+                        r.alarms.push(a);
+                    }
+                    alarm.clear();
+                }
                 if done.as_deref() == Some("VEVENT")
                     && stack.last().map(String::as_str) != Some("VEVENT")
                     && let Some(e) = cur.take().and_then(|r| build(r, floating))
@@ -316,22 +326,11 @@ pub fn parse_events(text: &str, floating: Tz) -> Vec<Event> {
                     events.push(e);
                 }
             }
-            // An alarm's trigger, when it counts from the event's start.
-            "TRIGGER"
-                if stack.last().map(String::as_str) == Some("VALARM")
-                    && stack.iter().rev().nth(1).map(String::as_str) == Some("VEVENT") =>
+            // The lines of an event's alarm, read when it ends.
+            _ if stack.last().map(String::as_str) == Some("VALARM")
+                && stack.iter().rev().nth(1).map(String::as_str) == Some("VEVENT") =>
             {
-                let from_end = params
-                    .iter()
-                    .any(|(k, v)| k == "RELATED" && v.eq_ignore_ascii_case("END"));
-                let is_date_time = params
-                    .iter()
-                    .any(|(k, v)| k == "VALUE" && v.eq_ignore_ascii_case("DATE-TIME"));
-                if let (Some(r), false, false) = (cur.as_mut(), from_end, is_date_time)
-                    && let Some(d) = parse_duration(value)
-                {
-                    r.alarms.push(-d);
-                }
+                alarm.push(line.to_string());
             }
             // Only properties of the VEVENT itself, not of a nested VALARM.
             _ if stack.last().map(String::as_str) != Some("VEVENT") => {}
@@ -345,7 +344,10 @@ pub fn parse_events(text: &str, floating: Tz) -> Vec<Event> {
                     "DTSTART" => r.dtstart = Some((value.to_string(), params)),
                     "DTEND" | "DUE" => r.dtend = Some((value.to_string(), params)),
                     "DURATION" => r.duration = Some(value.to_string()),
-                    "RRULE" => r.rrule = Some(value.to_string()),
+                    "RRULE" => {
+                        r.rrule = Some(value.to_string());
+                        r.rules.push(value.to_string());
+                    }
                     "EXDATE" => {
                         for v in value.split(',') {
                             r.exdates.push((v.to_string(), params.clone()));
@@ -424,7 +426,8 @@ fn build(r: Raw, floating: Tz) -> Option<Event> {
         start: start.local,
         tz: start.tz,
         duration,
-        series_rule: r.rrule.clone(),
+        // One rule a line when there are several, which no editor can say.
+        series_rule: (!r.rules.is_empty()).then(|| r.rules.join("\n")),
         rrule: r.rrule,
         exdates: r.exdates.iter().filter_map(in_zone).collect(),
         rdates: r.rdates.iter().filter_map(in_zone).collect(),
@@ -442,6 +445,7 @@ fn build(r: Raw, floating: Tz) -> Option<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::alarm::Trigger;
 
     fn wrap(body: &str) -> String {
         format!(
@@ -563,8 +567,21 @@ mod tests {
         assert_eq!(e.attendees[0].email, "bo@example.test");
         assert_eq!(e.attendees[0].reply, Reply::Declined);
         assert_eq!(e.attendees[1].reply, Reply::NeedsAction);
-        // Only triggers that count from the start are alarms "before the start".
-        assert_eq!(e.alarms, [Duration::minutes(10), Duration::days(1)]);
+        let alarm = |trigger| Alarm {
+            action: alarm::Action::Other,
+            trigger,
+            repeats: false,
+        };
+        let evening = NaiveDateTime::parse_from_str("2026-12-22 19:00", "%Y-%m-%d %H:%M").unwrap();
+        assert_eq!(
+            e.alarms,
+            [
+                alarm(Trigger::Start(Duration::minutes(10))),
+                alarm(Trigger::End(Duration::minutes(-5))),
+                alarm(Trigger::At(evening)),
+                alarm(Trigger::Start(Duration::days(1))),
+            ]
+        );
         assert!(!e.repeats);
     }
 

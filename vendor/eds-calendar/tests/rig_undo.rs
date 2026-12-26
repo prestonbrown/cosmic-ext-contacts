@@ -84,7 +84,10 @@ fn a_moved_event_goes_back_with_its_people_and_alert() {
     assert_eq!(shown(&c, &list), before);
     let back = find(&c, &list, "review", nd(2027, 3, 11, 10, 0));
     assert_eq!(back.attendees.len(), 4);
-    assert_eq!(back.alarms, [chrono::Duration::minutes(15)]);
+    assert_eq!(
+        eds_calendar::alarm::editable(&back.alarms),
+        [chrono::Duration::minutes(15)]
+    );
 }
 
 #[test]
