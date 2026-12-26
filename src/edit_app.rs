@@ -490,7 +490,7 @@ impl App {
         let key = (s.book.clone(), s.uid.clone());
         let combined = s.combined;
         let next = after_save(&outcome, combined);
-        eprintln!(
+        say!(
             "{} edit: save outcome {}",
             crate::clock(),
             outcome_name(&outcome)
@@ -757,7 +757,7 @@ impl App {
             if !self.ed.verifying.insert(key.clone()) {
                 continue;
             }
-            eprintln!("{} edit: checking a save against its book", crate::clock());
+            say!("{} edit: checking a save against its book", crate::clock());
             let edit = Edit::reopen(&d);
             let original = text_of(edit.original());
             let is_new = original.lines().filter(|l| !l.trim().is_empty()).all(|l| {
@@ -782,7 +782,7 @@ impl App {
     fn verified(&mut self, key: Key, outcome: SaveOutcome) -> Task<Message> {
         self.ed.verifying.remove(&key);
         let next = after_save(&outcome, false);
-        eprintln!(
+        say!(
             "{} edit: verify outcome {}",
             crate::clock(),
             outcome_name(&outcome)
@@ -811,9 +811,9 @@ impl App {
         for f in &faults {
             match f {
                 Fault::NewerFormat => {
-                    eprintln!("{} edit: a draft is in a newer format", crate::clock())
+                    say!("{} edit: a draft is in a newer format", crate::clock())
                 }
-                Fault::Failed(k) => eprintln!("{} edit: draft write failed: {k}", crate::clock()),
+                Fault::Failed(k) => say!("{} edit: draft write failed: {k}", crate::clock()),
             }
         }
         let text = if faults.contains(&Fault::NewerFormat) {

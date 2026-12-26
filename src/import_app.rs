@@ -451,7 +451,7 @@ impl App {
             return Task::none();
         };
         let c = imp.counts;
-        eprintln!(
+        say!(
             "{} import: {end:?} added {} replaced {} skipped {} failed {}",
             crate::clock(),
             c.added,

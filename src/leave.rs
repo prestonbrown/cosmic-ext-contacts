@@ -102,24 +102,24 @@ pub fn finish_deletes() -> i32 {
     let deletes = match decode(io::stdin().lock()) {
         Ok(d) => d,
         Err(e) => {
-            eprintln!("{} deletes not read: {:?}", eds::clock(), e.kind());
+            say!("{} deletes not read: {:?}", eds::clock(), e.kind());
             return 1;
         }
     };
-    println!("{TAKEN}");
+    answer!("{TAKEN}");
     let _ = io::stdout().flush();
     let deadline = Instant::now() + FINISH_WAIT;
     // A call to a server that does not answer has no short limit of its own.
     std::thread::spawn(|| {
         std::thread::sleep(FINISH_WAIT);
-        eprintln!(
+        say!(
             "{} edit: deletes given up after the window closed",
             eds::clock()
         );
         std::process::exit(1);
     });
     let eds = eds::start(eds::Config {
-        log: std::sync::Arc::new(|l| eprintln!("{l}")),
+        log: std::sync::Arc::new(|l| say!("{l}")),
         ..eds::Config::default()
     });
     let one = |d: &Delete| loop {
@@ -139,7 +139,7 @@ pub fn finish_deletes() -> i32 {
             .filter(|gone| *gone)
             .count()
     });
-    eprintln!(
+    say!(
         "{} edit: deletes finished after the window closed: {done} of {}",
         eds::clock(),
         deletes.len()

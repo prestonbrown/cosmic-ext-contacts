@@ -58,7 +58,7 @@ pub fn rss_kb() -> u64 {
 /// One line for the script: `P <wall µs> <name> <fields>`.
 pub fn mark(name: &str, fields: &str) {
     if enabled() {
-        eprintln!("P {} {name} {fields}", wall_us());
+        say!("P {} {name} {fields}", wall_us());
     }
 }
 

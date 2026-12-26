@@ -1,5 +1,7 @@
 //! Readable key names for menus and for a keyboard shortcuts view, both made from the key map the app answers.
 
+#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
+
 use std::collections::{BTreeMap, HashMap};
 
 use cosmic::iced::keyboard::{Key, key::Named};
