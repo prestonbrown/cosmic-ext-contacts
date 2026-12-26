@@ -104,3 +104,7 @@ required-features = ["rig"]
 [[test]]
 name = "rig_lost"
 required-features = ["rig"]
+
+[[test]]
+name = "rig_task_writes"
+required-features = ["rig"]

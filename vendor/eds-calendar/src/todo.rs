@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::text::unfold;
+use crate::text::{split_line, unfold};
 
 /// One task as EDS holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,23 +50,30 @@ fn todo_lines(ics: &str) -> Option<Vec<String>> {
     None
 }
 
-/// The UID of the first VTODO in `ics`.
-pub fn uid_of(ics: &str) -> Option<String> {
-    let lines = todo_lines(ics)?;
+/// The value of the first property `name` (upper case) of the first VTODO in `ics`, as written. One of an alarm does not
+/// count.
+pub(crate) fn value_of(ics: &str, name: &str) -> Option<String> {
     let mut depth = 0usize;
-    for line in &lines {
+    for line in todo_lines(ics)? {
         let upper = line.to_ascii_uppercase();
         if upper.starts_with("BEGIN:") {
             depth += 1;
         } else if upper.starts_with("END:") {
             depth -= 1;
         } else if depth == 1
-            && let Some(v) = upper.strip_prefix("UID:")
+            && let Some(rest) = upper.strip_prefix(name)
+            && rest.starts_with([':', ';'])
         {
-            return Some(line[line.len() - v.len()..].trim().to_string());
+            let (_, _, value) = split_line(&line)?;
+            return Some(value.trim().to_string());
         }
     }
     None
+}
+
+/// The UID of the first VTODO in `ics`.
+pub fn uid_of(ics: &str) -> Option<String> {
+    value_of(ics, "UID")
 }
 
 /// The UID a new task is stored under: the one EDS answered with, else the one that was sent.

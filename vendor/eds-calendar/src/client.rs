@@ -22,6 +22,7 @@ use crate::past::{Past, Trail};
 use crate::recur;
 use crate::series::{Change, Failed, Saved};
 use crate::source::{self, Kind, RawSource, Source};
+use crate::task_write::Replaced;
 use crate::todo::{self, RawTodo, TaskRead};
 use crate::write::{self, Draft};
 
@@ -81,6 +82,7 @@ pub struct Client {
     conn: Connection,
     /// By source and UID.
     past: Mutex<HashMap<(String, String), Past>>,
+    pub(crate) replaced: Mutex<Replaced>,
 }
 
 fn proxy<'a>(
@@ -131,6 +133,7 @@ impl Client {
         Ok(Client {
             conn,
             past: Mutex::default(),
+            replaced: Mutex::default(),
         })
     }
 
@@ -238,7 +241,7 @@ impl Client {
         r
     }
 
-    fn with_writable_task_list<T>(
+    pub(crate) fn with_writable_task_list<T>(
         &self,
         source: &Source,
         f: impl FnOnce(&Proxy<'_>) -> Result<T, Error>,
@@ -282,7 +285,8 @@ impl Client {
         })
     }
 
-    /// Replaces the stored task that has the UID of `ics` with `ics`.
+    /// Replaces the stored task that has the UID of `ics` with `ics`, whatever is there. An edit made from an earlier
+    /// reading goes through [`Client::change_task`].
     pub fn modify_task(&self, source: &Source, ics: &str) -> Result<(), Error> {
         let text = todo::component_of(ics).ok_or_else(|| Error("no-component".into()))?;
         self.with_writable_task_list(source, |list| {
@@ -292,7 +296,7 @@ impl Client {
         })
     }
 
-    /// Removes the task with `uid`.
+    /// Removes the task with `uid`, whatever it says by now; see [`Client::remove_task_if`].
     pub fn remove_task(&self, source: &Source, uid: &str) -> Result<(), Error> {
         self.with_writable_task_list(source, |list| {
             list.call_method(

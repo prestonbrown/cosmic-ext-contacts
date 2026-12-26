@@ -6,8 +6,8 @@
 //! - [`start`]: a worker thread around a `Client` for a UI: send [`Request`]s, read [`Reply`]s.
 //!
 //! Task lists (VTODO) are sources of [`Kind::TaskList`]; their tasks travel as whole VTODO texts ([`todo`]),
-//! read with [`Client::read_tasks`] and written with [`Client::create_task`], [`Client::modify_task`] and
-//! [`Client::remove_task`]. Task lists themselves are created, renamed, recolored and removed through the
+//! read with [`Client::read_tasks`] and written with [`Client::create_task`], [`Client::change_task`] and
+//! [`Client::remove_task_if`]. Task lists themselves are created, renamed, recolored and removed through the
 //! registry ([`Client::create_task_list`] and friends).
 //!
 //! Whether each online account works is followed by [`health`].
@@ -54,6 +54,7 @@ pub mod source;
 pub mod split;
 mod spread;
 mod steps;
+mod task_write;
 pub mod text;
 pub mod todo;
 mod watch;
@@ -70,6 +71,7 @@ pub use ical::{Event, Person, Reply as Answer, Status};
 pub use log::{LogSink, clock, discard};
 pub use series::{Failed, Modified, Moved, Removed, Saved};
 pub use source::{Kind, RawSource, Source};
+pub use task_write::{TASK_CHANGED, TASK_GONE};
 pub use todo::{RawTodo, TaskRead};
 pub use worker::{
     Config, EventsReply, Handle, Op, Reply, Request, Requester, read_all_tasks, start,
