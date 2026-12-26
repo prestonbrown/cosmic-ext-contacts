@@ -36,6 +36,7 @@ if NESTED:
     AT, SIZE = NESTED_AT, NESTED_SIZE
 
 work = tempfile.mkdtemp(prefix="contacts-menus.")
+app = None
 procs, failures, rig = [], [], []
 
 
@@ -162,6 +163,21 @@ def choose(w):
     check(missed == 0, f"a menu opens after an entry was chosen ({missed} of {N} missing)")
 
 
+def double(w):
+    """Two clicks on an entry: the second can reach the menu while it closes."""
+    for i in range(N):
+        w.click(VIEW)
+        w.move(ABOUT)
+        # Both clicks in one go, or the second comes too late to find the menu.
+        for step in ("down", "up", "down", "up", "wait 0.3"):
+            w.send(step)
+        if app.poll() is not None:
+            break
+        w.escape()
+        w.escape()
+    check(app.poll() is None, f"the app survives a double click on an entry ({i + 1} of {N} tried)")
+
+
 def escape(w):
     missed = left = 0
     for i in range(N):
@@ -245,6 +261,7 @@ def nested(env, outer):
 
 
 def main():
+    global app
     eds = f"{HERE}/test-eds.sh"
     out = subprocess.run([eds, "start", "--account", "--local", "10", "--dav", "5", "--ro", "2"], capture_output=True, text=True)
     if out.returncode != 0:
@@ -291,7 +308,7 @@ def main():
         picture("explore")
         return
     only = os.environ.get("ONLY")
-    for step in (slide, choose, escape, context) + ((outside,) if NESTED else ()):
+    for step in (slide, choose, double, escape, context) + ((outside,) if NESTED else ()):
         if not only or step.__name__ in only.split(","):
             step(w)
     check(app.poll() is None, "the app is still up")
