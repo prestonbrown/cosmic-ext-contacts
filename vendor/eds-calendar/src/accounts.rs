@@ -71,22 +71,21 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
+    /// A folder with a stand-in program. The runnable one is a link to a file in the repository: a program a test
+    /// wrote itself can fail to start with "Text file busy" while another thread is starting a process.
     fn fake_dir(tag: &str, executable: bool) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!("eds-goa-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
+        let program = dir.join(PROGRAM);
+        if executable {
+            let stand_in = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/fake-accounts.sh");
+            std::os::unix::fs::symlink(stand_in, &program).unwrap();
+        } else {
+            fs::write(&program, "").unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).unwrap();
+        }
         let marker = dir.join("started");
-        let script = dir.join(PROGRAM);
-        fs::write(
-            &script,
-            format!("#!/bin/sh\necho started > '{}'\n", marker.display()),
-        )
-        .unwrap();
-        fs::set_permissions(
-            &script,
-            fs::Permissions::from_mode(if executable { 0o755 } else { 0o644 }),
-        )
-        .unwrap();
         (dir, marker)
     }
 
