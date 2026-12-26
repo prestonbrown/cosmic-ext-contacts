@@ -2,7 +2,7 @@
 # End to end for editing: the real app in vdesk against a private EDS, driven with real keys. Every scene reads the
 # card back from the rig's server or book and checks which lines changed. Made-up people only.
 #
-#   tools/e2e-edit.sh [SCENE...]     scenes: edit new delete close quit draft conflict offline refused
+#   tools/e2e-edit.sh [SCENE...]     scenes: edit new delete messages close quit draft conflict offline refused
 #                                      denied bar deleted import picture import-server dialogs
 #
 # BIN defaults to the debug build; SHOT_DIR keeps the screenshots (default target/shots).
@@ -75,8 +75,8 @@ _, h, a = img(sys.argv[1])
 _, _, b = img(sys.argv[2])
 changed = [(x, y) for y in range(h - 160, h - 14) for x in range(300, 800) if a(x, y) != b(x, y)]
 '
-# no_message BEFORE [LEFT]: nothing lies over the strip now. LEFT leaves out a list that has scrolled.
-no_message() { ppm "$WORK/now.ppm"; [ "$(pixels "$MESSAGE_PY"'print(int(sum(x >= int(sys.argv[3]) for x, y in changed) < 800))' "$1" "$WORK/now.ppm" "${2:-300}")" = 1 ]; }
+# no_message BEFORE: nothing lies over the card side of the strip now. The list beside it may have scrolled.
+no_message() { ppm "$WORK/now.ppm"; [ "$(pixels "$MESSAGE_PY"'print(int(sum(x >= 565 for x, y in changed) < 800))' "$1" "$WORK/now.ppm")" = 1 ]; }
 # click_undo BEFORE: clicks Undo of the lowest message over the strip, which is the oldest.
 click_undo() {
     local at
@@ -219,15 +219,36 @@ if want delete; then
     start_app show $BOOK $UID2
     expect 'selected=true' "a contact is shown"
     n0=$(count_cards $BOOK)
-    ppm "$WORK/quiet.ppm"
     keys Delete
     expect 'selected=false .*pending_deletes=1' "Delete hides the contact and starts the wait"
     shotn 06-delete-toast
     chord ctrl z
     expect 'selected=true .*pending_deletes=0' "Ctrl+Z brings it back"
+    sleep 12
+    check "an undone delete never reached the book" test "$(count_cards $BOOK)" = "$n0"
+    keys Delete
+    expect 'pending_deletes=1' "Delete again"
+    sleep 14
+    expect 'pending_deletes=0' "the wait ends"
+    sleep 2
+    check "the book lost the card" test "$(count_cards $BOOK)" = "$((n0 - 1))"
+    stop_app
+fi
+
+# ---- messages: a message with Undo leaves once it has nothing to take back. Every delete here is taken back.
+if want messages; then
+    UID2=rig-local-00017
+    start_app show $BOOK $UID2
+    expect 'selected=true' "a contact is shown"
+    n0=$(count_cards $BOOK)
+    pointer_start
+    ppm "$WORK/quiet.ppm"
+    keys Delete
+    expect 'pending_deletes=1' "Delete"
+    chord ctrl z
+    expect 'selected=true .*pending_deletes=0' "Ctrl+Z brings it back"
     sleep 0.5
     check "the message leaves with Ctrl+Z" no_message "$WORK/quiet.ppm"
-    pointer_start
     keys Delete
     expect 'pending_deletes=1' "Delete, to click Undo"
     sleep 0.5
@@ -246,12 +267,12 @@ if want delete; then
     expect 'selected=false .*pending_deletes=1' "Delete the second"
     sleep 0.5
     click_undo "$WORK/quiet.ppm"
-    expect "selected=true" "the older message's Undo selects its contact"
+    expect "contacts=$total .*selected=true .*pending_deletes=1" "the older message's Undo leaves the second delete waiting"
     shotn 06c-two
-    sleep 14
+    chord ctrl z
+    expect 'pending_deletes=0' "Ctrl+Z brings the second back"
     check "the first of the two is still in the book" test -n "$(card $BOOK $UID2)"
-    expect "contacts=$((total - 1)) .*pending_deletes=0" "the second of the two is gone"
-    n0=$(count_cards $BOOK)
+    check "nothing left the book" test "$(count_cards $BOOK)" = "$n0"
     # A form closed with changes: Ctrl+Z reopens it, and its message leaves.
     chord ctrl e
     expect 'edit=open' "the form opens"
@@ -263,19 +284,12 @@ if want delete; then
     chord ctrl z
     expect 'edit=open' "Ctrl+Z reopens the form"
     sleep 0.5
-    check "the message about the closed form leaves too" no_message "$WORK/form.ppm" 565
+    check "the message about the closed form leaves too" no_message "$WORK/form.ppm"
     shotn 06d-reopened
     keys Escape
-    sleep 11
-    ppm "$WORK/quiet.ppm"
-    check "an undone delete never reached the book" test "$(count_cards $BOOK)" = "$n0"
-    keys Delete
-    expect 'pending_deletes=1' "Delete again"
-    sleep 14
-    expect 'pending_deletes=0' "the wait ends"
-    sleep 2
-    check "the book lost the card" test "$(count_cards $BOOK)" = "$((n0 - 1))"
+    expect 'edit=none notice=none drafts=0' "and the form is discarded again"
     stop_app
+    exec 9>&-
 fi
 
 # ---- close: the window is closed by the compositor while a delete waits
